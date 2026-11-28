@@ -7510,6 +7510,7 @@
 		"TITLE": "Tempo registado sobreposto: {duration}",
 		"DESCRIPTION": "{count, plural, one {Sobrepõe-se a # entrada já registada.} other {Sobrepõe-se a # entradas já registadas.}} Ao guardar, normalmente é removido o tempo sobreposto. As entradas podem ser eliminadas se estiverem totalmente abrangidas pelo novo período ou se restar demasiado pouco tempo registado.",
 		"ENTRY_OVERLAPPING": "{when} · {duration} de sobreposição",
+		"ENTRY_REMOVED": "{when} · {duration} removidos",
 		"RUNNING_SINCE": "Em curso desde {start}",
 		"NO_TASK": "Sem tarefa",
 		"MORE_ENTRIES": "{count, plural, one {E mais # entrada} other {E mais # entradas}}",

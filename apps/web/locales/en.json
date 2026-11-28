@@ -7510,6 +7510,7 @@
 		"TITLE": "Overlapping recorded time: {duration}",
 		"DESCRIPTION": "{count, plural, one {It overlaps # entry already recorded.} other {It overlaps # entries already recorded.}} Saving usually removes the overlapping time. Entries can be deleted if they are fully covered or have too little recorded time left.",
 		"ENTRY_OVERLAPPING": "{when} · {duration} overlapping",
+		"ENTRY_REMOVED": "{when} · {duration} removed",
 		"RUNNING_SINCE": "Running since {start}",
 		"NO_TASK": "No task",
 		"MORE_ENTRIES": "{count, plural, one {And # more entry} other {And # more entries}}",

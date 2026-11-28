@@ -1,6 +1,7 @@
 import {
 	formatOverlapDuration,
 	hasUnreadableInterval,
+	isRemovedWhole,
 	overlapSummaryOf,
 	periodsOverlapEachOther,
 	type OverlapCandidateLog
@@ -271,6 +272,38 @@ describe('overlapSummaryOf', () => {
 
 		expect(summary.entries[0].taskTitle).toBeNull();
 		expect(summary.entries[0].projectName).toBeNull();
+	});
+});
+
+describe('isRemovedWhole', () => {
+	const only = (periods: ReturnType<typeof period>[], log: OverlapCandidateLog) =>
+		overlapSummaryOf({ periods, logs: [log], now: NOW }).entries[0];
+
+	it('is true for a stopped entry the new time covers end to end', () => {
+		expect(isRemovedWhole(only([period('18:00', '20:00')], trackedLog))).toBe(true);
+		// the bounds may coincide
+		expect(isRemovedWhole(only([period('18:42', '19:20')], trackedLog))).toBe(true);
+	});
+
+	it('is true when two periods together cover the entry', () => {
+		expect(isRemovedWhole(only([period('18:00', '19:00'), period('19:00', '20:00')], trackedLog))).toBe(true);
+	});
+
+	it('is true when less than a second of the entry is left, which the API counts as nothing', () => {
+		const log = { ...trackedLog, stoppedAt: '2026-11-10T19:20:00.400Z' };
+		expect(isRemovedWhole(only([period('18:00', '19:20')], log))).toBe(true);
+	});
+
+	it('is false for an entry the new time covers only in part', () => {
+		expect(isRemovedWhole(only([period('19:00', '20:00')], trackedLog))).toBe(false);
+		expect(isRemovedWhole(only([period('18:50', '19:00')], trackedLog))).toBe(false);
+		const log = { ...trackedLog, stoppedAt: '2026-11-10T19:20:01.000Z' };
+		expect(isRemovedWhole(only([period('18:00', '19:20')], log))).toBe(false);
+	});
+
+	it('is false for a running entry, which the guard never saves over', () => {
+		const running = { ...trackedLog, stoppedAt: null, isRunning: true };
+		expect(isRemovedWhole(only([period('18:00', '23:30')], running))).toBe(false);
 	});
 });
 

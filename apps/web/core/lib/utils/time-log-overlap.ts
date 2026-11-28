@@ -135,6 +135,20 @@ function overlappedEntryOf(log: OverlapCandidateLog, periods: ReadonlyArray<Time
 }
 
 /**
+ * Whether saving deletes the entry itself, not only part of it. The API deletes a stopped entry the new time covers
+ * end to end, and one left with less than a second (it counts the remaining duration in whole seconds). A running
+ * entry never counts: the guard refuses to save over it.
+ */
+export function isRemovedWhole(entry: OverlappedEntry): boolean {
+	if (entry.isRunning) {
+		return false;
+	}
+	const wholeMs = entry.end.getTime() - entry.start.getTime();
+	const sharedMs = Math.round(entry.removedSeconds * MS_PER_SECOND);
+	return wholeMs - sharedMs < MS_PER_SECOND;
+}
+
+/**
  * Shared time across the submitted periods. Normally the API cuts this time from stopped, slot-backed entries,
  * keeping the rest (splitting when necessary). This is not a cleanup preview: slotless entries can be kept, and
  * a cut can delete a subsecond or slotless remainder. Count the union once per log ID, whichever lookup returned

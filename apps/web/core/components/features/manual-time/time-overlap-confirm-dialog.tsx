@@ -4,7 +4,7 @@ import { useTranslations } from 'next-intl';
 import { CircleAlert, Clock } from '@/core/components/icons';
 import { ConfirmDestructiveDialog, type DangerConsequence } from '@/core/components/settings/kit/danger';
 import type { TimeOverlapGuard } from '@/core/hooks/timesheet/use-time-overlap-guard';
-import { formatOverlapDuration, type OverlappedEntry } from '@/core/lib/utils/time-log-overlap';
+import { formatOverlapDuration, isRemovedWhole, type OverlappedEntry } from '@/core/lib/utils/time-log-overlap';
 import { useWorkspaceLocale } from '@/core/hooks/common/use-workspace-locale';
 import { dateFormatOf } from '@/core/lib/utils/workspace-formats';
 
@@ -14,7 +14,11 @@ function entryNameOf(entry: OverlappedEntry, fallback: string): string {
 	return entry.taskTitle ?? entry.projectName ?? fallback;
 }
 
-// Cancel returns to the manual time dialog with the form values intact.
+/**
+ * Asked before a manual time save that overlaps time already recorded: each entry with the time it shares with the
+ * new one, "removed" when saving deletes the entry itself. Cancel returns to the manual time dialog with the form
+ * values intact.
+ */
 export function TimeOverlapConfirmDialog({
 	guard,
 	confirmLabel
@@ -46,7 +50,7 @@ export function TimeOverlapConfirmDialog({
 			<span className="flex min-w-0 flex-col">
 				<span className="truncate font-medium">{entryNameOf(entry, t('timeOverlap.NO_TASK'))}</span>
 				<span className="text-xs tabular-nums text-muted-foreground">
-					{t('timeOverlap.ENTRY_OVERLAPPING', {
+					{t(isRemovedWhole(entry) ? 'timeOverlap.ENTRY_REMOVED' : 'timeOverlap.ENTRY_OVERLAPPING', {
 						when: whenOf(entry),
 						duration: formatOverlapDuration(entry.removedSeconds)
 					})}

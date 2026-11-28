@@ -7510,6 +7510,7 @@
 		"TITLE": "Tempo registrato sovrapposto: {duration}",
 		"DESCRIPTION": "{count, plural, one {Si sovrappone a # voce già registrata.} other {Si sovrappone a # voci già registrate.}} Di solito il salvataggio rimuove il tempo sovrapposto. Le voci possono essere eliminate se rientrano interamente nel nuovo periodo o se rimane troppo poco tempo registrato.",
 		"ENTRY_OVERLAPPING": "{when} · {duration} di sovrapposizione",
+		"ENTRY_REMOVED": "{when} · {duration} rimossi",
 		"RUNNING_SINCE": "In corso da {start}",
 		"NO_TASK": "Nessuna attività",
 		"MORE_ENTRIES": "{count, plural, one {E # altra voce} other {E altre # voci}}",

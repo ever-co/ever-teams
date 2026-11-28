@@ -7510,6 +7510,7 @@
 		"TITLE": "זמן מתועד חופף: {duration}",
 		"DESCRIPTION": "{count, plural, one {הזמן חופף לרשומה אחת שכבר נשמרה.} two {הזמן חופף לשתי רשומות שכבר נשמרו.} other {הזמן חופף ל-# רשומות שכבר נשמרו.}} בדרך כלל השמירה מסירה את הזמן החופף. רשומות עשויות להימחק אם הזמן החדש מכסה אותן במלואן או אם נותר בהן מעט מדי זמן מתועד.",
 		"ENTRY_OVERLAPPING": "{when} · חפיפה של {duration}",
+		"ENTRY_REMOVED": "{when} · {duration} יוסרו",
 		"RUNNING_SINCE": "פועל מאז {start}",
 		"NO_TASK": "ללא משימה",
 		"MORE_ENTRIES": "{count, plural, one {ועוד רשומה אחת} two {ועוד שתי רשומות} other {ועוד # רשומות}}",

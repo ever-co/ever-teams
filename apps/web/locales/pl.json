@@ -7510,6 +7510,7 @@
 		"TITLE": "Pokrywający się zarejestrowany czas: {duration}",
 		"DESCRIPTION": "{count, plural, one {Czas pokrywa się z # zapisanym już wpisem.} few {Czas pokrywa się z # zapisanymi już wpisami.} many {Czas pokrywa się z # zapisanymi już wpisami.} other {Czas pokrywa się z # zapisanego już wpisu.}} Zapisanie zwykle usuwa pokrywający się czas. Wpisy mogą zostać usunięte, jeśli w całości mieszczą się w nowym okresie lub pozostało w nich zbyt mało zarejestrowanego czasu.",
 		"ENTRY_OVERLAPPING": "{when} · {duration} wspólnego czasu",
+		"ENTRY_REMOVED": "{when} · zostanie usunięte {duration}",
 		"RUNNING_SINCE": "Trwa od {start}",
 		"NO_TASK": "Brak zadania",
 		"MORE_ENTRIES": "{count, plural, one {I jeszcze # wpis} few {I jeszcze # wpisy} many {I jeszcze # wpisów} other {I jeszcze # wpisu}}",

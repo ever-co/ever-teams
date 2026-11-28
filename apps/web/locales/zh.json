@@ -7510,6 +7510,7 @@
 		"TITLE": "已记录时间的重叠部分：{duration}",
 		"DESCRIPTION": "{count, plural, other {该时间与 # 条已有时间记录重叠。}} 保存时通常会删除重叠的时间。如果一条记录完全处于新时间段内，或剩余时间太短，则可能被整条删除。",
 		"ENTRY_OVERLAPPING": "{when} · 重叠 {duration}",
+		"ENTRY_REMOVED": "{when} · 将删除 {duration}",
 		"RUNNING_SINCE": "自 {start} 起进行中",
 		"NO_TASK": "无任务",
 		"MORE_ENTRIES": "{count, plural, other {以及另外 # 条}}",

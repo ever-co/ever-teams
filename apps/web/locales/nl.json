@@ -7510,6 +7510,7 @@
 		"TITLE": "Overlappende geregistreerde tijd: {duration}",
 		"DESCRIPTION": "{count, plural, one {De tijd overlapt # bestaande tijdregistratie.} other {De tijd overlapt # bestaande tijdregistraties.}} Bij het opslaan wordt meestal de overlappende tijd verwijderd. Registraties kunnen worden gewist als ze volledig binnen de nieuwe periode vallen of als er te weinig geregistreerde tijd overblijft.",
 		"ENTRY_OVERLAPPING": "{when} · {duration} overlap",
+		"ENTRY_REMOVED": "{when} · {duration} wordt verwijderd",
 		"RUNNING_SINCE": "Loopt sinds {start}",
 		"NO_TASK": "Geen taak",
 		"MORE_ENTRIES": "{count, plural, one {En nog # invoer} other {En nog # invoeren}}",

@@ -91,13 +91,14 @@ function guardWith(entries: OverlappedEntry[], overrides: Partial<TimeOverlapGua
 }
 
 describe('TimeOverlapConfirmDialog', () => {
-	it('shows the original range and full duration of a fully covered entry', () => {
+	it('says a fully covered entry is removed, with its own range and whole duration', () => {
 		render(<TimeOverlapConfirmDialog guard={guardWith([entry('a')])} confirmLabel="Add time anyway" />);
 
 		expect(screen.getByText('timeOverlap.TITLE {"duration":"1h 54m"}')).toBeTruthy();
 		expect(screen.getByText('timeOverlap.DESCRIPTION {"count":1}')).toBeTruthy();
 		expect(screen.getByText('Task a')).toBeTruthy();
-		const entryLine = screen.getByText(/timeOverlap\.ENTRY_OVERLAPPING/).textContent ?? '';
+		expect(screen.queryByText(/timeOverlap\.ENTRY_OVERLAPPING/)).toBeNull();
+		const entryLine = screen.getByText(/timeOverlap\.ENTRY_REMOVED/).textContent ?? '';
 		expect(entryLine).toContain('"duration":"1h 54m"');
 		expect(entryLine).toContain('12:53');
 		expect(entryLine).toContain('2:47');
@@ -119,8 +120,30 @@ describe('TimeOverlapConfirmDialog', () => {
 		expect(screen.getByText('timeOverlap.DESCRIPTION {"count":2}')).toBeTruthy();
 		const rows = screen.getAllByRole('listitem');
 		expect(rows).toHaveLength(2);
+		expect(rows[0].textContent).toContain('timeOverlap.ENTRY_OVERLAPPING');
 		expect(rows[0].textContent).toContain('"duration":"41s"');
+		expect(rows[1].textContent).toContain('timeOverlap.ENTRY_OVERLAPPING');
 		expect(rows[1].textContent).toContain('"duration":"19s"');
+	});
+
+	it('marks only the entry lying wholly inside the new time as removed', () => {
+		const summary = overlapSummaryOf({
+			periods: [{ start: new Date('2026-11-22T08:00:00Z'), end: new Date('2026-11-22T09:00:00Z') }],
+			logs: [
+				{ id: 'inside', startedAt: '2026-11-22T08:10:00Z', stoppedAt: '2026-11-22T08:20:00Z' },
+				{ id: 'across', startedAt: '2026-11-22T08:50:00Z', stoppedAt: '2026-11-22T09:30:00Z' }
+			],
+			now: new Date('2026-11-22T10:00:00Z')
+		});
+		render(<TimeOverlapConfirmDialog guard={guardWith(summary.entries, { summary })} confirmLabel="Add time" />);
+
+		expect(screen.getByText('timeOverlap.TITLE {"duration":"20m"}')).toBeTruthy();
+		const rows = screen.getAllByRole('listitem');
+		expect(rows).toHaveLength(2);
+		expect(rows[0].textContent).toContain('timeOverlap.ENTRY_REMOVED');
+		expect(rows[0].textContent).toContain('"duration":"10m"');
+		expect(rows[1].textContent).toContain('timeOverlap.ENTRY_OVERLAPPING');
+		expect(rows[1].textContent).toContain('"duration":"10m"');
 	});
 
 	it('names an entry by its project, or says it has no task', () => {
