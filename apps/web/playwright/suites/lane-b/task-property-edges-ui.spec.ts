@@ -1004,9 +1004,9 @@ test('the move past the built-in status is refused: the disabled item and no req
 	report('reorder body', { path: patch.path, body: patch.body });
 
 	// The team's own statuses only (finding 6); the built-ins keep the orders Gauzy stored for them.
-	const entries = (patch.body?.reorder as Array<{ id: string; order: number }>).map(
-		(entry) => `${entry.id} ${entry.order}`
-	);
+	const reorder = patch.body?.reorder as Array<{ id: string; order: number }> | undefined;
+	expect(reorder, 'the PATCH carries a `reorder` list').toBeDefined();
+	const entries = (reorder ?? []).map((entry) => `${entry.id} ${entry.order}`);
 	expect(entries).toEqual([
 		`${statuses.queue.id} 1`,
 		`${statuses.triage.id} 2`,

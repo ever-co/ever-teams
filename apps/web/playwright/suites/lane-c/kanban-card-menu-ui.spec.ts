@@ -870,7 +870,7 @@ test('Assign task to me writes the team member row and puts the person on the ca
 		'tenantId',
 		'title'
 	]);
-	const body = write.body as Record<string, unknown>;
+	const body = (write.body ?? {}) as Record<string, unknown>;
 	expect(body.title).toBe(target.title);
 	expect(body.taskStatusId).toBe(target.taskStatusId);
 	// the one member is the team's member row, re-shaped by `task.service.ts:237-254`
@@ -1045,7 +1045,7 @@ test('Edit status prefills the served status, saves with one PUT, and the lane s
 	expect(write.path).toBe(`${TASK_STATUSES_ROUTE}/${served.id}`);
 	// the form's own three fields (`edit-status-modal.tsx:62-67`) plus the scope `api.service.ts` adds
 	expect(sorted(Object.keys(write.body ?? {}))).toEqual(['color', 'icon', 'name', 'organizationId', 'tenantId']);
-	const body = write.body as Record<string, unknown>;
+	const body = (write.body ?? {}) as Record<string, unknown>;
 	expect(body.name).toBe(renamed);
 	expect(body.icon).toBe('');
 	// `color: !values.color ? status.color : values.color` (`edit-status-modal.tsx:66`): the served color went back out

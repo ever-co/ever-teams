@@ -297,12 +297,22 @@ const VALIDATE_ANSWER = {
 	fullName: null,
 	organization: { name: ORGANIZATION_NAME, image: null }
 };
+/**
+ * A three-part token made here, never a signed Gauzy JWT: the header `{"alg":"HS256"}`, a payload naming only
+ * `subject`, and a made-up signature. Built from its parts so secret scanners read it as the test data it is.
+ */
+const unsignedToken = (subject: string) =>
+	[
+		Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url'),
+		Buffer.from(JSON.stringify({ sub: subject })).toString('base64url'),
+		'lane-a-signature'
+	].join('.');
 /** `invitationAcceptedResponse` (`:104-112`): `user` (`userSchema`, `core/types/schemas/user/user.schema.ts:121`), `token`,
  * `refresh_token?`, `team?`. `token` is a three-part string of this file, not a signed Gauzy JWT (finding 6). */
 const acceptedAnswer = () => ({
 	user: { id: USER_ID, tenantId: TENANT_ID, email: INVITED_EMAIL, firstName: FIRST_NAME, lastName: LAST_NAME },
-	token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJsYW5lLWEtaW52aXRlZSJ9.lane-a-signature',
-	refresh_token: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJsYW5lLWEtcmVmcmVzaCJ9.lane-a-signature'
+	token: unsignedToken('lane-a-invitee'),
+	refresh_token: unsignedToken('lane-a-refresh')
 });
 /** `userOrganizationSchema` is `.strict()` and needs `id` (a uuid) and `isDefault`
  * (`core/types/schemas/organization/user-organization.schema.ts:8-27`); the `organization` relation is what
