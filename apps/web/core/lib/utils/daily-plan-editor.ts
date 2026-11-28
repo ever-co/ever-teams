@@ -1,3 +1,4 @@
+// cspell:ignore Plannable
 import moment from 'moment';
 import type { DottedLanguageObjectStringPaths } from 'next-intl';
 import { getDailyPlanDay } from '@/core/lib/helpers/daily-plan-day';
