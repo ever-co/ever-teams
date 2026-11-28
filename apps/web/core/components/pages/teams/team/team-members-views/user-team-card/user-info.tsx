@@ -70,7 +70,11 @@ export function UserInfo({ className, memberInfo, publicTeam = false }: Props) {
 						className="flex w-full items-center gap-1.5 overflow-hidden whitespace-nowrap text-sm font-medium"
 					>
 						<div className="max-w-44 truncate">
-							{publicTeam ? <span className="flex capitalize">{fullname.slice(0, 1)}</span> : fullname}
+							{publicTeam ? (
+								<span className="flex capitalize">{fullname.slice(0, 1)}</span>
+							) : (
+								<bdi>{fullname}</bdi>
+							)}
 						</div>
 						{(isTeamManager || isTeamCreator) && (
 							<Tooltip
