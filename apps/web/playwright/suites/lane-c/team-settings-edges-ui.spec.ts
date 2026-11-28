@@ -1,3 +1,4 @@
+// cspell:ignore menuitemcheckbox Okonkwo Sørensen teamedges Wolde
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

@@ -1,3 +1,4 @@
+// cspell:ignore connectionrefused maxlength workspacegeneral
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -1593,7 +1594,7 @@ test.describe('Settings Workspace General', () => {
 		await signInAndVisit(page, fixture, PAGE_PATH, { scenario: OWNER_SCENARIO });
 		await expect(page.locator('#formats')).toBeVisible({ timeout: 40_000 });
 
-		// The value the row showed is held optimisticly and dropped when the save fails
+		// The value the row showed is held optimistically and dropped when the save fails
 		// (`use-optimistic-setting.ts:27-40`), so the row shows the stored one again.
 		const dateCombo = combo(page, msg('settings.workspace.DATE_FORMAT_LABEL'));
 		const storedLabel = dateLabelOf(ADMIN_FIELDS.dateFormat);

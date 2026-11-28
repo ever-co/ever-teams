@@ -1,3 +1,4 @@
+// cspell:ignore sharedinvoice
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

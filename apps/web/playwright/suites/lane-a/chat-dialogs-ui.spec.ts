@@ -1,3 +1,4 @@
+// cspell:ignore activedescendant chatdialogs
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

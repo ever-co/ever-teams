@@ -1,3 +1,4 @@
+// cspell:ignore projectdetail Projectopen
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

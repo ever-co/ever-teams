@@ -1,3 +1,4 @@
+// cspell:ignore cardrace Epita Farid fiveopen fouropen oneopen publicteam tablists taskfallback threeopen twoopen
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

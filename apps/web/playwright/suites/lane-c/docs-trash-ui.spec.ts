@@ -1,3 +1,4 @@
+// cspell:ignore docstrash
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import type { APIRequestContext } from '@playwright/test';
 import { readFileSync } from 'node:fs';

@@ -1,3 +1,4 @@
+// cspell:ignore maxlength profilesettings WRONGCOD
 /**
  * Settings › Personal › Profile (`/settings/personal`) on lane-b: what the page shows, and what every control on it
  * actually asks the API for — including every way it can be refused.

@@ -1,3 +1,4 @@
+// cspell:ignore columnheaders inreview membertimesheet menuitemcheckbox rowheaders spinbutton
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

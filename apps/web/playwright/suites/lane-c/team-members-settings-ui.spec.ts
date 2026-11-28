@@ -1,3 +1,4 @@
+// cspell:ignore Marchand menuitemcheckbox Okonkwo Paredes searchboxes Sørensen tablists teammembers
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

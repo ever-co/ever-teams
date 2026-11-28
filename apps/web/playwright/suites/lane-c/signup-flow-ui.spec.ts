@@ -1,3 +1,4 @@
+// cspell:ignore Hrefs hrefs pollable signupflow
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

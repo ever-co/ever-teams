@@ -1,3 +1,4 @@
+// cspell:ignore clientsheet examplezz examplezzjk Hrefs hrefs maxlength westzzjk
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

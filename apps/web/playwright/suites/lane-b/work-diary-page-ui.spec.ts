@@ -1,3 +1,4 @@
+// cspell:ignore assertable Chromeever Codework workdiary
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

@@ -1,3 +1,4 @@
+// cspell:ignore hrefs maxlength passwordsignin TEAMLESS teamless
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

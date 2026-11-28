@@ -1,3 +1,4 @@
+// cspell:ignore clientwrites maxlength
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { APP_ORIGIN, signInAndVisit, type BootstrapFixture } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';

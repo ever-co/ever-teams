@@ -1,3 +1,4 @@
+// cspell:ignore maxlength teamgeneral
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

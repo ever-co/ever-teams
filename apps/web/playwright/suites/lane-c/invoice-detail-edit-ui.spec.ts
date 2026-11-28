@@ -1,3 +1,4 @@
+// cspell:ignore invoicedetail nendobj
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 

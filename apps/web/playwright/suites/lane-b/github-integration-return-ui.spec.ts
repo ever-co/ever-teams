@@ -1,3 +1,4 @@
+// cspell:ignore destructures githubreturn
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
