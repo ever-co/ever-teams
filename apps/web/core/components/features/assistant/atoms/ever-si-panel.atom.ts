@@ -44,9 +44,25 @@ function isOpenByDefault() {
 	return typeof window !== 'undefined' && window.innerWidth >= OPEN_BY_DEFAULT_MIN_WIDTH;
 }
 
-/** Whether the Ever SI panel is open: the person's choice, else open in a window wide enough for it. */
+/**
+ * {@link isOpenByDefault}, followed across resizes while something shows the panel's state (`onMount`), so the
+ * default narrows with the window: a docked default collapses below 1280 px, and a window narrowed to a phone's
+ * width never opens the full-screen sheet by itself. `null` until mounted; a read before that measures once.
+ */
+const opensByDefaultAtom = atom<boolean | null>(null);
+opensByDefaultAtom.onMount = (set) => {
+	const follow = () => set(isOpenByDefault());
+	follow();
+	window.addEventListener('resize', follow);
+	return () => window.removeEventListener('resize', follow);
+};
+
+/**
+ * Whether the Ever SI panel is open: the person's choice, else open while the window is wide enough for it. A choice
+ * stops the following: the default's atom is then not read, so not mounted.
+ */
 export const everSiPanelOpenAtom = atom(
-	(get) => get(everSiPanelChoiceAtom) ?? isOpenByDefault(),
+	(get) => get(everSiPanelChoiceAtom) ?? get(opensByDefaultAtom) ?? isOpenByDefault(),
 	(_get, set, isOpen: boolean) => set(everSiPanelChoiceAtom, isOpen)
 );
 

@@ -186,7 +186,34 @@ describe('Ever SI panel', () => {
 		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
+	it('follows the window before any choice: docked when wide, collapsed when narrowed, never a sheet by itself', () => {
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+		const store = renderPanel();
+		expect(screen.getByRole('complementary', { name: 'chatView.ASSISTANT' })).toBeTruthy();
+
+		// Narrowed to a phone's width: the default is closed there, so no sheet covers the page.
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+		mockSidebar.isMobile = true;
+		act(() => {
+			window.dispatchEvent(new Event('resize'));
+		});
+		expect(store.get(everSiPanelOpenAtom)).toBe(false);
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(screen.queryByTestId('ever-si-body')).toBeNull();
+
+		// Widened again: docked again, and still nothing stored as the person's choice.
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+		mockSidebar.isMobile = false;
+		act(() => {
+			window.dispatchEvent(new Event('resize'));
+		});
+		expect(screen.getByRole('complementary', { name: 'chatView.ASSISTANT' })).toBeTruthy();
+		expect(localStorage.getItem('ever-si-panel-open')).toBeNull();
+	});
+
 	it('keeps a remembered "closed" over the default', () => {
+		// A window wide enough to open by default, so the remembered choice is what keeps it closed.
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
 		localStorage.setItem('ever-si-panel-open', 'false');
 		jest.isolateModules(() => {
 			const atoms = jest.requireActual<typeof import('./atoms/ever-si-panel.atom')>('./atoms/ever-si-panel.atom');
