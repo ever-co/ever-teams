@@ -4,12 +4,12 @@ import { clsxm } from '@/core/lib/utils';
 import { useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { timerStatusState } from '@/core/stores';
-import { isOwnTrackingOffState } from '@/core/stores/timer/active-timer';
+import { isNotInActiveTeamState, isOwnTrackingOffState } from '@/core/stores/timer/active-timer';
 import { teamTimerStatusState } from '@/core/stores/timer/team-timer-status';
 import { ChevronDown } from '@/core/components/icons';
 import { TimerSkeleton } from '@/core/components/common/skeleton/timer-skeleton';
 import { AuthUserTaskInputSkeleton } from '@/core/components/common/skeleton/auth-user-task-input-skeleton';
-import { TrackingOffNotice } from '@/core/components/timer/tracking-off-notice';
+import { NotInTeamNotice, TrackingOffNotice } from '@/core/components/timer/tracking-off-notice';
 
 /** The task block is the page's main surface: a larger radius and a two-step shadow, deeper than the member cards. */
 const TASK_BLOCK_ELEVATION =
@@ -84,7 +84,9 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 	// Where the timer would be, a member whose tracking is turned off reads why
 	const isOwnTrackingOff = useAtomValue(isOwnTrackingOffState);
 	const showsTrackingOff = !showsTimer && isOwnTrackingOff;
-	const hasPane = showsTimer || showsTrackingOff;
+	const isNotInTeam = useAtomValue(isNotInActiveTeamState);
+	const showsNotInTeam = !showsTimer && isNotInTeam;
+	const hasPane = showsTimer || showsTrackingOff || showsNotInTeam;
 	return (
 		<EverCard shadow="custom" className={TASK_BLOCK_CLASS_NAME}>
 			<TaskBlockInput
@@ -119,6 +121,11 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 			{showsTrackingOff && (
 				<div className={TIMER_PANE}>
 					<TrackingOffNotice className={TRACKING_OFF_NOTICE_CLASS_NAME} />
+				</div>
+			)}
+			{showsNotInTeam && (
+				<div className={TIMER_PANE}>
+					<NotInTeamNotice className={TRACKING_OFF_NOTICE_CLASS_NAME} />
 				</div>
 			)}
 		</EverCard>
