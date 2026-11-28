@@ -3,7 +3,6 @@ import { TOrganizationTeamEmployee, TOrganizationTeam, TUser } from '@/core/type
 import {
 	TEAM_MEMBER_CONSTANTS,
 	findOrCreateCurrentUser,
-	createCompleteTeamMembersList,
 	sortByWorkStatus,
 	filterAndPositionTeamMembers,
 	TeamMemberFilterType
@@ -43,8 +42,7 @@ export const useProcessedTeamMembers = (
 		// Find or create current user
 		const currentUser = findOrCreateCurrentUser(validMembers, user, activeTeam);
 
-		// Create complete list including current user
-		const allMembersWithCurrent = createCompleteTeamMembersList(validMembers, user, activeTeam);
+		const allMembersWithCurrent = [...validMembers];
 
 		return {
 			members: validMembers,

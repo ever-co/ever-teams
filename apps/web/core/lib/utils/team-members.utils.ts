@@ -145,29 +145,6 @@ export const findOrCreateCurrentUser = (
 };
 
 /**
- * Creates a complete member list including current user
- * Ensures current user is always included and positioned first
- */
-export const createCompleteTeamMembersList = (
-	rawMembers: TOrganizationTeamEmployee[],
-	user: TUser | null,
-	activeTeam: TOrganizationTeam | null
-): TOrganizationTeamEmployee[] => {
-	const allMembers = [...rawMembers];
-
-	// Check if current user is already in the members list
-	const currentUserInMembers = rawMembers.find((m) => m.employee?.userId === user?.id);
-
-	// Add current user placeholder if not already included
-	if (!currentUserInMembers && user && activeTeam) {
-		const currentUserPlaceholder = createCurrentUserPlaceholder(user, activeTeam);
-		allMembers.unshift(currentUserPlaceholder); // Add at the beginning
-	}
-
-	return allMembers;
-};
-
-/**
  * Sorts team members by work status priority
  * Centralizes the sorting logic for consistency
  * NOTE: Added secondary sort by ID to ensure stable ordering when priorities are equal
