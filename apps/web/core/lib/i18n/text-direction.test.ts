@@ -1,4 +1,4 @@
-import { textDirectionOf } from './text-direction';
+import { startSideOf, textDirectionOf } from './text-direction';
 
 const APPLICATION_LANGUAGES = ['en', 'fr', 'ar', 'bg', 'zh', 'nl', 'de', 'he', 'it', 'pl', 'pt', 'ru', 'es'];
 
@@ -18,5 +18,15 @@ describe('textDirectionOf (#5625)', () => {
 
 	it('reads an unknown code from left to right', () => {
 		expect(textDirectionOf('xx')).toBe('ltr');
+	});
+});
+
+describe('startSideOf (#5625)', () => {
+	it.each(['ar', 'he'])('puts the start of a %p page on the right', (languageCode) => {
+		expect(startSideOf(languageCode)).toBe('right');
+	});
+
+	it.each(['en', 'fr', 'zh', 'xx'])('puts the start of a %p page on the left', (languageCode) => {
+		expect(startSideOf(languageCode)).toBe('left');
 	});
 });

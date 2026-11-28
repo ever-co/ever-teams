@@ -9,3 +9,11 @@ export function textDirectionOf(languageCode: string): TextDirection {
 	}
 	return 'ltr';
 }
+
+export function startSideOf(languageCode: string): 'left' | 'right' {
+	const isRightToLeft = textDirectionOf(languageCode) === 'rtl';
+	if (isRightToLeft) {
+		return 'right';
+	}
+	return 'left';
+}
