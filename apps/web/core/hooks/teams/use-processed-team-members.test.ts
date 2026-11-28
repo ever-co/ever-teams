@@ -48,3 +48,24 @@ describe('useProcessedTeamMembers (#5740)', () => {
 		expect(listedUserIds([], DIANE)).toEqual([]);
 	});
 });
+
+describe('useProcessedTeamMembers own card (#5740)', () => {
+	function ownCardOf(userIds: string[], viewer: never) {
+		const { result } = renderHook(() => useProcessedTeamMembers(teamWith(userIds), viewer));
+		return result.current.currentUser;
+	}
+
+	it('draws no card of her own for an admin who opened a team she is not in', () => {
+		expect(ownCardOf(['user-kofi', 'user-ama'], DIANE)).toBeUndefined();
+	});
+
+	it('draws her own card for a member of the team', () => {
+		const ownCard = ownCardOf(['user-kofi', 'user-diane'], DIANE);
+
+		expect(ownCard?.employee?.userId).toBe('user-diane');
+	});
+
+	it('draws no card of her own while the user is not known yet', () => {
+		expect(ownCardOf(['user-kofi'], null as never)).toBeUndefined();
+	});
+});
