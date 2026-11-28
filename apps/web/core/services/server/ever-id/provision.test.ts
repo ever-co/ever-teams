@@ -15,7 +15,8 @@ const mockRequests = {
 	refreshTokenRequest: jest.fn(),
 	getAllOrganizationTeamRequest: jest.fn(),
 	getOrganizationEmployees: jest.fn(),
-	getUserOrganizationsRequest: jest.fn()
+	getUserOrganizationsRequest: jest.fn(),
+	updateUserAvatarRequest: jest.fn()
 };
 const mockWorkspaceSignin = jest.fn();
 const mockSetAuthCookies = jest.fn();
@@ -47,6 +48,9 @@ jest.mock('@/core/services/server/requests', () => ({
 	},
 	get getUserOrganizationsRequest() {
 		return mockRequests.getUserOrganizationsRequest;
+	},
+	get updateUserAvatarRequest() {
+		return mockRequests.updateUserAvatarRequest;
 	}
 }));
 jest.mock('@/core/services/server/requests/ever-id', () => ({
@@ -77,6 +81,7 @@ describe('provisionEverIdWorkspace', () => {
 		mockRequests.refreshTokenRequest.mockResolvedValue({
 			data: { token: 'workspace-token', refresh_token: 'workspace-refresh' }
 		});
+		mockRequests.updateUserAvatarRequest.mockResolvedValue({ data: {} });
 	});
 
 	const provision = (options: Partial<Parameters<typeof provisionEverIdWorkspace>[0]> = {}) =>
@@ -151,5 +156,43 @@ describe('provisionEverIdWorkspace', () => {
 
 		await expect(provision({ onSetUp })).resolves.toBe('failed');
 		expect(onSetUp).not.toHaveBeenCalled();
+	});
+
+	it("saves the zone a sign-up asked for as the profile's time zone, by its name (#5687)", async () => {
+		await expect(provision({ profileTimeZone: 'Europe/Berlin (UTC +01:00)' })).resolves.toBe('ok');
+
+		expect(mockRequests.updateUserAvatarRequest).toHaveBeenCalledTimes(1);
+		expect(mockRequests.updateUserAvatarRequest).toHaveBeenCalledWith(
+			{ data: { timeZone: 'Europe/Berlin' }, id: 'account-1', tenantId: 'tenant-new' },
+			'workspace-token'
+		);
+	});
+
+	it('saves no zone unless a sign-up asked for one', async () => {
+		await provision({ timezone: 'Europe/Berlin (UTC +01:00)' });
+
+		expect(mockRequests.updateUserAvatarRequest).not.toHaveBeenCalled();
+	});
+
+	it('keeps the zone an account already has', async () => {
+		mockWorkspaceSignin.mockResolvedValue({
+			status: 200,
+			data: {
+				token: 'account-token',
+				refresh_token: 'account-refresh',
+				user: { id: 'account-1', tenantId: null, timeZone: 'Asia/Tokyo' }
+			}
+		});
+
+		await provision({ profileTimeZone: 'Europe/Berlin (UTC +01:00)' });
+
+		expect(mockRequests.updateUserAvatarRequest).not.toHaveBeenCalled();
+	});
+
+	it('opens the workspace even when the zone cannot be saved', async () => {
+		mockRequests.updateUserAvatarRequest.mockRejectedValue(new Error('refused'));
+
+		await expect(provision({ profileTimeZone: 'Europe/Berlin (UTC +01:00)' })).resolves.toBe('ok');
+		expect(mockSetAuthCookies).toHaveBeenCalledTimes(1);
 	});
 });
