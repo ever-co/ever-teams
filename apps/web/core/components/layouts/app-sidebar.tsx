@@ -40,7 +40,8 @@ import { stripLocalePrefix } from '@/core/lib/utils/navigation-path';
 import { cn } from '@/core/lib/helpers';
 import { isValidProjectForDisplay, projectBelongsToTeam } from '@/core/lib/helpers/type-guards';
 import { useModal } from '@/core/hooks';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
+import { startSideOf } from '@/core/lib/i18n/text-direction';
 import { SidebarOptInForm } from './sidebar-opt-in-form';
 import { LazyUserNavAvatar } from '@/core/components/optimized-components/dashboard';
 import { UserNavAvatarSkeleton } from '@/core/components/common/skeleton/user-nav-avatar-skeleton';
@@ -129,6 +130,7 @@ export function AppSidebar({ publicTeam, ...props }: AppSidebarProps) {
 	const favoriteItems = useSidebarFavoriteItems();
 	const { isOpen, closeModal } = useModal();
 	const t = useTranslations();
+	const side = startSideOf(useLocale());
 	const { organizationProjects } = useSidebarDataOwner(publicTeam);
 	const activeTeam = useAtomValue(activeTeamState);
 	const pathname = usePathname();
@@ -513,7 +515,7 @@ export function AppSidebar({ publicTeam, ...props }: AppSidebarProps) {
 	return (
 		<>
 			<AppRail />
-			<Sidebar variant="inset" collapsible="icon" className={sidebarClassName} {...props}>
+			<Sidebar side={side} variant="inset" collapsible="icon" className={sidebarClassName} {...props}>
 				<SidebarHeader className="gap-2 p-2 group-data-[collapsible=icon]:items-center">
 					<div className="flex items-center gap-1 group-data-[collapsible=icon]:flex-col">
 						<SidebarAppSwitcher />

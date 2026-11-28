@@ -912,6 +912,10 @@ body.dark .PhoneInputCountrySelectOption:focus {
 	border-right-style: var(--tw-border-style, solid);
 	border-right-width: var(--hairline);
 }
+@utility hairline-s {
+	border-inline-start-style: var(--tw-border-style, solid);
+	border-inline-start-width: var(--hairline);
+}
 @utility hairline-y {
 	border-block-style: var(--tw-border-style, solid);
 	border-block-width: var(--hairline);
