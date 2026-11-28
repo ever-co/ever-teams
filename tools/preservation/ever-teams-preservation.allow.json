@@ -582,5 +582,9 @@
 	{
 		"id": "removed:navigation:apps/web/playwright/test-servers.ts::EVER_ID_ISSUER_URL=http://127.0.0.1:3991/oidc::#1",
 		"reason": "Not removed: since the Playwright lanes (#5675, #5844) the port of the test OpenID Connect issuer depends on the lane a run uses, so the constant is the template `http://127.0.0.1:${lane?.idp ?? 3991}/oidc` instead of a literal. Without a lane it is still http://127.0.0.1:3991/oidc, the address the canonical configs (playwright.ever-id.config.ts, playwright.config.ts) run against. Test tooling under apps/web/playwright, not a route of the app."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/components/features/daily-plan/plan-editor/plan-time.test.tsx::reads back the hours it wrote itself, past ninety-nine::#1",
+		"reason": "A daily plan holds the planned time of one day, and #5854 (T-2860) caps it at 24 hours on purpose: more than a day skewed the timer reminders and the expected-hours totals. The test read back 100 h 30; it now reads back 23 h 30, and new tests cover 24 hours accepted and more refused."
 	}
 ]
