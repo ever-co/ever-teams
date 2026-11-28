@@ -152,7 +152,7 @@ test.describe('the App Launcher', () => {
 		expect(await mark.locator('svg').evaluate((element) => getComputedStyle(element).animationName)).not.toBe(
 			'none'
 		);
-		await expect(rail.getByRole('link', { name: 'Ever Platform' })).toHaveCount(1);
+		await expect(rail.getByRole('link', { name: 'Ever Platform', exact: true })).toHaveCount(1);
 		await expect(page.locator('[data-sidebar="header"] svg[viewBox="0 0 40 42"]')).toHaveCount(0);
 		const add = rail.getByRole('link', { name: 'Add your own apps in Ever Platform' });
 		await expect(add).toHaveAttribute('href', ADD_URL);
