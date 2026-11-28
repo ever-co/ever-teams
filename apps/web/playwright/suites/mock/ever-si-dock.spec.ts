@@ -37,11 +37,44 @@ async function boxOf(locator: Locator) {
 	return box;
 }
 
+/**
+ * Before any choice Ever SI is docked open on a desktop screen (owner, 2026-11-28). The tests that walk from the
+ * collapsed size start from a person who collapsed it: a remembered "closed", set only while nothing is remembered,
+ * so a choice made in the test (and kept over a reload) wins.
+ */
+async function startCollapsed(page: Page) {
+	await page.addInitScript(() => {
+		if (window.localStorage.getItem('ever-si-panel-open') === null) {
+			window.localStorage.setItem('ever-si-panel-open', 'false');
+		}
+	});
+}
+
 const centerX = (box: { x: number; width: number }) => box.x + box.width / 2;
 const centerY = (box: { y: number; height: number }) => box.y + box.height / 2;
 
 test.describe('Ever SI: collapsed, docked, full page', () => {
-	test('collapsed: the menu has no Ever SI row, and the button sits on the sidebar edge', async ({ app }) => {
+	test('a first sign-in: docked at its standard width, the sidebar on its left and the home page on its right', async ({
+		app
+	}) => {
+		const page = await app('/');
+
+		const panel = panelOf(page);
+		await expect(panel).toBeVisible();
+		await expect(openButtonOf(page)).toHaveCount(0);
+		const panelBox = await boxOf(panel);
+		const sidebar = await boxOf(page.locator('[data-sidebar="sidebar"]').first());
+		const pagePanel = await boxOf(page.locator('main').first());
+		expect(Math.round(panelBox.width), 'the standard width').toBe(384);
+		expect(panelBox.x, 'right of the sidebar').toBeGreaterThanOrEqual(sidebar.x + sidebar.width - 1);
+		expect(pagePanel.x, 'the home page on its right').toBeGreaterThanOrEqual(panelBox.x + panelBox.width - 1);
+	});
+
+	test('collapsed: the menu has no Ever SI row, and the button sits on the sidebar edge', async ({
+		app,
+		page: tab
+	}) => {
+		await startCollapsed(tab);
 		const page = await app('/team/tasks');
 
 		const openButton = openButtonOf(page);
@@ -61,7 +94,8 @@ test.describe('Ever SI: collapsed, docked, full page', () => {
 		expect(button.width, 'a target of at least 24 px').toBeGreaterThanOrEqual(24);
 	});
 
-	test('docked: the button opens the panel, whose edge collapses it again', async ({ app }) => {
+	test('docked: the button opens the panel, whose edge collapses it again', async ({ app, page: tab }) => {
+		await startCollapsed(tab);
 		const page = await app('/team/tasks');
 
 		await openButtonOf(page).click();
@@ -87,7 +121,11 @@ test.describe('Ever SI: collapsed, docked, full page', () => {
 		await expect(openButtonOf(page), 'the focus goes back to the button on the sidebar').toBeFocused();
 	});
 
-	test('docked: dragging the grip moves the edge, and the width is kept for the next page load', async ({ app }) => {
+	test('docked: dragging the grip moves the edge, and the width is kept for the next page load', async ({
+		app,
+		page: tab
+	}) => {
+		await startCollapsed(tab);
 		const page = await app('/team/tasks');
 		await openButtonOf(page).click();
 		const panel = panelOf(page);
@@ -109,8 +147,10 @@ test.describe('Ever SI: collapsed, docked, full page', () => {
 	});
 
 	test('expanded: the edge leads to the full page, and its far edge back to the page left behind', async ({
-		app
+		app,
+		page: tab
 	}) => {
+		await startCollapsed(tab);
 		const page = await app('/team/tasks');
 		await openButtonOf(page).click();
 		await expect(panelOf(page)).toBeVisible();

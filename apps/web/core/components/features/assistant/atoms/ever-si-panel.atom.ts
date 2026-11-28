@@ -21,12 +21,34 @@ export const EVER_SI_DEFAULT_RETURN_PATH = '/';
 export const everSiReturnPathAtom = atom<string | null>(null);
 
 /**
- * Whether the Ever SI panel is open, remembered per browser. Read on the first render (the shell renders it on the
- * client only), so a panel left open is there from the first paint instead of flashing closed.
+ * The person's own choice, remembered per browser: open, closed, or none made yet (`null`). Read on the first render
+ * (the shell renders it on the client only), so a panel left open is there from the first paint instead of flashing
+ * closed.
  */
-export const everSiPanelOpenAtom = atomWithStorage<boolean>('ever-si-panel-open', false, undefined, {
+const everSiPanelChoiceAtom = atomWithStorage<boolean | null>('ever-si-panel-open', null, undefined, {
 	getOnInit: true
 });
+
+/**
+ * The narrowest window Ever SI opens in by itself: there the sidebar, the panel at its standard width and the page
+ * all have room (1280 − 256 − 384 leaves the page 640 px). A narrower desktop window shows the button on the
+ * sidebar's edge instead, and a phone, where an open panel covers the whole screen, the row in its menu.
+ */
+const OPEN_BY_DEFAULT_MIN_WIDTH = 1280;
+
+/**
+ * Before any choice, Ever SI is open beside the page (owner, 2026-11-28: a person's first sign-in shows Ever SI at
+ * its default width, the sidebar on its left and the home page on its right).
+ */
+function isOpenByDefault() {
+	return typeof window !== 'undefined' && window.innerWidth >= OPEN_BY_DEFAULT_MIN_WIDTH;
+}
+
+/** Whether the Ever SI panel is open: the person's choice, else open in a window wide enough for it. */
+export const everSiPanelOpenAtom = atom(
+	(get) => get(everSiPanelChoiceAtom) ?? isOpenByDefault(),
+	(_get, set, isOpen: boolean) => set(everSiPanelChoiceAtom, isOpen)
+);
 
 /** The width the person gave the panel, remembered per browser; clamped to the window where it is used. */
 export const everSiPanelWidthAtom = atomWithStorage<number>(
