@@ -22,7 +22,8 @@ import {
 } from '@/core/constants/config/constants';
 import { NextResponse } from 'next/server';
 import { isEverIdRegisterBody, registerWithEverId } from '@/core/services/server/ever-id/register';
-import { setSignupTeamCookie } from '@/core/services/server/finish-signup';
+import { setSignupTeamCookie, setSignupTimeZoneCookie } from '@/core/services/server/finish-signup';
+import { saveSignupProfileTimeZone } from '@/core/services/server/signup-time-zone';
 
 export async function POST(req: Request) {
 	const url = new URL(req.url);
@@ -100,7 +101,9 @@ export async function POST(req: Request) {
 	// code, and that sign-in sets up the workspace with the team name kept here (finish-signup.ts).
 	if ((user as { isActive?: boolean } | undefined)?.isActive === false) {
 		const pending = NextResponse.json({ verifyEmail: true }, { status: 201 });
-		setSignupTeamCookie(pending, body.team, url.protocol === 'https:');
+		const isSecure = url.protocol === 'https:';
+		setSignupTeamCookie(pending, body.team, isSecure);
+		setSignupTimeZoneCookie(pending, body.timezone, isSecure);
 		return pending;
 	}
 
@@ -152,6 +155,13 @@ export async function POST(req: Request) {
 		},
 		auth_token
 	);
+
+	await saveSignupProfileTimeZone({
+		userId: user.id,
+		tenantId: tenant.id,
+		token: auth_token,
+		sentTimeZone: body.timezone
+	});
 
 	const { data: refreshTokenRes } = await refreshTokenRequest(loginRes.refresh_token);
 	auth_token = refreshTokenRes.token;
