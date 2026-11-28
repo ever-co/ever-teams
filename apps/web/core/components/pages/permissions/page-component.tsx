@@ -26,7 +26,7 @@ import {
 	RoleListSkeleton,
 	SelectRolePrompt
 } from './permissions-page-skeleton';
-import { isPermissionRowEnabled, PERMISSION_ROWS } from './permission-rows';
+import { isPermissionRowEnabled, PERMISSION_ROWS, permissionWritesForSwitch, TPermissionRow } from './permission-rows';
 
 const ROLE_ITEM =
 	'flex h-8 w-full shrink-0 cursor-pointer items-center rounded-md px-3 text-sm text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground';
@@ -63,14 +63,12 @@ const Permissions = () => {
 	}, [activeTeamManagers, isOrganizationAdmin, isTeamManager]);
 
 	// Callbacks
-	const handleToggleRolePermission = useCallback(
-		(name: string) => {
-			const permission = rolePermissionsFormated[name];
-			if (!permission || !selectedRoleId) return;
+	const handleSwitchRow = useCallback(
+		(row: TPermissionRow) => {
+			if (!selectedRoleId) return;
 
-			updateRolePermission({
-				...permission,
-				enabled: !permission.enabled
+			permissionWritesForSwitch(row, rolePermissionsFormated).forEach((permission) => {
+				updateRolePermission(permission);
 			});
 		},
 		[rolePermissionsFormated, selectedRoleId, updateRolePermission]
@@ -135,7 +133,7 @@ const Permissions = () => {
 											disabledText={t('common.DEACTIVATED')}
 											enabled={isPermissionRowEnabled(row, rolePermissionsFormated)}
 											onChange={() => {
-												row.permissions.forEach(handleToggleRolePermission);
+												handleSwitchRow(row);
 											}}
 										/>
 									</div>

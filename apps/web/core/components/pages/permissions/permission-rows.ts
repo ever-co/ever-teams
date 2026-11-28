@@ -55,3 +55,26 @@ export const PERMISSION_ROWS: readonly TPermissionRow[] = [
 export function isPermissionRowEnabled(row: TPermissionRow, rolePermissions: TRolePermissionsByName): boolean {
 	return row.permissions.every((name) => rolePermissions[name]?.enabled === true);
 }
+
+/**
+ * What a click on a row saves: every permission of the row set to the value the switch moves to. Flipping each one
+ * on its own swapped them when only one was on, and the row stayed off.
+ */
+export function permissionWritesForSwitch(
+	row: TPermissionRow,
+	rolePermissions: TRolePermissionsByName
+): TRolePermission[] {
+	const target = !isPermissionRowEnabled(row, rolePermissions);
+	const writes: TRolePermission[] = [];
+	for (const name of row.permissions) {
+		const held = rolePermissions[name];
+		if (!held) {
+			continue;
+		}
+		if (held.enabled === target) {
+			continue;
+		}
+		writes.push({ ...held, enabled: target });
+	}
+	return writes;
+}
