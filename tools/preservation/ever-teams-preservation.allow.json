@@ -625,7 +625,7 @@
 	},
 	{
 		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::never writes less than a minute::#1",
-		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'shows short overlaps in seconds, including positive subsecond values': the warning shows the 41 s and 19 s of #5720 instead of 1 minute each."
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by the test that shows overlaps shorter than a minute in seconds: the warning shows the 41 s and 19 s of #5720 instead of 1 minute each."
 	},
 	{
 		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::removes nothing for a reversed or an empty period::#1",
