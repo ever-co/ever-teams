@@ -25,6 +25,14 @@ describe('a permission row of the role page', () => {
 		expect(isPermissionRowEnabled(TASK_ROW, { A: heldPermission('A', true) })).toBe(false);
 	});
 
+	it('saves creating and editing tasks from one switch only', () => {
+		const savingCreate = PERMISSION_ROWS.filter((row) => row.permissions.includes('ORG_TASK_ADD'));
+		const savingEdit = PERMISSION_ROWS.filter((row) => row.permissions.includes('ORG_TASK_EDIT'));
+
+		expect(savingCreate).toHaveLength(1);
+		expect(savingEdit).toEqual(savingCreate);
+	});
+
 	it('keeps every switch the page had, each with its own id', () => {
 		const ids = PERMISSION_ROWS.map((row) => row.id);
 

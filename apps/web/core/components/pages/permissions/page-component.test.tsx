@@ -61,12 +61,19 @@ function openEmployeeRole() {
 	fireEvent.click(screen.getByText('EMPLOYEE'));
 }
 
-function switchOfRow(labelKey: string): HTMLElement {
-	const row = screen.getByText(labelKey).closest('div');
-	if (!row) {
+function rowOf(labelKey: string): HTMLElement {
+	let node = screen.getByText(labelKey).parentElement;
+	while (node && !within(node).queryByRole('switch')) {
+		node = node.parentElement;
+	}
+	if (!node) {
 		throw new Error(`no row for ${labelKey}`);
 	}
-	return within(row).getByRole('switch');
+	return node;
+}
+
+function switchOfRow(labelKey: string): HTMLElement {
+	return within(rowOf(labelKey)).getByRole('switch');
 }
 
 function writesOf(permission: string): boolean[] {
@@ -75,6 +82,40 @@ function writesOf(permission: string): boolean[] {
 		.filter((written) => written.permission === permission)
 		.map((written) => written.enabled);
 }
+
+/**
+ * Diane turned "Epics create/close" off and three other switches went off with it (#5729): the four were saved as
+ * the same two permissions. The page now shows them as the one switch they are.
+ */
+describe('the task switch of the role page', () => {
+	beforeEach(() => {
+		jest.clearAllMocks();
+	});
+
+	it('is one switch that names the four abilities it saves', () => {
+		mockRolePermissions = { ORG_TASK_ADD: held('ORG_TASK_ADD', true), ORG_TASK_EDIT: held('ORG_TASK_EDIT', true) };
+		openEmployeeRole();
+
+		const row = rowOf('pages.settingsTeam.TASKS_CREATE_EDIT');
+		expect(within(row).getByText('pages.settingsTeam.TASKS_CREATE_EDIT_DESCRIPTION')).toBeTruthy();
+		expect(within(row).getAllByRole('switch')).toHaveLength(1);
+		for (const sharedRow of [
+			'pages.settingsTeam.ESTIMATE_ISSUE',
+			'pages.settingsTeam.EPICS_CREATE_CLOSE',
+			'pages.settingsTeam.ISSUE_CREATE_CLOSE',
+			'pages.settingsTeam.ISSUE_ASSIGN_UNASSIGN'
+		]) {
+			expect(screen.queryByText(sharedRow)).toBeNull();
+		}
+	});
+
+	it('keeps every other switch of the page', () => {
+		mockRolePermissions = {};
+		openEmployeeRole();
+
+		expect(screen.getAllByRole('switch')).toHaveLength(7);
+	});
+});
 
 /**
  * Diane, on Roles & permissions, finds EMPLOYEE able to create tasks but not to edit them (#5729). The row reads as
@@ -89,7 +130,7 @@ describe('a switch of the role page that saves two permissions', () => {
 		mockRolePermissions = { ORG_TASK_ADD: held('ORG_TASK_ADD', true), ORG_TASK_EDIT: held('ORG_TASK_EDIT', false) };
 		openEmployeeRole();
 
-		fireEvent.click(switchOfRow('pages.settingsTeam.ESTIMATE_ISSUE'));
+		fireEvent.click(switchOfRow('pages.settingsTeam.TASKS_CREATE_EDIT'));
 
 		expect(writesOf('ORG_TASK_EDIT')).toEqual([true]);
 		expect(writesOf('ORG_TASK_ADD')).toEqual([]);
@@ -106,6 +147,19 @@ describe('a switch of the role page that saves two permissions', () => {
 
 		expect(writesOf('ORG_EMPLOYEES_EDIT')).toEqual([false]);
 		expect(writesOf('CHANGE_SELECTED_EMPLOYEE')).toEqual([false]);
+	});
+
+	it('turns both on from one click on the task switch, when both were off', () => {
+		mockRolePermissions = {
+			ORG_TASK_ADD: held('ORG_TASK_ADD', false),
+			ORG_TASK_EDIT: held('ORG_TASK_EDIT', false)
+		};
+		openEmployeeRole();
+
+		fireEvent.click(switchOfRow('pages.settingsTeam.TASKS_CREATE_EDIT'));
+
+		expect(writesOf('ORG_TASK_ADD')).toEqual([true]);
+		expect(writesOf('ORG_TASK_EDIT')).toEqual([true]);
 	});
 
 	it('still saves a switch of one permission as before', () => {

@@ -7,29 +7,18 @@ export type TRolePermissionsByName = Readonly<Record<string, TRolePermission | u
 export type TPermissionRow = Readonly<{
 	id: string;
 	labelKey: DottedLanguageObjectStringPaths;
+	descriptionKey?: DottedLanguageObjectStringPaths;
 	permissions: readonly string[];
 }>;
 
 export const PERMISSION_ROWS: readonly TPermissionRow[] = [
 	{ id: 'track-time', labelKey: 'pages.settingsTeam.TRACK_TIME', permissions: ['TIME_TRACKER'] },
+	// Estimating, epics, issues and assignment are all saved as these two permissions: one switch, so the page
+	// shows what is saved (#5729)
 	{
-		id: 'estimate-issue',
-		labelKey: 'pages.settingsTeam.ESTIMATE_ISSUE',
-		permissions: ['ORG_TASK_ADD', 'ORG_TASK_EDIT']
-	},
-	{
-		id: 'epics-create-close',
-		labelKey: 'pages.settingsTeam.EPICS_CREATE_CLOSE',
-		permissions: ['ORG_TASK_ADD', 'ORG_TASK_EDIT']
-	},
-	{
-		id: 'issue-create-close',
-		labelKey: 'pages.settingsTeam.ISSUE_CREATE_CLOSE',
-		permissions: ['ORG_TASK_ADD', 'ORG_TASK_EDIT']
-	},
-	{
-		id: 'issue-assign-unassign',
-		labelKey: 'pages.settingsTeam.ISSUE_ASSIGN_UNASSIGN',
+		id: 'tasks-create-edit',
+		labelKey: 'pages.settingsTeam.TASKS_CREATE_EDIT',
+		descriptionKey: 'pages.settingsTeam.TASKS_CREATE_EDIT_DESCRIPTION',
 		permissions: ['ORG_TASK_ADD', 'ORG_TASK_EDIT']
 	},
 	{ id: 'invite-members', labelKey: 'pages.settingsTeam.INVITE_MEMBERS', permissions: ['ORG_INVITE_EDIT'] },

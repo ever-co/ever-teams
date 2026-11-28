@@ -33,6 +33,8 @@ const ROLE_ITEM =
 const ROLE_ITEM_ACTIVE = 'bg-foreground/5 font-medium text-foreground';
 const PERMISSION_ROW = 'flex w-full items-center justify-between gap-6 py-1';
 const PERMISSION_LABEL = 'min-w-0 text-sm font-medium text-foreground';
+const PERMISSION_TEXT = 'flex min-w-0 flex-col gap-0.5';
+const PERMISSION_DESCRIPTION = 'text-xs text-muted-foreground text-pretty';
 const PERMISSION_CONTROL = 'flex shrink-0 items-center';
 
 const Permissions = () => {
@@ -126,7 +128,12 @@ const Permissions = () => {
 						<div className="flex flex-col hairline-divide-y divide-border">
 							{PERMISSION_ROWS.map((row) => (
 								<div className={PERMISSION_ROW} key={row.id}>
-									<Text className={PERMISSION_LABEL}>{t(row.labelKey)}</Text>
+									<div className={PERMISSION_TEXT}>
+										<Text className={PERMISSION_LABEL}>{t(row.labelKey)}</Text>
+										{row.descriptionKey && (
+											<Text className={PERMISSION_DESCRIPTION}>{t(row.descriptionKey)}</Text>
+										)}
+									</div>
 									<div className={PERMISSION_CONTROL}>
 										<CommonToggle
 											enabledText={t('common.ACTIVATED')}
