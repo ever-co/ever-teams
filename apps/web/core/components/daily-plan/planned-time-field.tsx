@@ -1,3 +1,4 @@
+// cspell:ignore Plannable
 'use client';
 
 import { useState, type KeyboardEvent } from 'react';
