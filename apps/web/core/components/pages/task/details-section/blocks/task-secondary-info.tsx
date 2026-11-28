@@ -1,6 +1,7 @@
 import { useModal, useUpdateTask } from '@/core/hooks';
 import { activeTeamState, isTeamManagerState } from '@/core/stores';
 import { useUserQuery } from '@/core/hooks/queries/user-user.query';
+import { useTaskTeam } from '@/core/hooks/tasks/use-task-team';
 import { ERoleName } from '@/core/types/generics/enums/role';
 import { Plus, Trash } from '@/core/components/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -60,6 +61,7 @@ export function ProjectDropDown(props: ITaskProjectDropdownProps) {
 	const { openModal, isOpen, closeModal } = useModal();
 	const { organizationProjects } = useOrganizationProjectsQuery();
 	const activeTeam = useAtomValue(activeTeamState);
+	const taskTeam = useTaskTeam(task);
 	const { updateTask, updateLoading } = useUpdateTask();
 	const t = useTranslations();
 
@@ -77,23 +79,25 @@ export function ProjectDropDown(props: ITaskProjectDropdownProps) {
 		return isGlobalAdmin || isTeamManager;
 	}, [user?.role?.name, isTeamManager]);
 
-	// Filter valid projects based on active team context:
+	// Filter valid projects based on the task's team context:
 	// - "All Teams" mode (no active team): show ALL projects
-	// - Specific team: show team projects + global projects (no team assigned)
+	// - Specific team: show the projects of the task's own team + global projects (no team assigned)
+	const projectTeam = activeTeam?.id ? taskTeam : null;
+	const projectTeamId = projectTeam?.id;
 	const validProjects = useMemo(() => {
 		return organizationProjects.filter((project) => {
 			// First check if it's a valid project
 			if (!isValidProjectForDisplay(project)) return false;
 			// "All Teams" selected (no active team) → show ALL projects (team-specific + global)
-			if (!activeTeam?.id) return true;
+			if (!projectTeamId) return true;
 			// Show projects that either:
-			// 1. Belong to the active team
+			// 1. Belong to the task's team
 			// 2. Have no teams assigned ("Global" projects - accessible to everyone)
-			const belongsToTeam = projectBelongsToTeam(project, activeTeam.id);
+			const belongsToTeam = projectBelongsToTeam(project, projectTeamId);
 			const isGlobalProject = projectHasNoTeams(project);
 			return belongsToTeam || isGlobalProject;
 		});
-	}, [organizationProjects, activeTeam?.id]);
+	}, [organizationProjects, projectTeamId]);
 
 	const [selected, setSelected] = useState<TOrganizationProject | null>(null);
 
@@ -165,8 +169,8 @@ export function ProjectDropDown(props: ITaskProjectDropdownProps) {
 
 	const sharedGroupLabel = t('taskMenus.projectGroups.shared');
 	const projectOptions = useMemo(
-		() => projectMenuOptions(validProjects, activeTeam, sharedGroupLabel),
-		[validProjects, activeTeam, sharedGroupLabel]
+		() => projectMenuOptions(validProjects, projectTeam, sharedGroupLabel),
+		[validProjects, projectTeam, sharedGroupLabel]
 	);
 
 	const triggerLabel = projectTriggerLabel(t, selected);
