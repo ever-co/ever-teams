@@ -14,11 +14,7 @@ function entryNameOf(entry: OverlappedEntry, fallback: string): string {
 	return entry.taskTitle ?? entry.projectName ?? fallback;
 }
 
-/**
- * Asked before a manual time save that overlaps time already recorded: which entries would be removed, each
- * with its whole duration, and how much that makes. Cancel goes back to the dialog underneath, which keeps its
- * values.
- */
+// Cancel returns to the manual time dialog with the form values intact.
 export function TimeOverlapConfirmDialog({
 	guard,
 	confirmLabel
@@ -50,7 +46,7 @@ export function TimeOverlapConfirmDialog({
 			<span className="flex min-w-0 flex-col">
 				<span className="truncate font-medium">{entryNameOf(entry, t('timeOverlap.NO_TASK'))}</span>
 				<span className="text-xs tabular-nums text-muted-foreground">
-					{t('timeOverlap.ENTRY_REMOVED', {
+					{t('timeOverlap.ENTRY_OVERLAPPING', {
 						when: whenOf(entry),
 						duration: formatOverlapDuration(entry.removedSeconds)
 					})}

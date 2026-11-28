@@ -3,7 +3,7 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TimeOverlapGuard } from '@/core/hooks/timesheet/use-time-overlap-guard';
-import type { OverlappedEntry } from '@/core/lib/utils/time-log-overlap';
+import { overlapSummaryOf, type OverlappedEntry } from '@/core/lib/utils/time-log-overlap';
 import { TimeOverlapCheckError, TimeOverlapConfirmDialog } from './time-overlap-confirm-dialog';
 
 type MockConsequence = { key: string; text: React.ReactNode };
@@ -31,6 +31,7 @@ jest.mock('next-intl', () => ({
 	useTranslations: () => translate,
 	useLocale: () => 'en'
 }));
+jest.mock('@/core/hooks/common/use-workspace-locale', () => ({ useWorkspaceLocale: () => 'en' }));
 jest.mock('@/core/components/icons', () => ({ CircleAlert: () => null, Clock: () => null }));
 jest.mock('@/core/components/settings/kit/danger', () => ({
 	ConfirmDestructiveDialog: (props: MockConfirmDialogProps) => {
@@ -58,7 +59,6 @@ jest.mock('@/core/components/settings/kit/danger', () => ({
 	}
 }));
 
-// An entry of 1h 54m: the API removes it whole, however little of it the new time overlaps
 function entry(id: string, overrides: Partial<OverlappedEntry> = {}): OverlappedEntry {
 	return {
 		id,
@@ -91,16 +91,36 @@ function guardWith(entries: OverlappedEntry[], overrides: Partial<TimeOverlapGua
 }
 
 describe('TimeOverlapConfirmDialog', () => {
-	it('names the whole duration of the entry that would be removed, and the entry with its own range', () => {
+	it('shows the original range and full duration of a fully covered entry', () => {
 		render(<TimeOverlapConfirmDialog guard={guardWith([entry('a')])} confirmLabel="Add time anyway" />);
 
 		expect(screen.getByText('timeOverlap.TITLE {"duration":"1h 54m"}')).toBeTruthy();
 		expect(screen.getByText('timeOverlap.DESCRIPTION {"count":1}')).toBeTruthy();
 		expect(screen.getByText('Task a')).toBeTruthy();
-		const entryLine = screen.getByText(/timeOverlap\.ENTRY_REMOVED/).textContent ?? '';
+		const entryLine = screen.getByText(/timeOverlap\.ENTRY_OVERLAPPING/).textContent ?? '';
 		expect(entryLine).toContain('"duration":"1h 54m"');
 		expect(entryLine).toContain('12:53');
 		expect(entryLine).toContain('2:47');
+	});
+
+	it('shows #5720 as one minute of overlap', () => {
+		const summary = overlapSummaryOf({
+			periods: [{ start: new Date('2026-11-22T08:01:00Z'), end: new Date('2026-11-22T08:03:00Z') }],
+			logs: [
+				{ id: 'first', startedAt: '2026-11-22T08:00:41Z', stoppedAt: '2026-11-22T08:01:41Z' },
+				{ id: 'second', startedAt: '2026-11-22T08:02:41Z', stoppedAt: '2026-11-22T08:03:42Z' }
+			],
+			now: new Date('2026-11-22T10:00:00Z')
+		});
+		const guard = guardWith(summary.entries, { summary });
+		render(<TimeOverlapConfirmDialog guard={guard} confirmLabel="Add time anyway" />);
+
+		expect(screen.getByText('timeOverlap.TITLE {"duration":"1m"}')).toBeTruthy();
+		expect(screen.getByText('timeOverlap.DESCRIPTION {"count":2}')).toBeTruthy();
+		const rows = screen.getAllByRole('listitem');
+		expect(rows).toHaveLength(2);
+		expect(rows[0].textContent).toContain('"duration":"41s"');
+		expect(rows[1].textContent).toContain('"duration":"19s"');
 	});
 
 	it('names an entry by its project, or says it has no task', () => {
@@ -120,7 +140,7 @@ describe('TimeOverlapConfirmDialog', () => {
 			<TimeOverlapConfirmDialog guard={guardWith([entry('a', { isRunning: true })])} confirmLabel="Save anyway" />
 		);
 
-		const entryLine = screen.getByText(/timeOverlap\.ENTRY_REMOVED/).textContent ?? '';
+		const entryLine = screen.getByText(/timeOverlap\.ENTRY_OVERLAPPING/).textContent ?? '';
 		expect(entryLine).toContain('timeOverlap.RUNNING_SINCE');
 		expect(entryLine).not.toContain('2:47');
 	});

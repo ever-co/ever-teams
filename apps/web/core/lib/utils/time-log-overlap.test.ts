@@ -37,8 +37,7 @@ describe('overlapSummaryOf', () => {
 		});
 	});
 
-	// Measured on the API: any overlap removes the overlapped entry whole, never only the time they share
-	it('a 1h 54m entry overlapped for 37 minutes counts 1h 54m', () => {
+	it('a 1h 54m entry overlapped for 37 minutes counts only those 37 minutes', () => {
 		const longLog: OverlapCandidateLog = {
 			id: 'long',
 			startedAt: '2026-11-10T12:53:00.000Z',
@@ -46,30 +45,30 @@ describe('overlapSummaryOf', () => {
 		};
 		const summary = overlapSummaryOf({ periods: [period('12:30', '13:30')], logs: [longLog], now: NOW });
 
-		expect(summary.entries[0].removedSeconds).toBe(114 * 60);
-		expect(summary.totalSeconds).toBe(114 * 60);
-		expect(formatOverlapDuration(summary.totalSeconds)).toBe('1h 54m');
+		expect(summary.entries[0].removedSeconds).toBe(37 * 60);
+		expect(summary.totalSeconds).toBe(37 * 60);
+		expect(formatOverlapDuration(summary.totalSeconds)).toBe('37m');
 	});
 
-	it('counts the whole entry when the new one overlaps its start', () => {
+	it('counts only the shared time when the new entry overlaps its start', () => {
 		const summary = overlapSummaryOf({ periods: [period('18:30', '18:50')], logs: [trackedLog], now: NOW });
 
-		expect(summary.totalSeconds).toBe(WHOLE_TRACKED_ENTRY);
+		expect(summary.totalSeconds).toBe(8 * 60);
 	});
 
-	it('counts the whole entry when the new one overlaps its end', () => {
+	it('counts only the shared time when the new entry overlaps its end', () => {
 		const summary = overlapSummaryOf({ periods: [period('19:00', '20:00')], logs: [trackedLog], now: NOW });
 
-		expect(summary.totalSeconds).toBe(WHOLE_TRACKED_ENTRY);
+		expect(summary.totalSeconds).toBe(20 * 60);
 	});
 
-	it('counts the whole entry when the new one sits in its middle', () => {
+	it('counts only the cut-out interval when the new entry sits in its middle', () => {
 		const summary = overlapSummaryOf({ periods: [period('18:50', '19:00')], logs: [trackedLog], now: NOW });
 
-		expect(summary.totalSeconds).toBe(WHOLE_TRACKED_ENTRY);
+		expect(summary.totalSeconds).toBe(10 * 60);
 	});
 
-	it('removes nothing from an entry that only touches the new one', () => {
+	it('ignores an entry that only touches the new period', () => {
 		const endsWhereItStarts = overlapSummaryOf({
 			periods: [period('19:20', '20:00')],
 			logs: [trackedLog],
@@ -86,7 +85,7 @@ describe('overlapSummaryOf', () => {
 		expect(startsWhereItEnds.entries).toEqual([]);
 	});
 
-	it('removes nothing for a reversed or an empty period', () => {
+	it('ignores reversed and empty periods', () => {
 		const summary = overlapSummaryOf({
 			periods: [period('19:30', '18:30'), period('19:00', '19:00')],
 			logs: [trackedLog],
@@ -110,10 +109,10 @@ describe('overlapSummaryOf', () => {
 		});
 
 		expect(summary.entries.map((entry) => entry.id)).toEqual(['other']);
-		expect(summary.totalSeconds).toBe(30 * 60);
+		expect(summary.totalSeconds).toBe(20 * 60);
 	});
 
-	it('counts a running entry from its start up to now, whatever end the API last stored', () => {
+	it('flags a running timer without counting its time', () => {
 		const runningLog: OverlapCandidateLog = {
 			id: 'running',
 			startedAt: '2026-11-10T22:00:00.000Z',
@@ -122,12 +121,13 @@ describe('overlapSummaryOf', () => {
 		};
 		const summary = overlapSummaryOf({ periods: [period('22:45', '23:30')], logs: [runningLog], now: NOW });
 
-		expect(summary.totalSeconds).toBe(60 * 60);
+		expect(summary.totalSeconds).toBe(0);
+		expect(summary.entries[0].removedSeconds).toBe(0);
 		expect(summary.entries[0].isRunning).toBe(true);
 		expect(summary.entries[0].end).toEqual(NOW);
 	});
 
-	it('counts a running entry without a stored end up to now', () => {
+	it('flags a running timer with no stored end', () => {
 		const runningLog: OverlapCandidateLog = {
 			id: 'running',
 			startedAt: '2026-11-10T22:30:00.000Z',
@@ -136,10 +136,11 @@ describe('overlapSummaryOf', () => {
 		};
 		const summary = overlapSummaryOf({ periods: [period('22:00', '23:30')], logs: [runningLog], now: NOW });
 
-		expect(summary.totalSeconds).toBe(30 * 60);
+		expect(summary.totalSeconds).toBe(0);
+		expect(summary.entries[0].end).toEqual(NOW);
 	});
 
-	it('checks every period and counts an entry two periods overlap once, whole', () => {
+	it('adds disjoint intersections across every period and deduplicates log IDs', () => {
 		const morningLog: OverlapCandidateLog = {
 			id: 'morning',
 			startedAt: '2026-11-10T09:00:00.000Z',
@@ -152,9 +153,104 @@ describe('overlapSummaryOf', () => {
 		});
 
 		expect(summary.entries.map((entry) => entry.id)).toEqual(['morning', 'tracked']);
-		expect(summary.entries[0].removedSeconds).toBe(30 * 60);
-		expect(summary.entries[1].removedSeconds).toBe(WHOLE_TRACKED_ENTRY);
-		expect(summary.totalSeconds).toBe(30 * 60 + WHOLE_TRACKED_ENTRY);
+		expect(summary.entries[0].removedSeconds).toBe(10 * 60);
+		expect(summary.entries[1].removedSeconds).toBe(28 * 60);
+		expect(summary.totalSeconds).toBe(38 * 60);
+	});
+
+	it('reproduces #5720: 41 seconds from the first entry plus 19 from the second, not their whole durations', () => {
+		const logs: OverlapCandidateLog[] = [
+			{ id: 'first', startedAt: '2026-11-10T08:00:41Z', stoppedAt: '2026-11-10T08:01:41Z' },
+			{ id: 'second', startedAt: '2026-11-10T08:02:41Z', stoppedAt: '2026-11-10T08:03:42Z' }
+		];
+		const summary = overlapSummaryOf({ periods: [period('08:01', '08:03')], logs, now: NOW });
+
+		expect(summary.entries.map((entry) => entry.removedSeconds)).toEqual([41, 19]);
+		expect(summary.totalSeconds).toBe(60);
+		expect(formatOverlapDuration(summary.totalSeconds)).toBe('1m');
+	});
+
+	it('unions overlapping, contained, repeated and adjacent periods without counting their shared time twice', () => {
+		const summary = overlapSummaryOf({
+			periods: [
+				period('19:00', '19:10'),
+				period('18:45', '19:00'),
+				period('18:50', '19:05'),
+				period('18:50', '18:55'),
+				period('18:45', '19:00')
+			],
+			logs: [trackedLog, trackedLog],
+			now: NOW
+		});
+
+		expect(summary.entries).toHaveLength(1);
+		expect(summary.totalSeconds).toBe(25 * 60);
+	});
+
+	it('counts the entire entry exactly once when the period matches its boundaries', () => {
+		const summary = overlapSummaryOf({
+			periods: [period('18:42', '19:20')],
+			logs: [trackedLog, trackedLog],
+			now: NOW
+		});
+
+		expect(summary.entries).toHaveLength(1);
+		expect(summary.totalSeconds).toBe(WHOLE_TRACKED_ENTRY);
+	});
+
+	it('keeps fractional seconds across disjoint intersections until formatting', () => {
+		const summary = overlapSummaryOf({
+			periods: [
+				{ start: new Date('2026-11-10T18:50:00.000Z'), end: new Date('2026-11-10T18:50:00.600Z') },
+				{ start: new Date('2026-11-10T18:51:00.000Z'), end: new Date('2026-11-10T18:51:00.600Z') }
+			],
+			logs: [trackedLog],
+			now: NOW
+		});
+
+		expect(summary.totalSeconds).toBe(1.2);
+	});
+
+	it('formats the total without rounding each fractional overlap up', () => {
+		const summary = overlapSummaryOf({
+			periods: [period('08:00', '08:02')],
+			logs: [
+				{ id: 'first', startedAt: '2026-11-10T08:00:00Z', stoppedAt: '2026-11-10T08:00:44.600Z' },
+				{ id: 'second', startedAt: '2026-11-10T08:01:00Z', stoppedAt: '2026-11-10T08:01:44.600Z' }
+			],
+			now: NOW
+		});
+
+		expect(summary.entries.map((entry) => entry.removedSeconds)).toEqual([44.6, 44.6]);
+		expect(summary.totalSeconds).toBe(89.2);
+		expect(formatOverlapDuration(summary.totalSeconds)).toBe('1m');
+	});
+
+	it('sums exact milliseconds before rounding the total for display', () => {
+		const summary = overlapSummaryOf({
+			periods: [period('08:00', '08:04')],
+			logs: [
+				{ id: 'first', startedAt: '2026-11-10T08:00:00Z', stoppedAt: '2026-11-10T08:00:00.014Z' },
+				{ id: 'second', startedAt: '2026-11-10T08:01:00Z', stoppedAt: '2026-11-10T08:02:04.118Z' },
+				{ id: 'third', startedAt: '2026-11-10T08:03:00Z', stoppedAt: '2026-11-10T08:03:25.868Z' }
+			],
+			now: NOW
+		});
+
+		expect(summary.totalSeconds).toBe(90);
+		expect(formatOverlapDuration(summary.totalSeconds)).toBe('2m');
+	});
+
+	it('keeps a subsecond conflict identifiable without rounding its duration to zero', () => {
+		const summary = overlapSummaryOf({
+			periods: [{ start: at('18:50'), end: new Date('2026-11-10T18:50:00.400Z') }],
+			logs: [trackedLog],
+			now: NOW
+		});
+
+		expect(summary.entries).toHaveLength(1);
+		expect(summary.entries[0].removedSeconds).toBe(0.4);
+		expect(summary.totalSeconds).toBe(0.4);
 	});
 
 	it('skips an entry without a readable start', () => {
@@ -235,7 +331,16 @@ describe('formatOverlapDuration', () => {
 		expect(formatOverlapDuration(3600 + 5 * 60)).toBe('1h 5m');
 	});
 
-	it('never writes less than a minute', () => {
-		expect(formatOverlapDuration(12)).toBe('1m');
+	it('shows short overlaps in seconds, including positive subsecond values', () => {
+		expect(formatOverlapDuration(41)).toBe('41s');
+		expect(formatOverlapDuration(19)).toBe('19s');
+		expect(formatOverlapDuration(0.4)).toBe('0.4s');
+		expect(formatOverlapDuration(59.999)).toBe('59.999s');
+		expect(formatOverlapDuration(60)).toBe('1m');
+	});
+
+	it('rounds only at the displayed minute boundary, keeping fractional seconds', () => {
+		expect(formatOverlapDuration(89.9)).toBe('1m');
+		expect(formatOverlapDuration(90)).toBe('2m');
 	});
 });

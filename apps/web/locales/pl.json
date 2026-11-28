@@ -7507,9 +7507,9 @@
 		"ABOUT_LINK": "O {appName}"
 	},
 	"timeOverlap": {
-		"TITLE": "To usunie {duration} zarejestrowanego czasu",
-		"DESCRIPTION": "{count, plural, one {Czas pokrywa się z # zapisanym już wpisem. Zapisanie usunie ten wpis w całości, a nie tylko wspólny czas.} few {Czas pokrywa się z # zapisanymi już wpisami. Zapisanie usunie te wpisy w całości, a nie tylko wspólny czas.} many {Czas pokrywa się z # zapisanymi już wpisami. Zapisanie usunie te wpisy w całości, a nie tylko wspólny czas.} other {Czas pokrywa się z # zapisanego już wpisu. Zapisanie usunie te wpisy w całości, a nie tylko wspólny czas.}}",
-		"ENTRY_REMOVED": "{when} · zostanie usunięte {duration}",
+		"TITLE": "Pokrywający się zarejestrowany czas: {duration}",
+		"DESCRIPTION": "{count, plural, one {Czas pokrywa się z # zapisanym już wpisem.} few {Czas pokrywa się z # zapisanymi już wpisami.} many {Czas pokrywa się z # zapisanymi już wpisami.} other {Czas pokrywa się z # zapisanego już wpisu.}} Zapisanie zwykle usuwa pokrywający się czas. Wpisy mogą zostać usunięte, jeśli w całości mieszczą się w nowym okresie lub pozostało w nich zbyt mało zarejestrowanego czasu.",
+		"ENTRY_OVERLAPPING": "{when} · {duration} wspólnego czasu",
 		"RUNNING_SINCE": "Trwa od {start}",
 		"NO_TASK": "Brak zadania",
 		"MORE_ENTRIES": "{count, plural, one {I jeszcze # wpis} few {I jeszcze # wpisy} many {I jeszcze # wpisów} other {I jeszcze # wpisu}}",
