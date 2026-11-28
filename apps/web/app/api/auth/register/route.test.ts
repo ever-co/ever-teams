@@ -18,7 +18,8 @@ const mockRequests = {
 	createOrganizationRequest: jest.fn(),
 	createEmployeeFromUser: jest.fn(),
 	createOrganizationTeamRequest: jest.fn(),
-	refreshTokenRequest: jest.fn()
+	refreshTokenRequest: jest.fn(),
+	updateUserAvatarRequest: jest.fn()
 };
 const mockRecaptcha = jest.fn();
 
@@ -594,3 +595,69 @@ describe('POST /api/auth/register — e-mail confirmation first (ever-co/ever-ga
 	});
 });
 
+describe('POST /api/auth/register — the time zone of the new profile (#5687)', () => {
+	const berlinBody = { ...validBody, timezone: 'Europe/Berlin (UTC +01:00)' };
+
+	beforeEach(() => {
+		mockRequests.updateUserAvatarRequest.mockReset();
+		mockRequests.updateUserAvatarRequest.mockResolvedValue({ data: {} });
+	});
+
+	it("saves the zone's name, never the label with its offset, once an active account is signed in", async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: true } });
+		const { POST } = loadRoute({});
+
+		const res = await POST(post(berlinBody));
+
+		expect(res.status).toBe(200);
+		expect(mockRequests.updateUserAvatarRequest).toHaveBeenCalledTimes(1);
+		expect(mockRequests.updateUserAvatarRequest).toHaveBeenCalledWith(
+			{ data: { timeZone: 'Europe/Berlin' }, id: 'user-1', tenantId: 'tenant-1' },
+			't1'
+		);
+	});
+
+	it('keeps the sign-up going when the zone cannot be saved', async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: true } });
+		mockRequests.updateUserAvatarRequest.mockRejectedValue(new Error('refused'));
+		const { POST } = loadRoute({});
+
+		const res = await POST(post(berlinBody));
+
+		expect(res.status).toBe(200);
+	});
+
+	it('saves nothing for a value that names no zone', async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: true } });
+		const { POST } = loadRoute({});
+
+		await POST(post({ ...validBody, timezone: 'Nowhere/Land (UTC +01:00)' }));
+
+		expect(mockRequests.updateUserAvatarRequest).not.toHaveBeenCalled();
+	});
+
+	it('keeps the zone with the team name while the account waits for its e-mail confirmation', async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: false } });
+		const { POST } = loadRoute({});
+
+		const res = await POST(post(berlinBody));
+
+		expect(res.status).toBe(201);
+		expect(res.headers.get('set-cookie')).toContain('ever-teams-signup-time-zone=Europe%2FBerlin');
+		expect(mockRequests.updateUserAvatarRequest).not.toHaveBeenCalled();
+	});
+
+	it('keeps no zone cookie for a value that names no zone', async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: false } });
+		const { POST } = loadRoute({});
+
+		const res = await POST(post({ ...validBody, timezone: 'Nowhere/Land' }));
+
+		expect(res.headers.get('set-cookie')).not.toContain('ever-teams-signup-time-zone');
+	});
+});
