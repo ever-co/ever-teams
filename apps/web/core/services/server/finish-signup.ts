@@ -1,6 +1,7 @@
 import type { NextResponse } from 'next/server';
 import { requestCookies } from './request-cookies';
 import { provisionEverIdWorkspace } from './ever-id/provision';
+import { signupZoneNameOf } from '@/core/lib/utils/signup-time-zone';
 
 /**
  * The second half of an e-mail sign-up. Gauzy keeps a self-registered account inactive until the link in its
@@ -24,6 +25,27 @@ export function setSignupTeamCookie(response: NextResponse, team: string, secure
 		path: '/',
 		maxAge: SIGNUP_TEAM_MAX_AGE_S
 	});
+}
+
+export const SIGNUP_TIME_ZONE_COOKIE = 'ever-teams-signup-time-zone';
+
+export function setSignupTimeZoneCookie(response: NextResponse, sentTimeZone: unknown, secure: boolean): void {
+	const zone = signupZoneNameOf(sentTimeZone);
+	if (!zone) return;
+	response.cookies.set(SIGNUP_TIME_ZONE_COOKIE, zone, {
+		httpOnly: true,
+		sameSite: 'lax',
+		secure,
+		path: '/',
+		maxAge: SIGNUP_TEAM_MAX_AGE_S
+	});
+}
+
+export function readSignupTimeZone(req: Request): string | undefined {
+	const kept = requestCookies(req).get(SIGNUP_TIME_ZONE_COOKIE);
+	const zone = signupZoneNameOf(kept);
+	if (!zone) return undefined;
+	return zone;
 }
 
 /** The team name kept at sign-up, if any. */
@@ -51,8 +73,12 @@ export async function finishSignupWorkspace(input: {
 		workspaceToken: input.workspaceToken,
 		fallbackUserId: input.userId,
 		team: readSignupTeam(input.req),
-		timezone: input.timezone
+		timezone: input.timezone,
+		profileTimeZone: readSignupTimeZone(input.req)
 	});
-	if (result === 'ok') input.response.cookies.delete(SIGNUP_TEAM_COOKIE);
+	if (result === 'ok') {
+		input.response.cookies.delete(SIGNUP_TEAM_COOKIE);
+		input.response.cookies.delete(SIGNUP_TIME_ZONE_COOKIE);
+	}
 	return result;
 }
