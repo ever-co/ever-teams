@@ -9,7 +9,20 @@ interface OpenStatusCandidate {
 	organizationTeamId?: string | null;
 }
 
+interface PickedStatusCandidate extends OpenStatusCandidate {
+	name?: string | null;
+}
+
 const OPEN_VALUE = 'open';
+
+/** The team's own row among rows that stand for the same status, else the first of them. */
+function teamRowFirst<T extends OpenStatusCandidate>(rows: ReadonlyArray<T>): T | undefined {
+	const ofTheTeam = rows.find((row) => Boolean(row.organizationTeamId));
+	if (ofTheTeam) {
+		return ofTheTeam;
+	}
+	return rows[0];
+}
 
 /**
  * The "open" status a task gets when none was picked. A list can hold two of them, the platform's own row and the
@@ -18,11 +31,22 @@ const OPEN_VALUE = 'open';
  */
 export function openStatusOfNewTask<T extends OpenStatusCandidate>(statuses: ReadonlyArray<T>): T | undefined {
 	const openStatuses = statuses.filter((status) => status.value === OPEN_VALUE);
-	const ofTheTeam = openStatuses.find((status) => Boolean(status.organizationTeamId));
-	if (ofTheTeam) {
-		return ofTheTeam;
+	return teamRowFirst(openStatuses);
+}
+
+/**
+ * The status record a task is created in for the status the form picked: the menus pick a status by its value, and a
+ * name is matched too, as the form used to pass it. The team's own row wins over the platform's, as for "open".
+ */
+export function pickedStatusOfNewTask<T extends PickedStatusCandidate>(
+	picked: string | null | undefined,
+	statuses: ReadonlyArray<T>
+): T | undefined {
+	if (!picked) {
+		return undefined;
 	}
-	return openStatuses[0];
+	const matching = statuses.filter((status) => status.value === picked || status.name === picked);
+	return teamRowFirst(matching);
 }
 
 /**

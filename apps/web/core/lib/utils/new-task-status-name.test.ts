@@ -1,4 +1,4 @@
-import { newTaskStatusNameOf, openStatusOfNewTask } from './new-task-status-name';
+import { newTaskStatusNameOf, openStatusOfNewTask, pickedStatusOfNewTask } from './new-task-status-name';
 
 const STATUSES = [
 	{ id: 'status-backlog', name: 'backlog' },
@@ -59,5 +59,35 @@ describe('the open status of a new task', () => {
 
 	it('is undefined for a list without an open status', () => {
 		expect(openStatusOfNewTask([BACKLOG])).toBeUndefined();
+	});
+});
+
+describe('the status record of a new task, for the status the form picked', () => {
+	const PROGRESS_OF_THE_PLATFORM = { id: 'progress-platform', name: 'in-progress', value: 'in-progress' };
+	const PROGRESS_OF_THE_TEAM = {
+		id: 'progress-team',
+		name: 'in-progress',
+		value: 'in-progress',
+		organizationTeamId: 'team-1'
+	};
+	const QA_REVIEW = { id: 'qa-team', name: 'QA review', value: 'qa-review', organizationTeamId: 'team-1' };
+
+	it('is found by its value, a custom status included', () => {
+		expect(pickedStatusOfNewTask('qa-review', [PROGRESS_OF_THE_TEAM, QA_REVIEW])).toBe(QA_REVIEW);
+	});
+
+	it('is found by its name too, as the form used to pass it', () => {
+		expect(pickedStatusOfNewTask('QA review', [PROGRESS_OF_THE_TEAM, QA_REVIEW])).toBe(QA_REVIEW);
+	});
+
+	it("is the team's own row when the platform's row has the same value (#5682)", () => {
+		expect(pickedStatusOfNewTask('in-progress', [PROGRESS_OF_THE_PLATFORM, PROGRESS_OF_THE_TEAM])).toBe(
+			PROGRESS_OF_THE_TEAM
+		);
+	});
+
+	it('is undefined when nothing was picked or nothing matches', () => {
+		expect(pickedStatusOfNewTask(null, [PROGRESS_OF_THE_TEAM])).toBeUndefined();
+		expect(pickedStatusOfNewTask('blocked', [PROGRESS_OF_THE_TEAM])).toBeUndefined();
 	});
 });
