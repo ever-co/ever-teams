@@ -2,7 +2,6 @@ import { useMemo } from 'react';
 import { TOrganizationTeamEmployee, TOrganizationTeam, TUser } from '@/core/types/schemas';
 import {
 	TEAM_MEMBER_CONSTANTS,
-	findOrCreateCurrentUser,
 	sortByWorkStatus,
 	filterAndPositionTeamMembers,
 	TeamMemberFilterType
@@ -39,8 +38,11 @@ export const useProcessedTeamMembers = (
 		// Sorting with optimized function
 		const sortedMembers = validMembers.sort(sortByWorkStatus);
 
-		// Find or create current user
-		const currentUser = findOrCreateCurrentUser(validMembers, user, activeTeam);
+		// An admin who opened a team she is not in has no card there (#5740)
+		let currentUser: TOrganizationTeamEmployee | undefined;
+		if (user) {
+			currentUser = validMembers.find((member) => member.employee?.userId === user.id);
+		}
 
 		const allMembersWithCurrent = [...validMembers];
 
