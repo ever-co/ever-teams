@@ -65,7 +65,10 @@ export function TaskNameInfoDisplay({
 					</div>
 				)}
 				<span className={clsxm('font-normal grow truncate text-foreground', taskTitleClassName)}>
-					<span className={clsxm('font-normal text-muted-foreground tabular-nums', taskNumberClassName)}>
+					<span
+						dir="ltr"
+						className={clsxm('font-normal text-muted-foreground tabular-nums', taskNumberClassName)}
+					>
 						#{task?.taskNumber} {dash && '-'}
 					</span>
 					{task?.title}
