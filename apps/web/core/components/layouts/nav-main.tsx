@@ -58,7 +58,7 @@ type NavItem = {
 const CURRENT_SUB_ITEM_MARK =
 	'relative before:pointer-events-none before:absolute before:inset-y-1.5 before:-left-[9px] before:w-0.5 before:rounded-full before:bg-primary';
 
-const SUB_ROW_TRAILING = 'ml-auto flex shrink-0 items-center transition-opacity';
+const SUB_ROW_TRAILING = 'ms-auto flex shrink-0 items-center transition-opacity';
 
 /** Under the pointer, on keyboard focus or while its menu is open, a row with actions trades its mark for them. */
 const SUB_ROW_TRAILING_YIELDING =
@@ -229,7 +229,7 @@ export const NavMain = memo(function NavMain({ items }: Readonly<{ items: NavIte
 										aria-label={item.action.label}
 										title={item.action.label}
 										onClick={item.action.onClick}
-										className="right-7 text-muted-foreground"
+										className="end-7 text-muted-foreground"
 									>
 										{item.action.icon}
 									</SidebarMenuAction>
@@ -239,7 +239,7 @@ export const NavMain = memo(function NavMain({ items }: Readonly<{ items: NavIte
 										<CollapsibleTrigger asChild>
 											<SidebarMenuAction
 												aria-label={t('sidebar.TOGGLE_GROUP', { name: item.title })}
-												className="text-muted-foreground transition-transform duration-150 data-[state=open]:rotate-90 data-panel-open:rotate-90"
+												className="text-muted-foreground transition-transform duration-150 rtl:rotate-180 data-[state=open]:rotate-90 data-panel-open:rotate-90"
 											>
 												<ChevronRight aria-hidden="true" />
 											</SidebarMenuAction>
