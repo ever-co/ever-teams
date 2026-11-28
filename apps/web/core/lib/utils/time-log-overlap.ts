@@ -1,3 +1,4 @@
+// cspell:ignore slotless subsecond
 import { durationPartsOf } from '@/core/lib/utils/dashboard-figures';
 
 const MS_PER_SECOND = 1000;

@@ -582,5 +582,53 @@
 	{
 		"id": "removed:navigation:apps/web/playwright/test-servers.ts::EVER_ID_ISSUER_URL=http://127.0.0.1:3991/oidc::#1",
 		"reason": "Not removed: since the Playwright lanes (#5675, #5844) the port of the test OpenID Connect issuer depends on the lane a run uses, so the constant is the template `http://127.0.0.1:${lane?.idp ?? 3991}/oidc` instead of a literal. Without a lane it is still http://127.0.0.1:3991/oidc, the address the canonical configs (playwright.ever-id.config.ts, playwright.config.ts) run against. Test tooling under apps/web/playwright, not a route of the app."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/components/features/manual-time/time-overlap-confirm-dialog.test.tsx::names the whole duration of the entry that would be removed, and the entry with its own range::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'says a fully covered entry is removed, with its own range and whole duration' and 'marks only the entry lying wholly inside the new time as removed'."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/hooks/timesheet/use-time-overlap-guard.test.tsx::holds the save and counts the whole entry when the interval overlaps a part of it::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'holds the save and counts only the shared time when the interval overlaps part of an entry'."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::a 1h 54m entry overlapped for 37 minutes counts 1h 54m::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'a 1h 54m entry overlapped for 37 minutes counts only those 37 minutes'."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::checks every period and counts an entry two periods overlap once, whole::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'adds disjoint intersections across every period and deduplicates log IDs'."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::counts a running entry from its start up to now, whatever end the API last stored::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'flags a running timer without counting its time' (a running timer is refused, never trimmed)."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::counts a running entry without a stored end up to now::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'flags a running timer with no stored end' (a running timer is refused, never trimmed)."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::counts the whole entry when the new one overlaps its end::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'counts only the shared time when the new entry overlaps its end'."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::counts the whole entry when the new one overlaps its start::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'counts only the shared time when the new entry overlaps its start'."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::counts the whole entry when the new one sits in its middle::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'counts only the cut-out interval when the new entry sits in its middle'."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::never writes less than a minute::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'shows short overlaps in seconds, including positive subsecond values': the warning shows the 41 s and 19 s of #5720 instead of 1 minute each."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::removes nothing for a reversed or an empty period::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'ignores reversed and empty periods' (same assertion, renamed)."
+	},
+	{
+		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::removes nothing from an entry that only touches the new one::#1",
+		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'ignores an entry that only touches the new period' (same assertion, renamed)."
 	}
 ]

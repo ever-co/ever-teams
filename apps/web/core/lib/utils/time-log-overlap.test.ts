@@ -1,3 +1,4 @@
+// cspell:ignore subsecond
 import {
 	formatOverlapDuration,
 	hasUnreadableInterval,
