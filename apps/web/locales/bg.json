@@ -3725,6 +3725,7 @@
 	},
 	"modals": {
 		"createTask": {
+			"statusPicked": "Статус: {status}",
 			"labelsSelected": "{count, plural, one {# етикет} other {# етикета}}"
 		},
 		"requestToJoin": {

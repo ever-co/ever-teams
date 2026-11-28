@@ -3725,6 +3725,7 @@
 	},
 	"modals": {
 		"createTask": {
+			"statusPicked": "الحالة: {status}",
 			"labelsSelected": "{count, plural, zero {لا تسميات} one {تسمية واحدة} two {تسميتان} few {# تسميات} many {# تسمية} other {# تسمية}}"
 		},
 		"requestToJoin": {

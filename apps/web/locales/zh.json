@@ -3725,6 +3725,7 @@
 	},
 	"modals": {
 		"createTask": {
+			"statusPicked": "状态：{status}",
 			"labelsSelected": "{count, plural, other {# 个标签}}"
 		},
 		"requestToJoin": {
