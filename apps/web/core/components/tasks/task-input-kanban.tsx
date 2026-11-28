@@ -22,7 +22,7 @@ import { TaskIssuesDropdown } from './task-issue';
 import { useTranslations } from 'next-intl';
 import { Tooltip } from '../duplicated-components/tooltip';
 import { Nullable } from '@/core/types/generics/utils';
-import { ETaskSizeName, ETaskPriority, EIssueType, ETaskStatusName } from '@/core/types/generics/enums/task';
+import { ETaskSizeName, ETaskPriority, EIssueType } from '@/core/types/generics/enums/task';
 import { TTask } from '@/core/types/schemas/task/task.schema';
 import { Select } from '../features/projects/add-or-edit-project/steps/basic-information-form';
 import { cn } from '@/core/lib/helpers';
@@ -45,6 +45,8 @@ import {
 	type TaskCardVoiceValues
 } from '@/core/hooks/tasks/use-task-voice-fill';
 import { useFocusRefOnMount } from '@/core/hooks/common/use-focus-on-mount';
+import { useNewTaskStatus } from '@/core/hooks/tasks/use-new-task-status';
+import { NewTaskStatusSelect } from './new-task-status-select';
 
 type Props = {
 	task?: Nullable<TTask>;
@@ -416,12 +418,7 @@ function TaskCard({
 		taskLabels: activeTaskLabels
 	} = datas;
 
-	useEffect(() => {
-		if (taskStatus) {
-			taskStatus.current =
-				Object.values(ETaskStatusName).find((status) => status === kanbanTitle) ?? ETaskStatusName.OPEN;
-		}
-	}, [taskStatus, datas.hasCreateForm, kanbanTitle]);
+	const { status: newTaskStatus, setStatus: setNewTaskStatus } = useNewTaskStatus(kanbanTitle, taskStatus);
 
 	useEffect(() => {
 		if (datas.editMode) {
@@ -597,6 +594,7 @@ function TaskCard({
 			</div>
 
 			<div className="flex flex-wrap items-center gap-1.5">
+				<NewTaskStatusSelect value={newTaskStatus} onChange={setNewTaskStatus} />
 				{issueTypePicker}
 				{datas.hasCreateForm && (
 					<>
