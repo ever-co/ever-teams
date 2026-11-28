@@ -2693,7 +2693,7 @@
 			"ISSUE_CREATE_CLOSE": "Tworzenie/Zamykanie Problemów",
 			"ISSUE_ASSIGN_UNASSIGN": "Przypisywanie/Odprzypisywanie Problemów",
 			"TASKS_CREATE_EDIT": "Tworzenie i edycja zadań",
-			"TASKS_CREATE_EDIT_DESCRIPTION": "Szacowanie, tworzenie i zamykanie epików i problemów, przypisywanie i odpisywanie problemów",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "Szacowanie, tworzenie i zamykanie epików i problemów, przypisywanie problemów i usuwanie przypisania",
 			"INVITE_MEMBERS": "Zaproś Członków",
 			"REMOVE_MEMBERS": "Usuń Członków",
 			"HANDLE_REQUESTS": "Obsługa Żądań",
