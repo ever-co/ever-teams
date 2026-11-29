@@ -1,7 +1,7 @@
 /** @jest-environment jsdom */
 
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { UserNavAvatar } from './user-nav-menu';
 
 // The panel renders its content at once: each render below is the menu as it opens
@@ -75,6 +75,7 @@ function drawTheTopBarControls(display: string) {
 	group.setAttribute('data-top-bar-controls', '');
 	group.style.display = display;
 	document.body.appendChild(group);
+	return group;
 }
 
 afterEach(() => {
@@ -104,6 +105,19 @@ describe('UserNavAvatar menu, beside a top bar that may hide its controls', () =
 		expect(screen.queryByTestId('collaborate')).toBeNull();
 		expect(screen.queryByTestId('teams-dropdown')).toBeNull();
 		expect(screen.queryByTestId('keyboard-shortcuts')).toBeNull();
+	});
+
+	it('takes them on when the window narrows while the menu is open', () => {
+		const group = drawTheTopBarControls('flex');
+		render(<UserNavAvatar variant="sidebar" />);
+
+		group.style.display = 'none';
+		act(() => {
+			window.dispatchEvent(new Event('resize'));
+		});
+
+		expect(screen.getByTestId('collaborate')).toBeTruthy();
+		expect(screen.getByTestId('keyboard-shortcuts')).toBeTruthy();
 	});
 
 	it('keeps the theme row either way', () => {

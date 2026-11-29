@@ -16,3 +16,27 @@ export function topBarShowsItsControls(): boolean {
 	}
 	return getComputedStyle(group).display !== 'none';
 }
+
+/** Before the page runs there is no bar to read: the menu carries the controls. */
+export function topBarShowsNoControlsYet(): boolean {
+	return false;
+}
+
+/**
+ * Calls `onChange` whenever the bar's width may change what it shows: the window's width, or the bar's own as the
+ * sidebar or Ever SI opens beside it. The returned function stops it.
+ */
+export function watchTopBarWidth(onChange: () => void): () => void {
+	window.addEventListener('resize', onChange);
+	const bar = document.querySelector(TOP_BAR_CONTROLS_SELECTOR)?.closest('header');
+	let observer: ResizeObserver | null = null;
+	const canObserveBar = Boolean(bar) && typeof ResizeObserver !== 'undefined';
+	if (canObserveBar && bar) {
+		observer = new ResizeObserver(onChange);
+		observer.observe(bar);
+	}
+	return () => {
+		window.removeEventListener('resize', onChange);
+		observer?.disconnect();
+	};
+}

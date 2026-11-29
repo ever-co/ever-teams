@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAtomValue } from 'jotai';
@@ -30,7 +30,7 @@ import { EntityTile } from '@/core/components/common/entity-tile';
 import { ETimerStatus } from '@/core/types/generics/enums/timer';
 import { useUserQuery } from '@/core/hooks/queries/user-user.query';
 import { cn } from '@/core/lib/helpers';
-import { topBarShowsItsControls } from '@/core/lib/utils/top-bar-controls';
+import { topBarShowsItsControls, topBarShowsNoControlsYet, watchTopBarWidth } from '@/core/lib/utils/top-bar-controls';
 import { ThemeSwitch } from '@/core/components/common/theme-switch';
 import { MENU_ROW, MENU_ROW_DESTRUCTIVE, MENU_SEPARATOR, MENU_SURFACE } from '@/core/components/common/menu-recipes';
 import type { TOrganizationTeam } from '@/core/types/schemas/team/organization-team.schema';
@@ -281,8 +281,12 @@ function UserNavMenu({ identity, showsIdentity }: Readonly<{ identity: AccountId
 	const name = user?.name || user?.firstName || user?.lastName || user?.username || '';
 	const isTeamDropdownAllowed = isTeamDropdownAllowedOn(pathname);
 	const showsTeamsDropdown = isTeamMember && isTeamDropdownAllowed;
-	// Read as the menu opens (the panel mounts it on each opening): the controls the bar hides now (#5691)
-	const [barShowsItsControls] = useState(topBarShowsItsControls);
+	// The controls the bar hides now, followed while the menu is open as the bar's width changes (#5691)
+	const barShowsItsControls = useSyncExternalStore(
+		watchTopBarWidth,
+		topBarShowsItsControls,
+		topBarShowsNoControlsYet
+	);
 	const carriesBarControls = !barShowsItsControls;
 
 	return (

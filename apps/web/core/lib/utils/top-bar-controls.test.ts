@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 
-import { TOP_BAR_CONTROLS_SELECTOR, topBarShowsItsControls } from './top-bar-controls';
+import { TOP_BAR_CONTROLS_SELECTOR, topBarShowsItsControls, watchTopBarWidth } from './top-bar-controls';
 
 function drawTheBarControls(display: string) {
 	const group = document.createElement('div');
@@ -35,5 +35,39 @@ describe('topBarShowsItsControls', () => {
 
 	it('is false on a page with no top bar, so the menu keeps them', () => {
 		expect(topBarShowsItsControls()).toBe(false);
+	});
+});
+
+describe('watchTopBarWidth', () => {
+	it('calls back when the window changes width, until it is stopped', () => {
+		const onChange = jest.fn();
+		const stop = watchTopBarWidth(onChange);
+
+		window.dispatchEvent(new Event('resize'));
+		stop();
+		window.dispatchEvent(new Event('resize'));
+
+		expect(onChange).toHaveBeenCalledTimes(1);
+	});
+
+	it('watches the bar itself, which the sidebar or Ever SI narrows without a window resize', () => {
+		const observe = jest.fn();
+		const disconnect = jest.fn();
+		const original = window.ResizeObserver;
+		window.ResizeObserver = jest.fn(() => ({
+			observe,
+			disconnect,
+			unobserve: jest.fn()
+		})) as unknown as typeof ResizeObserver;
+		const header = document.createElement('header');
+		header.appendChild(drawTheBarControls('flex'));
+		document.body.appendChild(header);
+
+		const stop = watchTopBarWidth(jest.fn());
+		stop();
+		window.ResizeObserver = original;
+
+		expect(observe).toHaveBeenCalledWith(header);
+		expect(disconnect).toHaveBeenCalled();
 	});
 });
