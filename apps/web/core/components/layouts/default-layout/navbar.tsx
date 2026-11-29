@@ -92,6 +92,7 @@ export function Navbar({
 	}, [pathname]);
 
 	const isPublicTeam = publicTeam || false;
+	const hasAccountMenu = !isPublicTeam;
 	const isNotFound = notFound || false;
 	const waitsForUser = !user && !isNotFound && !isPublicTeam;
 	const showSkeleton = waitsForUser || isLoading;
@@ -131,8 +132,15 @@ export function Navbar({
 
 			{!isPublicTeam && <NotificationBell />}
 
-			{/* From a 56rem bar up. Below it the account menu carries them (user-nav-menu), so none is out of reach */}
-			<div className="hidden items-center gap-2 @4xl/bar:flex">
+			{/* From a 56rem bar up. Below it the account menu carries them (user-nav-menu), so none is out of reach.
+			    Public team pages have no account menu, so there they show from md up as before. */}
+			<div
+				className={cn(
+					'hidden items-center gap-2',
+					hasAccountMenu && '@4xl/bar:flex',
+					isPublicTeam && 'md:flex'
+				)}
+			>
 				{!isPublicTeam && (
 					<Suspense fallback={<CollaborateSkeleton />}>
 						<LazyCollaborate />

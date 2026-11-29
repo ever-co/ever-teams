@@ -93,4 +93,13 @@ describe('Navbar, in a bar the open sidebar narrows', () => {
 		expect(group?.className).toContain('@4xl/bar:flex');
 		expect(group?.className).not.toContain('md:flex');
 	});
+
+	it('keeps shortcuts and the theme switch from md up on a public team page, which has no account menu', () => {
+		render(<Navbar showTimer publicTeam />);
+
+		const group = screen.getByTestId('keyboard-shortcuts').parentElement;
+
+		expect(group?.className).toContain('md:flex');
+		expect(group?.className).not.toContain('@4xl/bar:flex');
+	});
 });
