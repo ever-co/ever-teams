@@ -188,13 +188,13 @@ export function useSheetEditing(source: SheetEditingSource, sheet: TimesheetShee
 		if (!memberId) {
 			return NO_LOGS;
 		}
-		// New time is placed on the browser's days: the read covers those days in the browser's zone, whatever zone
-		// the profile names, so a saved entry at either end of the week is never missed (a write over it would make
-		// the API remove it unseen)
-		const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		// New time is placed on the days the sheet counts in (the profile's, #5725, or the browser's): the read
+		// covers those days in that zone, so a saved entry at either end of the week is never missed (a write over it
+		// would make the API remove it unseen)
+		const readZone = dayZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 		const request = timesheetPageLogsRequestOf(
 			period,
-			{ ...logsScope, userTimeZone: browserTimeZone, employeeIds: [memberId] },
+			{ ...logsScope, userTimeZone: readZone, employeeIds: [memberId] },
 			{ withEntryLabels }
 		);
 		const logs = await queryClient.fetchQuery({
@@ -203,7 +203,7 @@ export function useSheetEditing(source: SheetEditingSource, sheet: TimesheetShee
 			staleTime: 0
 		});
 		return logsOfMember(logs, memberId);
-	}, [logsScope, memberId, period, queryClient, withEntryLabels]);
+	}, [dayZone, logsScope, memberId, period, queryClient, withEntryLabels]);
 
 	const teamId = activeTeam?.id ?? null;
 	const writes = useSheetCellWrites({
