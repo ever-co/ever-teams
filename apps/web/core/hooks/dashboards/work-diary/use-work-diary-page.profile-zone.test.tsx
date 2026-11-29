@@ -14,21 +14,13 @@ let mockSearch = '';
 let mockProfileZone: string | null = null;
 let mockLogs: ITimeLog[] = [];
 
-jest.mock('@/core/hooks/timer/use-breaks-allowed', () => ({ useBreaksAllowed: () => false }));
-jest.mock('next/navigation', () => ({
-	useRouter: () => ({ replace: mockReplace }),
-	useSearchParams: () => new URLSearchParams(mockSearch)
-}));
-jest.mock('@/core/lib/helpers/cookies', () => ({
-	getTenantIdCookie: () => 'tenant',
-	getOrganizationIdCookie: () => 'organization'
-}));
-jest.mock('@/core/lib/utils/dashboards/team', () => ({ timesheetPathOf: () => '/reports/timesheet/user' }));
+// The signed-in member, whose profile names the zone the diary counts days in
 jest.mock('@/core/hooks/queries/user-user.query', () => ({
 	useUserQuery: () => ({ data: { id: 'user', name: 'Marta', timeZone: mockProfileZone, employee: { id: ME } } })
 }));
-jest.mock('@/core/hooks/organizations/teams/use-team-member', () => ({
-	useIsMemberManager: () => ({ isTeamManager: false })
+jest.mock('next/navigation', () => ({
+	useRouter: () => ({ replace: mockReplace }),
+	useSearchParams: () => new URLSearchParams(mockSearch)
 }));
 jest.mock('@/core/hooks/calendar/use-calendar-logs', () => ({
 	useCalendarLogs: (scope: unknown) => {
@@ -43,13 +35,20 @@ jest.mock('@/core/hooks/calendar/use-calendar-logs', () => ({
 		};
 	}
 }));
-jest.mock('@/core/hooks/daily-plans/use-employee-daily-plans', () => ({
-	useEmployeeDailyPlans: () => ({
-		employeeDailyPlans: { items: [] },
-		isLoading: false,
-		isError: false,
-		loadEmployeeDailyPlans: jest.fn()
-	})
+jest.mock('@/core/hooks/timer/use-breaks-allowed', () => ({ useBreaksAllowed: () => false }));
+jest.mock('@/core/lib/helpers/cookies', () => ({
+	getTenantIdCookie: () => 'tenant',
+	getOrganizationIdCookie: () => 'organization'
+}));
+jest.mock('./use-work-diary-week', () => ({
+	useWorkDiaryWeek: (scope: unknown) => {
+		mockWeekRead(scope);
+		return { hasLogs: true, isError: false, isUpdating: false, source: { ownEmployeeId: ME }, refetch: jest.fn() };
+	}
+}));
+jest.mock('@/core/lib/utils/dashboards/team', () => ({ timesheetPathOf: () => '/reports/timesheet/user' }));
+jest.mock('@/core/hooks/organizations/teams/use-team-member', () => ({
+	useIsMemberManager: () => ({ isTeamManager: false })
 }));
 jest.mock('./use-work-diary-day', () => ({
 	useWorkDiaryDay: (scope: unknown) => {
@@ -57,11 +56,12 @@ jest.mock('./use-work-diary-day', () => ({
 		return { activities: [], isLoading: false, isError: false };
 	}
 }));
-jest.mock('./use-work-diary-week', () => ({
-	useWorkDiaryWeek: (scope: unknown) => {
-		mockWeekRead(scope);
-		return { hasLogs: true, isError: false, isUpdating: false, source: { ownEmployeeId: ME }, refetch: jest.fn() };
-	}
+jest.mock('@/core/hooks/daily-plans/use-employee-daily-plans', () => ({
+	useEmployeeDailyPlans: () => ({
+		employeeDailyPlans: { items: [] },
+		loadEmployeeDailyPlans: jest.fn(),
+		isLoading: false
+	})
 }));
 
 import { useWorkDiaryPage } from './use-work-diary-page';
