@@ -3075,6 +3075,8 @@
 		},
 		"START_TIMER": "Proszę wybrać lub utworzyć nowe zadanie, aby rozpocząć śledzenie czasu lub utwórz plan",
 		"ALREADY_TRACKING_MESSAGE": "Już śledzisz czas w innej karcie lub urządzeniu.",
+		"RUN_OF_ANOTHER_TEAM": "Trwa w zespole {team}",
+		"RUN_OF_ANOTHER_TEAM_UNNAMED": "Trwa w innym z twoich zespołów",
 		"TRACKING_DISABLED_MESSAGE": "Śledzenie czasu jest dla Ciebie wyłączone. Administrator organizacji może je włączyć.",
 		"DAILY_PLAN_REQUIRED_MESSAGE": "Twój zespół wymaga planu dnia przed śledzeniem czasu. Zaplanuj dzień, a potem uruchom ponownie.",
 		"TRACKING_OFF": "Śledzenie wyłączone",

@@ -3075,6 +3075,8 @@
 		},
 		"START_TIMER": "يرجى تحديد أو إنشاء مهمة جديدة لبدء تتبع الوقت أو وضع خطة",
 		"ALREADY_TRACKING_MESSAGE": "أنت تتبع الوقت بالفعل في علامة تبويب أو جهاز آخر.",
+		"RUN_OF_ANOTHER_TEAM": "يعمل في {team}",
+		"RUN_OF_ANOTHER_TEAM_UNNAMED": "يعمل في فريق آخر من فرقك",
 		"TRACKING_DISABLED_MESSAGE": "تتبع الوقت معطّل لك. يمكن لمسؤول المؤسسة تفعيله.",
 		"DAILY_PLAN_REQUIRED_MESSAGE": "يطلب فريقك خطة لليوم قبل تتبّع الوقت. خطّط ليومك ثم ابدأ من جديد.",
 		"TRACKING_OFF": "تتبع الوقت متوقف",
