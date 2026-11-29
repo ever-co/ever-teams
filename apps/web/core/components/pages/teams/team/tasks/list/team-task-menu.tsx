@@ -1,5 +1,6 @@
 'use client';
 
+import { useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { useTranslations } from 'next-intl';
 import {
@@ -27,6 +28,8 @@ import {
 } from '@/core/components/icons';
 import { TaskPropertyPlaceholderIcon } from '@/core/components/tasks/task-property-icon';
 import { isTaskAssignee } from '@/core/components/tasks/task-assignee-items';
+import { TaskDeleteFlow } from '@/core/components/tasks/delete/task-delete-flow';
+import { TaskDeleteMenuItem } from '@/core/components/tasks/delete/task-delete-menu-item';
 import { useTeamMemberMutations } from '@/core/hooks';
 import { useFavoriteTasks } from '@/core/hooks/tasks/use-favorites-task';
 import { usePlanTaskForDay } from '@/core/hooks/daily-plans/use-plan-task-for-day';
@@ -100,22 +103,27 @@ export function TeamTaskMenu({
 			onClosed();
 		}
 	};
+	const [deleting, setDeleting] = useState<TTask | null>(null);
 	const showsItems = isOpen && Boolean(task);
 	return (
-		<DropdownMenu open={isOpen} onOpenChange={onOpenChange} onOpenChangeComplete={handleOpenChangeComplete}>
-			<DropdownMenuContent anchor={target?.anchor} align="start" sideOffset={4} className="w-60">
-				{showsItems && (
-					<TeamTaskMenuItems
-						task={task as TTask}
-						fallbackStatusId={fallbackStatusId}
-						onOpenTask={onOpenTask}
-						onEdit={onEdit}
-						onPlanSomeDay={onPlanSomeDay}
-						moves={moves}
-					/>
-				)}
-			</DropdownMenuContent>
-		</DropdownMenu>
+		<>
+			<DropdownMenu open={isOpen} onOpenChange={onOpenChange} onOpenChangeComplete={handleOpenChangeComplete}>
+				<DropdownMenuContent anchor={target?.anchor} align="start" sideOffset={4} className="w-60">
+					{showsItems && (
+						<TeamTaskMenuItems
+							task={task as TTask}
+							fallbackStatusId={fallbackStatusId}
+							onOpenTask={onOpenTask}
+							onEdit={onEdit}
+							onPlanSomeDay={onPlanSomeDay}
+							onDelete={setDeleting}
+							moves={moves}
+						/>
+					)}
+				</DropdownMenuContent>
+			</DropdownMenu>
+			{deleting && <TaskDeleteFlow task={deleting} onClose={() => setDeleting(null)} />}
+		</>
 	);
 }
 
@@ -125,6 +133,7 @@ function TeamTaskMenuItems({
 	onOpenTask,
 	onEdit,
 	onPlanSomeDay,
+	onDelete,
 	moves
 }: Readonly<{
 	task: TTask;
@@ -132,6 +141,7 @@ function TeamTaskMenuItems({
 	onOpenTask: (taskId: string) => void;
 	onEdit: (kind: TeamTaskPickerKind, taskId: string) => void;
 	onPlanSomeDay: (taskId: string) => void;
+	onDelete: (task: TTask) => void;
 	moves: TeamTaskMenuMoves | null;
 }>) {
 	const t = useTranslations();
@@ -240,6 +250,7 @@ function TeamTaskMenuItems({
 				<Copy />
 				{t('common.MAKE_A_COPY')}
 			</DropdownMenuItem>
+			<TaskDeleteMenuItem task={task} onDelete={onDelete} />
 		</>
 	);
 }

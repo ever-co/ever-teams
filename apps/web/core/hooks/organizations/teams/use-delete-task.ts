@@ -33,11 +33,12 @@ export function useDeleteTask() {
 
 	const { invalidateTeamTasksData } = useInvalidateTeamTasks();
 
-	// Delete task mutation
+	// Delete task mutation. The task menus say themselves why a delete failed: no second, generic message
 	const deleteTaskMutation = useMutation({
 		mutationFn: async (taskId: string) => {
 			return await taskService.deleteTask(taskId);
 		},
+		meta: { handlesOwnError: true },
 		onSuccess: () => {
 			invalidateTeamTasksData();
 		}
