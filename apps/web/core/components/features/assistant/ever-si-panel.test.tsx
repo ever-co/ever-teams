@@ -149,7 +149,7 @@ describe('Ever SI panel', () => {
 		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
 	});
 
-	it('shows nothing once the person closed it', () => {
+	it('shows nothing while closed', () => {
 		const store = createStore();
 		store.set(everSiPanelOpenAtom, false);
 		renderPanel(store);
