@@ -40,7 +40,10 @@ export function TaskDeleteFlow({
 	const router = useRouter();
 	const { deleteTask, unassignAuthActiveTask } = useDeleteTask();
 	const store = useStore();
-	const tracker = useTaskTracker(task.id);
+	// The task this flow deletes: a host that hands it another one while it runs (a second Delete in a shared
+	// menu) changes nothing, so the refusal and the delete always look at the same task
+	const [target] = useState(task);
+	const tracker = useTaskTracker(target.id);
 	const [phase, setPhase] = useState<TPhase>('deciding');
 	const [isAsking, setIsAsking] = useState(false);
 	const hasStarted = useRef(false);
@@ -52,7 +55,7 @@ export function TaskDeleteFlow({
 	useEffect(() => {
 		trackerRef.current = tracker;
 	});
-	const title = task.title ?? '';
+	const title = target.title ?? '';
 
 	const showFailure = (error: unknown) => {
 		const reasonKey = errorReasonKeyOf(error) as DottedLanguageObjectStringPaths;
@@ -80,14 +83,14 @@ export function TaskDeleteFlow({
 		isDeletingRef.current = true;
 		setPhase('deleting');
 		try {
-			await deleteTask(task);
+			await deleteTask(target);
 		} catch (error) {
 			showFailure(error);
 			onClose();
 			return;
 		}
 		// The active task as it is now: the person may have switched to another one while the delete was on its way
-		const wasActiveTask = store.get(activeTeamTaskState)?.id === task.id;
+		const wasActiveTask = store.get(activeTeamTaskState)?.id === target.id;
 		if (wasActiveTask) {
 			unassignAuthActiveTask();
 		}
