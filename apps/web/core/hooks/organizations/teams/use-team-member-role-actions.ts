@@ -1,9 +1,10 @@
 'use client';
 import { useCallback } from 'react';
-import { useGetActiveTeam } from './use-get-active-team';
+import { useStore } from 'jotai';
 import { useUpdateOrganizationTeam } from './use-update-organization-team';
 import { useDeleteTask } from './use-delete-task';
-import { TOrganizationTeamEmployee } from '@/core/types/schemas';
+import { TOrganizationTeam, TOrganizationTeamEmployee } from '@/core/types/schemas';
+import { activeTeamState, organizationTeamsState } from '@/core/stores';
 import { isTeamManagerMember } from '@/core/stores/teams/organization-team';
 import { employeeIdOf, rosterWithRole, rosterWithout, teamRosterOf } from '@/core/lib/utils/settings-team';
 
@@ -16,16 +17,26 @@ import { employeeIdOf, rosterWithRole, rosterWithout, teamRosterOf } from '@/cor
  * - removeMemberFromTeam: removes the member from the team and deletes their task assignments
  * - updateOTeamLoading: loading state for team update operations
  *
- * Reads the active team when an action runs, so a member row does not re-render on every team refresh.
+ * Every action acts on the member's own team (`organizationTeamId` of the member row), read when the action runs, so
+ * a member row does not re-render on every team refresh. On All teams a row of another team writes that team, never
+ * the active one. A member row that names no team acts on the active team; one whose team is not loaded does nothing.
  * Every action sends the whole roster, built like the team settings build it: employee ids, and every manager,
  * flagged or by role. A manager left out of the list loses the team's management when the team is saved.
  *
  * @param member - The team member to manage roles for
  */
 export function useTeamMemberRoleActions(member: TOrganizationTeamEmployee | undefined) {
-	const getActiveTeam = useGetActiveTeam();
+	const store = useStore();
 	const { updateOrganizationTeam, loading: updateOTeamLoading } = useUpdateOrganizationTeam();
 	const { deleteEmployeeFromTasks } = useDeleteTask();
+
+	/** The team this member row belongs to, as loaded when the action runs. */
+	const getMemberTeam = useCallback((): TOrganizationTeam | null => {
+		const activeTeam = store.get(activeTeamState);
+		const teamId = member?.organizationTeamId;
+		if (!teamId || activeTeam?.id === teamId) return activeTeam;
+		return store.get(organizationTeamsState).find((team) => team.id === teamId) ?? null;
+	}, [store, member]);
 
 	/**
 	 * Give the manager role to the member
@@ -33,12 +44,12 @@ export function useTeamMemberRoleActions(member: TOrganizationTeamEmployee | und
 	const makeMemberManager = useCallback(() => {
 		const employeeId = member ? employeeIdOf(member) : null;
 
-		const team = getActiveTeam();
+		const team = getMemberTeam();
 		if (!team || !employeeId) return;
 
 		const roster = teamRosterOf(team.members ?? [], isTeamManagerMember);
 		updateOrganizationTeam(team, rosterWithRole(roster, employeeId, 'manager'));
-	}, [updateOrganizationTeam, member, getActiveTeam]);
+	}, [updateOrganizationTeam, member, getMemberTeam]);
 
 	/**
 	 * Remove manager role from the member
@@ -46,25 +57,25 @@ export function useTeamMemberRoleActions(member: TOrganizationTeamEmployee | und
 	const unMakeMemberManager = useCallback(() => {
 		const employeeId = member ? employeeIdOf(member) : null;
 
-		const team = getActiveTeam();
+		const team = getMemberTeam();
 		if (!team || !employeeId) return;
 
 		const roster = teamRosterOf(team.members ?? [], isTeamManagerMember);
 		updateOrganizationTeam(team, rosterWithRole(roster, employeeId, 'member'));
-	}, [updateOrganizationTeam, member, getActiveTeam]);
+	}, [updateOrganizationTeam, member, getMemberTeam]);
 
 	/**
-	 * Remove member from team and delete their task assignments
+	 * Remove member from team and delete their task assignments in that team
 	 */
 	const removeMemberFromTeam = useCallback(() => {
 		const employeeId = member ? employeeIdOf(member) : null;
-		const team = getActiveTeam();
+		const team = getMemberTeam();
 		if (!team || !employeeId) return;
 
 		const roster = teamRosterOf(team.members ?? [], isTeamManagerMember);
-		deleteEmployeeFromTasks(employeeId).catch(console.error);
+		deleteEmployeeFromTasks(employeeId, team.id).catch(console.error);
 		updateOrganizationTeam(team, rosterWithout(roster, employeeId));
-	}, [updateOrganizationTeam, member, getActiveTeam, deleteEmployeeFromTasks]);
+	}, [updateOrganizationTeam, member, getMemberTeam, deleteEmployeeFromTasks]);
 
 	return {
 		makeMemberManager,
