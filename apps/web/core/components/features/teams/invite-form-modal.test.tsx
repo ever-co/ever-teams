@@ -173,7 +173,26 @@ describe('InviteFormModal role selection', () => {
 		addAddress('new@example.com');
 		submitForm();
 
-		await waitFor(() => expect(mockInviteUsers).toHaveBeenCalledWith(['new@example.com'], 'manager-role'));
+		// The Manager choice survived: it leaves as a manager of the team, with the Member role (#5739)
+		await waitFor(() =>
+			expect(mockInviteUsers).toHaveBeenCalledWith(['new@example.com'], 'employee-role', { isTeamManager: true })
+		);
+	});
+
+	it("invites a picked Manager with the Member role as the team's manager, never with the Manager role", async () => {
+		mockUseRolesQuery.mockReturnValue(loadedRoles);
+		render(<InviteFormModal open closeModal={jest.fn()} />);
+
+		await waitFor(() => expect(selectedRoleValue()).toBe('employee-role'));
+		fireEvent.change(screen.getByTestId('role-select'), { target: { value: 'manager-role' } });
+		addAddress('tomasz.nowak@example.com');
+		submitForm();
+
+		await waitFor(() => expect(mockInviteUsers).toHaveBeenCalledTimes(1));
+		expect(mockInviteUsers).toHaveBeenCalledWith(['tomasz.nowak@example.com'], 'employee-role', {
+			isTeamManager: true
+		});
+		expect(mockInviteUsers).not.toHaveBeenCalledWith(expect.anything(), 'manager-role', expect.anything());
 	});
 
 	it('drops a stale selection and chooses the new scope employee role', async () => {
