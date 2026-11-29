@@ -58,4 +58,15 @@ describe('GET /api/public/team/:profileLink/:teamId', () => {
 		expect(response.status).toBe(400);
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		['the team', ''],
+		['the team settings', '?type=misc']
+	])('passes a refusal with no body on with its own status, for %s (#5726)', async (_label, query) => {
+		fetchMock.mockResolvedValue(new Response(null, { status: 403 }));
+
+		const response = await call('acme-team', 'team-1', query);
+
+		expect(response.status).toBe(403);
+	});
 });
