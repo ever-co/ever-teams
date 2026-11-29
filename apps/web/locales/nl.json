@@ -3794,7 +3794,7 @@
 				"member": "Lid",
 				"memberHint": "Registreert tijd en werkt aan taken",
 				"manager": "Manager",
-				"managerHint": "Beheert teams, hun leden en taken",
+				"managerHint": "Beheert dit team, de leden en de taken",
 				"admin": "Admin",
 				"adminHint": "Beheert de organisatie en haar instellingen"
 			},

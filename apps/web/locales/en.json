@@ -3794,7 +3794,7 @@
 				"member": "Member",
 				"memberHint": "Tracks time and works on tasks",
 				"manager": "Manager",
-				"managerHint": "Manages teams, their members and tasks",
+				"managerHint": "Manages this team, its members and tasks",
 				"admin": "Admin",
 				"adminHint": "Manages the organization and its settings"
 			},

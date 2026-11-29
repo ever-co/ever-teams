@@ -3794,7 +3794,7 @@
 				"member": "Membro",
 				"memberHint": "Registra o tempo e trabalha nas tarefas",
 				"manager": "Gerente",
-				"managerHint": "Gerencia equipes, seus membros e tarefas",
+				"managerHint": "Gerencia esta equipe, seus membros e tarefas",
 				"admin": "Admin",
 				"adminHint": "Gerencia a organização e suas configurações"
 			},

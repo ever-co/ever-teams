@@ -3794,7 +3794,7 @@
 				"member": "Mitglied",
 				"memberHint": "Erfasst Zeit und arbeitet an Aufgaben",
 				"manager": "Manager",
-				"managerHint": "Verwaltet Teams, ihre Mitglieder und Aufgaben",
+				"managerHint": "Verwaltet dieses Team, seine Mitglieder und Aufgaben",
 				"admin": "Admin",
 				"adminHint": "Verwaltet die Organisation und ihre Einstellungen"
 			},

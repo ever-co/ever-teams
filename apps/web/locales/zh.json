@@ -3794,7 +3794,7 @@
 				"member": "成员",
 				"memberHint": "记录时间并处理任务",
 				"manager": "经理",
-				"managerHint": "管理团队、成员和任务",
+				"managerHint": "管理此团队及其成员和任务",
 				"admin": "管理员",
 				"adminHint": "管理组织及其设置"
 			},

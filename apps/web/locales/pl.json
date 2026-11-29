@@ -3794,7 +3794,7 @@
 				"member": "Członek",
 				"memberHint": "Śledzi czas i pracuje nad zadaniami",
 				"manager": "Menedżer",
-				"managerHint": "Zarządza zespołami, ich członkami i zadaniami",
+				"managerHint": "Zarządza tym zespołem, jego członkami i zadaniami",
 				"admin": "Admin",
 				"adminHint": "Zarządza organizacją i jej ustawieniami"
 			},
