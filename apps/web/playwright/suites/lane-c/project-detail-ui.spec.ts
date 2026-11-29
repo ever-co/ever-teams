@@ -417,7 +417,8 @@ function servedTask(
 	names: Record<string, string>,
 	status: 'open' | 'in-progress' | 'completed',
 	title: string,
-	number: number
+	number: number,
+	dueDate: string
 ): ServedTask {
 	return {
 		id,
@@ -433,7 +434,7 @@ function servedTask(
 		projectId: ids.project,
 		issueType: 'Task',
 		priority: 'High',
-		dueDate: dayIso(3),
+		dueDate,
 		members: [
 			{
 				id: ids.employee,
@@ -452,11 +453,14 @@ function servedTask(
 }
 
 /** One served task per status, each due on the same served day (tests 2, 3, 7 and 12). */
-function servedTasks(fixture: { ids: Record<string, string>; names: Record<string, string> }): ServedTask[] {
+function servedTasks(
+	fixture: { ids: Record<string, string>; names: Record<string, string> },
+	dueDate = dayIso(3)
+): ServedTask[] {
 	return [
-		servedTask(uuidOf('0000000000a1'), fixture.ids, fixture.names, 'open', TASK_OPEN, 1),
-		servedTask(uuidOf('0000000000a2'), fixture.ids, fixture.names, 'in-progress', TASK_RUNNING, 2),
-		servedTask(uuidOf('0000000000a3'), fixture.ids, fixture.names, 'completed', TASK_DONE, 3)
+		servedTask(uuidOf('0000000000a1'), fixture.ids, fixture.names, 'open', TASK_OPEN, 1, dueDate),
+		servedTask(uuidOf('0000000000a2'), fixture.ids, fixture.names, 'in-progress', TASK_RUNNING, 2, dueDate),
+		servedTask(uuidOf('0000000000a3'), fixture.ids, fixture.names, 'completed', TASK_DONE, 3, dueDate)
 	];
 }
 
@@ -1015,7 +1019,8 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		fixture
 	}) => {
 		const { ids, names } = fixture;
-		await serveProject(page, ids, names, { tasks: servedTasks(fixture) });
+		const dueDate = dayIso(0);
+		await serveProject(page, ids, names, { tasks: servedTasks(fixture, dueDate) });
 		const storageKey = 'project-tasks-layout'; // `project-tasks-tab.tsx:38`
 
 		await signInAndVisit(page, fixture, `${PROJECTS_PATHNAME(ids.project)}?tab=tasks`);
@@ -1024,7 +1029,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		// The group header prints `normalizeStatusName` and the count; what capitalises it is the CSS `capitalize`
 		// on the label span (`project-tasks-tab.tsx:189`), which `innerText` shows and `textContent` does not —
 		// hence `innerTexts`, the form `…-probe-4.log` S2 measured these in.
-		const dueDay = projectDay(dayIso(3));
+		const dueDay = projectDay(dueDate);
 		await expect
 			.poll(() => innerTexts(groupHeaders(page)), { timeout: 20_000 })
 			.toEqual([
@@ -1061,6 +1066,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 			.toBe('true');
 		expect(await page.evaluate((key) => window.localStorage.getItem(key), storageKey)).toBe(null);
 
+		await page.clock.setFixedTime(new Date(dueDate));
 		await layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true }).click({ timeout: 15_000 });
 		await expect(page.getByTestId('project-tasks-calendar')).toBeVisible({ timeout: 20_000 });
 		await expect
@@ -1328,6 +1334,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		expect(await archiveDialog.innerText().then(flat)).toContain(MODALS.archive.restorable);
 
 		const beforeArchive = harness.calls.length;
+		const started = await page.evaluate(() => Date.now());
 		await archiveDialog
 			.getByRole('button', { name: MODALS.archive.confirm, exact: true })
 			.click({ timeout: 15_000 });
@@ -1345,8 +1352,10 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		]);
 		expect(archiveBody?.isArchived).toBe(true);
 		expect(archiveBody?.isActive).toBe(false);
-		// `archivedAt` is the app's own "now": pinned as a real instant of today, never as a fixed date.
-		expect(new Date(String(archiveBody?.archivedAt)).toDateString()).toBe(new Date().toDateString());
+		// The archive modal formats the instant to whole seconds.
+		const archivedAt = Date.parse(String(archiveBody?.archivedAt));
+		expect(archivedAt).toBeGreaterThanOrEqual(Math.floor(started / 1000) * 1000);
+		expect(archivedAt).toBeLessThanOrEqual(await page.evaluate(() => Date.now()));
 
 		await expect
 			.poll(() => textOf(headerRow(page)), { timeout: 20_000 })
@@ -1572,6 +1581,8 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		const pageTwoId = uuidOf('0000000000d2');
 		const linkOneId = uuidOf('0000000000l1');
 		const createdPageId = uuidOf('00000000000p');
+		const firstUpdated = dayIso(-1);
+		const secondUpdated = dayIso(-2);
 		const docsPages = [
 			{
 				id: pageOneId,
@@ -1579,9 +1590,16 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 				name: PAGE_ONE,
 				index: 1,
 				visibility: 'ORGANIZATION',
-				updatedAt: dayIso(-1)
+				updatedAt: firstUpdated
 			},
-			{ id: pageTwoId, kind: 'PAGE', name: PAGE_TWO, index: 2, visibility: 'ORGANIZATION', updatedAt: dayIso(-2) }
+			{
+				id: pageTwoId,
+				kind: 'PAGE',
+				name: PAGE_TWO,
+				index: 2,
+				visibility: 'ORGANIZATION',
+				updatedAt: secondUpdated
+			}
 		];
 		const links: ServedLink[] = [
 			{
@@ -1590,7 +1608,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 				entity: 'OrganizationProject',
 				entityId: ids.project,
 				createdAt: dayIso(-1),
-				document: { id: pageOneId, name: PAGE_ONE, kind: 'PAGE', updatedAt: dayIso(-1) }
+				document: { id: pageOneId, name: PAGE_ONE, kind: 'PAGE', updatedAt: firstUpdated }
 			}
 		];
 		const harness = await serveProject(page, ids, names, { docsPages, links });
@@ -1604,7 +1622,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 
 		await expect
 			.poll(() => innerTexts(pageRows(page)), { timeout: 20_000 })
-			.toEqual([`${PAGE_ONE} ${mediumDate(dayIso(-1))}`]);
+			.toEqual([`${PAGE_ONE} ${mediumDate(firstUpdated)}`]);
 		await expect(page.locator(`${CONTENT} a[href="/docs/${pageOneId}"]`)).toBeVisible();
 
 		await page.getByRole('button', { name: DOCS.ATTACH_PAGE, exact: true }).click({ timeout: 15_000 });
@@ -1620,7 +1638,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		await picker.getByRole('button', { name: PAGE_TWO, exact: true }).click({ timeout: 15_000 });
 		await expect
 			.poll(() => innerTexts(pageRows(page)), { timeout: 20_000 })
-			.toEqual([`${PAGE_ONE} ${mediumDate(dayIso(-1))}`, `${PAGE_TWO} ${mediumDate(dayIso(-2))}`]);
+			.toEqual([`${PAGE_ONE} ${mediumDate(firstUpdated)}`, `${PAGE_TWO} ${mediumDate(secondUpdated)}`]);
 		const attachCall = harness.calls
 			.slice(beforeAttach)
 			.find((call) => call.method === 'POST' && call.path === DOCS_LINKS_ROUTE);
@@ -1637,7 +1655,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		await page.getByRole('button', { name: DOCS.DETACH_PAGE, exact: true }).first().click({ timeout: 15_000 });
 		await expect
 			.poll(() => innerTexts(pageRows(page)), { timeout: 20_000 })
-			.toEqual([`${PAGE_TWO} ${mediumDate(dayIso(-2))}`]);
+			.toEqual([`${PAGE_TWO} ${mediumDate(secondUpdated)}`]);
 		const detachCall = harness.calls.slice(beforeDetach).find((call) => call.method === 'DELETE');
 		report('10 detach call', detachCall ? `${detachCall.method} ${detachCall.path}` : null);
 		expect(detachCall?.path).toBe(`${DOCS_LINKS_ROUTE}/${linkOneId}`);
