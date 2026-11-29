@@ -8,7 +8,11 @@ import { UserNavAvatar } from './user-nav-menu';
 jest.mock('@headlessui/react', () => ({
 	Popover: ({ children }: React.PropsWithChildren) => <div>{children}</div>,
 	PopoverButton: ({ children }: React.PropsWithChildren) => <button type="button">{children}</button>,
-	PopoverPanel: ({ children }: React.PropsWithChildren) => <div>{children}</div>
+	PopoverPanel: ({ children, className }: React.PropsWithChildren<{ className?: string }>) => (
+		<div data-testid="account-panel" className={className}>
+			{children}
+		</div>
+	)
 }));
 jest.mock('jotai', () => ({
 	atom: () => Symbol('atom'),
@@ -118,6 +122,17 @@ describe('UserNavAvatar menu, beside a top bar that may hide its controls', () =
 
 		expect(screen.getByTestId('collaborate')).toBeTruthy();
 		expect(screen.getByTestId('keyboard-shortcuts')).toBeTruthy();
+	});
+
+	it('opens on the layer every dialog shares, so Collaborate opened from it shows above it', () => {
+		drawTheTopBarControls('none');
+
+		render(<UserNavAvatar variant="sidebar" />);
+
+		const panel = screen.getByTestId('account-panel');
+
+		expect(panel.className).toContain('z-[1000]');
+		expect(panel.className).not.toContain('z-[1060]');
 	});
 
 	it('keeps the theme row either way', () => {
