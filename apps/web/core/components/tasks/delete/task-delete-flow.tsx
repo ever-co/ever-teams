@@ -44,6 +44,8 @@ export function TaskDeleteFlow({
 	const [phase, setPhase] = useState<TPhase>('deciding');
 	const [isAsking, setIsAsking] = useState(false);
 	const hasStarted = useRef(false);
+	// Set at once: the click that confirms also closes the dialog, before the state of this render changes
+	const isDeletingRef = useRef(false);
 	const title = task.title ?? '';
 
 	const showFailure = (error: unknown) => {
@@ -68,6 +70,7 @@ export function TaskDeleteFlow({
 			onClose();
 			return;
 		}
+		isDeletingRef.current = true;
 		setPhase('deleting');
 		try {
 			await deleteTask(task);
@@ -113,7 +116,7 @@ export function TaskDeleteFlow({
 
 	const isDeleting = phase === 'deleting';
 	const cancel = () => {
-		if (isDeleting) {
+		if (isDeletingRef.current) {
 			return;
 		}
 		onClose();
@@ -133,7 +136,7 @@ export function TaskDeleteFlow({
 			cancelText={t('common.CANCEL')}
 			loading={isDeleting}
 			onConfirm={() => {
-				if (!isDeleting) {
+				if (!isDeletingRef.current) {
 					void runDelete(false);
 				}
 			}}

@@ -42,6 +42,7 @@ jest.mock('@/core/lib/utils/error-feedback', () => ({ errorReasonKeyOf: () => 'e
 jest.mock('@/core/components/common/alert-dialog-confirmation', () => ({
 	AlertDialogConfirmation: (props: {
 		isOpen: boolean;
+		onOpenChange: (open: boolean) => void;
 		title: string;
 		description: string;
 		confirmText: string;
@@ -54,7 +55,14 @@ jest.mock('@/core/components/common/alert-dialog-confirmation', () => ({
 		return (
 			<div role="alertdialog" aria-label={props.title}>
 				<p>{props.description}</p>
-				<button type="button" onClick={props.onConfirm}>
+				{/* Like the dialog's own action: it confirms, then closes the dialog, in the same click */}
+				<button
+					type="button"
+					onClick={() => {
+						props.onConfirm();
+						props.onOpenChange(false);
+					}}
+				>
 					{props.confirmText}
 				</button>
 				<button type="button" onClick={props.onCancel}>
@@ -116,6 +124,28 @@ describe('deleting a task from its menu', () => {
 
 		expect(mockDeleteTask).toHaveBeenCalledWith(TASK);
 		expect(mockToastSuccess).toHaveBeenCalledWith('taskTrash.DELETED_FOREVER {"title":"Fix the invoice export"}');
+	});
+
+	it('keeps the confirmation until the delete is through, though the click also closes it', async () => {
+		mockTrashOn = false;
+		let finishDelete: (value: unknown) => void = () => undefined;
+		mockDeleteTask.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					finishDelete = resolve;
+				})
+		);
+		const { onClose } = renderFlow();
+		await screen.findByRole('alertdialog');
+
+		fireEvent.click(screen.getByText('taskTrash.DELETE_FOREVER'));
+
+		expect(onClose).not.toHaveBeenCalled();
+		expect(mockDeleteTask).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			finishDelete({ affected: 1 });
+		});
+		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
 	it('asks first when the platform keeps no trash, though the app has it on', async () => {
