@@ -324,6 +324,7 @@ export const UserTeamCard = React.memo(function UserTeamCard({
 								className="w-full max-w-52 min-w-0"
 								useActiveTeamTaskByDefault={false}
 								allowEmptyTask={false}
+								readOnly={publicTeam}
 							/>
 						)}
 					</div>
@@ -412,6 +413,7 @@ export const UserTeamCard = React.memo(function UserTeamCard({
 						activeAuthTask={true}
 						useActiveTeamTaskByDefault={false}
 						allowEmptyTask={false}
+						readOnly={publicTeam}
 					/>
 				</div>
 

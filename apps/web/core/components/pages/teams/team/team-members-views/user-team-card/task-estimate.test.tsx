@@ -27,16 +27,26 @@ const TASK = { id: 'task-1', estimate: 5400 } as TTask;
 const EDITION = { task: TASK, setEstimateEditMode: jest.fn() } as unknown as I_TMCardTaskEditHook;
 const TEAMMATE_ROW = { memberTask: TASK, isAuthUser: false, isAuthTeamManager: false };
 
-function renderTeamCardEstimate() {
+function renderTeamCardEstimate({
+	readOnly,
+	memberInfo = TEAMMATE_ROW
+}: { readOnly?: boolean; memberInfo?: typeof TEAMMATE_ROW } = {}) {
 	render(
-		<TaskEstimateInfo memberInfo={TEAMMATE_ROW} edition={EDITION} activeAuthTask={false} allowEmptyTask={false} />
+		<TaskEstimateInfo
+			memberInfo={memberInfo}
+			edition={EDITION}
+			activeAuthTask={false}
+			allowEmptyTask={false}
+			readOnly={readOnly}
+		/>
 	);
 	return screen.getByTestId('estimate').getAttribute('data-editable');
 }
 
 /**
  * Ada opens the public page of a team while signed out. Each member card gave her the estimate as a field with Save,
- * which sent a task write the API refuses. Signed in, the team cards keep the field as before.
+ * which sent a task write the API refuses. Signed in, the team cards keep the field as before. Signed in to her own
+ * workspace, the same public page gave her the field again: the page is read-only now, whoever reads it.
  */
 describe('the estimate of a member card', () => {
 	afterEach(() => {
@@ -53,6 +63,20 @@ describe('the estimate of a member card', () => {
 		mockAuthUser = { id: 'user-ada' };
 
 		expect(renderTeamCardEstimate()).toBe('true');
+	});
+
+	it('is plain text on a public team page for a signed-in visitor too', () => {
+		mockAuthUser = { id: 'user-ada' };
+
+		expect(renderTeamCardEstimate({ readOnly: true })).toBe('false');
+	});
+
+	it('is plain text on a public team page even when the visitor manages their own active team', () => {
+		mockAuthUser = { id: 'user-ada' };
+
+		expect(
+			renderTeamCardEstimate({ readOnly: true, memberInfo: { ...TEAMMATE_ROW, isAuthTeamManager: true } })
+		).toBe('false');
 	});
 });
 

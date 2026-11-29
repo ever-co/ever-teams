@@ -163,6 +163,10 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *    shapes has in common — the initials, the two cards, the reader's own invitation card, the served name and e-mail
  *    absent from text and markup, and the two `0h 0m` time cells — and prints the estimate it landed on. The served
  *    totals themselves are pinned where the order cannot flip: on the signed-out page (`-probe-15.log` G2, test 2).
+ *    Fixed: the `Estimate: 10m` and `Estimate: 1h` controls of those shapes were the editable field, offered to a reader
+ *    who is not a member of the team (`showsEstimateEditing` gives anyone signed in the field on every row with a task).
+ *    The member card now passes `readOnly={publicTeam}` to `TaskEstimateInfo`, so the estimate is plain text in every
+ *    shape, and test 8 asserts that the page has no estimate control.
  * 9. A served member whose timer runs outside the team adds one read: `GET /api/timesheet/timer/status/worked` carrying
  *    only `employeeIds[0]=<that employee id>` (`-probe-8.log` B2, `-probe-9.log` C3), and its `{items,total}` catch-all
  *    answer from the mock crashes the card (`TypeError: statuses?.find is not a function` at
@@ -1042,7 +1046,8 @@ test('7 a member of the team is redirected to / after the member list', async ({
  * `[['false', true]]`, the served name and e-mail absent from the rendered text and from the markup; and `-probe-14.log`
  * F2 (the same page once the shell is up, its `1 member` label and the two cards). Only the row's *identity* and its two
  * time cells are pinned: which task and estimate stand next to them flips between runs (finding 8), and the test prints
- * them on its `MEASURE` line instead of asserting them. The invitation content is the mock's own fixture
+ * them on its `MEASURE` line instead of asserting them; whichever it is, it is plain text, with no estimate control
+ * (finding 8). The invitation content is the mock's own fixture
  * (`invited@example.test` at `cypress/support/mock-gauzy-server.mjs:662-670`); `Pending` is
  * `modals.invite.PENDING_STATUS` and `Task title` is `common.TASK_TITTLE`
  * (`core/components/teams/invite/user-invite-card.tsx:85`).
@@ -1103,6 +1108,10 @@ test('8 a signed-in visitor who is not a member keeps the page and sees their ow
 	expect(snap.tablists).toEqual([]);
 	expect(snap.inviteShown).toBe(0);
 	expect(snap.draggable).toEqual([['false', true]]);
+	// whatever task the row landed on, its estimate is text: no control to open, so nothing to save (finding 8). This
+	// catches the old field only when the row landed on a task (`Estimate: 1h` / `Estimate: 10m`): an `Estimated -` row
+	// had no control before the fix either. The `readOnly` wiring itself is pinned by `task-estimate.test.tsx`.
+	expect(snap.estimateButtons).toEqual([]);
 	expect((await mock.calls('/api/invite')).length).toBeGreaterThan(0);
 	expect(consoleFindings(shield)).toEqual([]);
 	report('signed-in stranger', {
