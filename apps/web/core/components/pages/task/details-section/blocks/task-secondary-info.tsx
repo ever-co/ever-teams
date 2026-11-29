@@ -223,6 +223,7 @@ export function ProjectDropDown(props: ITaskProjectDropdownProps) {
 				</TaskPropertyMenu>
 			</div>
 			<QuickCreateProjectModal
+				team={projectTeam}
 				onSuccess={(project) => {
 					setSelected(project);
 					onChange?.(project);

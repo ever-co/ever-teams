@@ -11,6 +11,7 @@ import { activeTeamIdState, organizationTeamsState } from '@/core/stores';
 
 type MenuOption = { key: string; label: string };
 const mockProjects: unknown[] = [];
+const mockQuickCreateModal = jest.fn();
 
 jest.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }));
 jest.mock('next/link', () => ({
@@ -37,7 +38,10 @@ jest.mock('@/core/components/tasks/task-property-trigger', () => ({
 jest.mock('@/core/components/tasks/task-property-icon', () => ({ TaskPropertyIcon: () => null }));
 jest.mock('@/core/components/projects/hidden-project-mark', () => ({ HiddenProjectName: () => null }));
 jest.mock('@/core/components/features/projects/quick-create-project-modal', () => ({
-	QuickCreateProjectModal: () => null
+	QuickCreateProjectModal: (props: unknown) => {
+		mockQuickCreateModal(props);
+		return null;
+	}
 }));
 jest.mock('@/core/components/teams/people-avatars', () => ({
 	PersonAvatar: () => null,
@@ -136,6 +140,7 @@ describe('the assignee picker of a task page (#5719)', () => {
 
 describe('the project picker of a task page (#5719)', () => {
 	beforeEach(() => {
+		mockQuickCreateModal.mockClear();
 		mockProjects.length = 0;
 		mockProjects.push(
 			project('p-platform', 'Platform API', ['platform']),
@@ -162,5 +167,11 @@ describe('the project picker of a task page (#5719)', () => {
 		renderProjects('platform');
 
 		expect(listedLabels()).toEqual(['Platform API', 'Shared Tools']);
+	});
+
+	it("creates a project from the picker in the task's team, so it stays in the list", () => {
+		renderProjects('mobile');
+
+		expect(mockQuickCreateModal.mock.calls[0][0].team).toMatchObject({ id: 'platform' });
 	});
 });

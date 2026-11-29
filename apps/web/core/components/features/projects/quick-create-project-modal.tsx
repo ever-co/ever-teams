@@ -22,13 +22,15 @@ import { appendDictatedText } from '@/core/hooks/ai/use-dictation';
 import { cn } from '@/core/lib/helpers';
 import { PROJECT_NAME_MAX_LENGTH } from '@/core/lib/utils/project-composer';
 import { activeTeamState, isTeamManagerState } from '@/core/stores';
-import type { TOrganizationProject } from '@/core/types/schemas';
+import type { TOrganizationProject, TOrganizationTeam } from '@/core/types/schemas';
 import { useFocusOnMount } from '@/core/hooks/common/use-focus-on-mount';
 
 interface IQuickCreateProjectModalProps {
 	open: boolean;
 	closeModal: () => void;
 	onSuccess?: (project: TOrganizationProject) => void;
+	/** The team of the new project: the active team unless told otherwise (a task page passes the task's team). */
+	team?: TOrganizationTeam | null;
 }
 
 const NAME_FIELD =
@@ -43,6 +45,13 @@ function idsWhen(isWanted: boolean, id: string | null | undefined) {
 	return [id as string];
 }
 
+function teamForNewProject<T>(team: T | null | undefined, activeTeam: T | null): T | null {
+	if (team === undefined) {
+		return activeTeam;
+	}
+	return team;
+}
+
 function teamsOf<T>(activeTeam: T | null | undefined): T[] {
 	if (!activeTeam) {
 		return [];
@@ -54,10 +63,11 @@ function teamsOf<T>(activeTeam: T | null | undefined): T[] {
  * Quick create sets the project up on its own: the active team, the user as a member, and the user as a manager
  * when they manage the team. The dialog says so under the name, so nothing is assigned behind the user's back.
  */
-function QuickCreateForm({ closeModal, onSuccess }: Readonly<Omit<IQuickCreateProjectModalProps, 'open'>>) {
+function QuickCreateForm({ closeModal, onSuccess, team }: Readonly<Omit<IQuickCreateProjectModalProps, 'open'>>) {
 	const t = useTranslations();
 	const focusOnMount = useFocusOnMount<HTMLInputElement>();
 	const activeTeam = useAtomValue(activeTeamState);
+	const projectTeam = teamForNewProject(team, activeTeam);
 	const isTeamManager = useAtomValue(isTeamManagerState);
 	const { data: user } = useUserQuery();
 	const { createOrganizationProject, createOrganizationProjectLoading } = useCreateOrganizationProject();
@@ -86,7 +96,7 @@ function QuickCreateForm({ closeModal, onSuccess }: Readonly<Omit<IQuickCreatePr
 		setHasFailed(false);
 		const project = await createOrganizationProject({
 			name: trimmedName,
-			teams: teamsOf(activeTeam),
+			teams: teamsOf(projectTeam),
 			memberIds: idsWhen(true, employeeId),
 			managerIds: idsWhen(isTeamManager, employeeId)
 		});
@@ -103,15 +113,15 @@ function QuickCreateForm({ closeModal, onSuccess }: Readonly<Omit<IQuickCreatePr
 			<ProjectDialogHeader
 				title={t('modals.project.createTitle')}
 				context={
-					activeTeam && (
+					projectTeam && (
 						<>
 							<EntityTile
-								name={activeTeam.name}
-								color={activeTeam.color}
-								imageUrl={teamImageOf(activeTeam)}
+								name={projectTeam.name}
+								color={projectTeam.color}
+								imageUrl={teamImageOf(projectTeam)}
 								className="size-4 text-[7px]"
 							/>
-							<span className="truncate">{activeTeam.name}</span>
+							<span className="truncate">{projectTeam.name}</span>
 						</>
 					)
 				}
@@ -134,15 +144,15 @@ function QuickCreateForm({ closeModal, onSuccess }: Readonly<Omit<IQuickCreatePr
 				</div>
 				<div className="mt-4 flex flex-wrap items-center gap-1.5">
 					<span className="mr-1 text-xs text-muted-foreground">{t('pages.projects.modals.quick.setUp')}</span>
-					{activeTeam && (
+					{projectTeam && (
 						<span className={cn(VALUE_CHIP, ENTITY_CHIP, 'pr-2')}>
 							<EntityTile
-								name={activeTeam.name}
-								color={activeTeam.color}
-								imageUrl={teamImageOf(activeTeam)}
+								name={projectTeam.name}
+								color={projectTeam.color}
+								imageUrl={teamImageOf(projectTeam)}
 								className="size-4 text-[7px]"
 							/>
-							<span className="truncate">{activeTeam.name}</span>
+							<span className="truncate">{projectTeam.name}</span>
 						</span>
 					)}
 					{employeeId && (
@@ -184,10 +194,15 @@ function QuickCreateForm({ closeModal, onSuccess }: Readonly<Omit<IQuickCreatePr
 	);
 }
 
-export function QuickCreateProjectModal({ open, closeModal, onSuccess }: Readonly<IQuickCreateProjectModalProps>) {
+export function QuickCreateProjectModal({
+	open,
+	closeModal,
+	onSuccess,
+	team
+}: Readonly<IQuickCreateProjectModalProps>) {
 	return (
 		<ProjectDialog open={open} onClose={closeModal} width="md">
-			{open && <QuickCreateForm closeModal={closeModal} onSuccess={onSuccess} />}
+			{open && <QuickCreateForm closeModal={closeModal} onSuccess={onSuccess} team={team} />}
 		</ProjectDialog>
 	);
 }
