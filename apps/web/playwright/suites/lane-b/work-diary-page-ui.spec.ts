@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { Locator } from '@playwright/test';
+import moment from 'moment-timezone';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { hardVisit, mockReset, signInAndVisit } from '../../helpers';
@@ -298,29 +299,8 @@ const addDaysOf = (date: Date, days: number) => {
 	next.setDate(next.getDate() + days);
 	return next;
 };
-/** What the wall clock of `zone` reads at `instant`, as a UTC-style millisecond number. */
-const wallOf = (instant: Date, zone: string) => {
-	const parts = new Intl.DateTimeFormat('en-US', {
-		timeZone: zone,
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit',
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		hourCycle: 'h23'
-	}).formatToParts(instant);
-	const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value ?? '0');
-	return Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute'), part('second'));
-};
-/** The instant `zone` calls midnight of `dayKey` (two correction passes: enough off any DST boundary). */
-const zoneMidnightOf = (dayKey: string, zone: string) => {
-	const [year, month, day] = dayKey.split('-').map(Number);
-	const wanted = Date.UTC(year, month - 1, day);
-	let guess = new Date(wanted - (wallOf(new Date(wanted), zone) - wanted));
-	guess = new Date(wanted - (wallOf(guess, zone) - guess.getTime()));
-	return guess;
-};
+/** Parse the calendar date in the requested zone so a skipped midnight starts at the first valid time. */
+const zoneMidnightOf = (dayKey: string, zone: string) => moment.tz(dayKey, 'YYYY-MM-DD', true, zone).toDate();
 /** The local day after `dayKey`, by calendar arithmetic — never `+86 400 000 ms`, which is another day on a
  *  daylight-saving day (a 23-hour or 25-hour day) and one day off at the far end of a range. */
 const nextDayKey = (dayKey: string) => {
@@ -1174,6 +1154,25 @@ test('1 · the day as the page prints it: figures, task rows, app rows, hour gro
 });
 
 /* ------------------------------------------------------------------ 2. the reads the day sends */
+
+test.describe('work diary day boundaries in Santiago', () => {
+	test.use({ timezoneId: 'America/Santiago' });
+
+	for (const [date, startDate, endDate] of [
+		['2024-09-07', '2024-09-07T04:00:00.000Z', '2024-09-08T03:59:59.999Z'],
+		['2024-09-08', '2024-09-08T04:00:00.000Z', '2024-09-09T02:59:59.999Z']
+	]) {
+		test(`the selected day ${date} requests the full local day of time slots`, async ({ page, fixture }) => {
+			await serveDiaryApi(page, newStore(fixture));
+			const reads = recordMockCalls(page);
+			await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${date}`);
+
+			await expect
+				.poll(() => reads.find((read) => read.method === 'GET' && read.path === SLOTS_PATH)?.params)
+				.toMatchObject({ todayStart: startDate, todayEnd: endDate, startDate, endDate });
+		});
+	}
+});
 
 test('2 · the reads the day sends, each range as sent, computed in the zone the page reads', async ({
 	page,
@@ -2092,6 +2091,7 @@ test('13 · a refused delete keeps every row it was asked to remove', async ({ p
 	/** The console of a test keeps every line it printed, so a round must excuse the lines its own earlier refusals
 	 *  armed — each named by path and by the status this file armed for it. */
 	const armedDeletes: RegExp[] = [];
+	const failureToast = page.getByText(TOASTS.MUTATION_FAILED, { exact: true });
 
 	for (const status of [400, 500]) {
 		store.refusals[`DELETE ${LOGS_PATH}`] = status;
@@ -2101,14 +2101,26 @@ test('13 · a refused delete keeps every row it was asked to remove', async ({ p
 		await panel.getByRole('button', { name: C.DELETE, exact: true }).first().click({ timeout: 15_000 });
 		await expect.poll(() => page.getByText(C.DELETE_CONFIRMATION).count()).toBeGreaterThan(0);
 
+		await expect(failureToast).toHaveCount(0, { timeout: 20_000 });
 		const before = net.filter((call) => call.method === 'DELETE').length;
-		await page.getByRole('button', { name: C.DELETE, exact: true }).last().click({ timeout: 15_000 });
+		await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === LOGS_PATH &&
+					response.request().method() === 'DELETE' &&
+					response.status() === status
+				);
+			}),
+			page.getByRole('button', { name: C.DELETE, exact: true }).last().click({ timeout: 15_000 })
+		]);
 		await expect.poll(() => net.filter((call) => call.method === 'DELETE').length).toBeGreaterThan(before);
 		const lastDelete = net.filter((call) => call.method === 'DELETE').at(-1);
 		report(`refused ${status} delete call`, `${lastDelete?.method} ${lastDelete?.path}${lastDelete?.search}`);
 		expect(queryValuesOf(lastDelete?.params ?? {}, 'logIds')).toEqual(['diary-task-b']);
 
-		await expect.poll(() => page.getByText(TOASTS.MUTATION_FAILED).count(), { timeout: 20_000 }).toBeGreaterThan(0);
+		await expect(failureToast).toBeVisible({ timeout: 20_000 });
 		await expect(page.getByText(TOAST_REASONS.UNKNOWN, { exact: true })).toBeVisible();
 		report(`toasts after ${status}`, await toastsOf(page));
 		report(
