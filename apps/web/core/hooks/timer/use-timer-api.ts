@@ -859,14 +859,18 @@ export function useTimerApi({
 				rememberHeartbeat(res.data?.lastLog);
 				// The run's first heartbeat goes now rather than a minute later, so every browser of the person reads it as
 				// followed from its first seconds on (#5695). The start set the heartbeat's reference: it counts the
-				// seconds since. A failure is logged by the heartbeat, and the next one goes with the interval.
-				if (res.data?.running) {
+				// seconds since. A failure is logged by the heartbeat, and the next one goes with the interval. None while the
+				// time the app did not follow is still to be settled, as for any heartbeat (#5123): the page may have
+				// slept while the start was on its way.
+				if (res.data?.running && !isUnfollowedTimeUnsettled()) {
+					// Remembered as sent now: its answer may come back after a sleep
+					const sentAt = Date.now();
 					syncTimerMutate({
 						source: ETimeLogSource.TEAMS,
 						user: $user.current,
 						timeLogId: res.data.lastLog?.id
 					})
-						.then((answer) => rememberHeartbeat(answer?.data?.lastLog))
+						.then((answer) => rememberHeartbeat(answer?.data?.lastLog, sentAt))
 						.catch(() => undefined);
 				}
 				// The labels this start sent are the running entry's now; one picked while it was on its way stays picked

@@ -1089,6 +1089,40 @@ describe('a run this tab started (#5695)', () => {
 			expect.objectContaining({ source: ETimeLogSource.TEAMS, timeLogId: 'log-new' })
 		);
 	});
+
+	it('sends no first heartbeat while the time the app did not follow is still to be settled', async () => {
+		mockSyncTimer.mockClear();
+		// The page slept while the start was on its way: the check of that time is due
+		mockUnfollowedTime.settled = new Promise(() => undefined);
+		const { pressStart } = renderTab();
+
+		await pressStart();
+
+		expect(mockSyncTimer).not.toHaveBeenCalled();
+	});
+
+	it('remembers its first heartbeat as sent when it went, not when its answer came back after a sleep', async () => {
+		const sentAt = Date.now();
+		let now = sentAt;
+		const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+		const beatenAt = new Date(NOW + 2_000).toISOString();
+		mockSyncTimer.mockImplementationOnce(async (heartbeat?: unknown) => {
+			mockHeartbeatBodies.push(heartbeat);
+			// The computer slept for ten minutes before the answer came back
+			now = sentAt + 10 * MINUTE;
+			return { data: { running: true, lastLog: { ...(mockGauzy.lastLog as TimeLog), stoppedAt: beatenAt } } };
+		});
+		const { pressStart } = renderTab();
+
+		await pressStart();
+		clock.mockRestore();
+
+		expect(JSON.parse(String(window.localStorage.getItem('ever-teams.timer.last-heartbeat')))).toEqual({
+			timeLogId: 'log-new',
+			at: sentAt,
+			stoppedAt: beatenAt
+		});
+	});
 });
 
 describe('canRunTimer for an owner whose address is not verified (#5677)', () => {
