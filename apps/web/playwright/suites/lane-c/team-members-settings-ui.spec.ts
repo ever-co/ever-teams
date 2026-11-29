@@ -87,12 +87,12 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *    passes `toastOnError: false`); a refused employee write is named by the employees hook with
  *    `toasts.teams.MEMBER_NOT_SAVED`; a failed unassign gets the global fallback toast `toasts.MUTATION_FAILED` and
  *    **the member is removed anyway**, exactly as `use-team-members-settings.ts:404-408` states in its comment.
- * 5. A second role change made while the first write's answer is held sends the roster as it was *before* the first
- *    one, plus its own change (`changeRole` recomputes it from the team as last answered, `:381-383` +
- *    `settings-team.ts:159-184`): measured first write `managerIds = [me, Bert, Fatima, Nadia]`, second
- *    `[me, Bert, Fatima, Dana]`, and after the release the served store says Nadia is not a manager while her row
- *    still prints "Manager" — the row label is the optimistic `roleOverrides` (`:277`), which is taken back on an
- *    error only (`:386-388`), not the roster the server kept. Test 15 pins both halves.
+ * 5. A second role change made while the first write's answer is held waits for that answer, then sends the roster
+ *    the first write left, plus its own change: `changeRole` and `removeMember` queue their team writes
+ *    (`queueRosterWrite` in `use-team-members-settings.ts`). Until the fix of 2026-11-29 the second write went at
+ *    once with the roster as it was *before* the first (measured first `managerIds = [me, Bert, Fatima, Nadia]`,
+ *    second `[me, Bert, Fatima, Dana]`), so the server dropped Nadia while her row still printed "Manager". Test 15
+ *    pins the order and both managers kept.
  * 6. Both lists live inside `#members` and only one is rendered (`members-section.tsx:389-420`), and the active
  *    list's accessible name "Members" is a substring of the inactive list's "Inactive members", so the active list
  *    is matched with `exact: true`.
@@ -1773,62 +1773,56 @@ test('15. two members made managers one after the other, the first answer held',
 	const first = t.people()[3];
 	const second = t.people()[6];
 	const teamPath = teamPathOf(fixture);
+	const teamWrites = () => t.calls.filter((call) => call.method === 'PUT' && call.path === teamPath);
 
 	// the answer of the first team write is held by a promise the test releases: the second change is made while the
 	// page has heard nothing of the first one
 	const releaseFirstWrite = t.holdNextTeamWrite();
 	let firstBody: { memberIds: string[]; managerIds: string[] } | null = null;
-	let secondBody: { memberIds: string[]; managerIds: string[] } | null = null;
 	try {
 		await roleButton(page, first.name, M.ROLE_MEMBER).click({ timeout: 15_000 });
 		await page.getByRole('menuitem', { name: M.ROLE_MANAGER_HINT }).click({ timeout: 15_000 });
 		firstBody = (await t.waitForCall('PUT', teamPath)).body as { memberIds: string[]; managerIds: string[] };
-		// the first change is on the row at once, as an optimistic override (`use-team-members-settings.ts:377-378`)
+		// the first change is on the row at once, as an optimistic override (`roleOverrides`)
 		await expect(roleButton(page, first.name, M.ROLE_MANAGER)).toHaveCount(1);
 
 		await roleButton(page, second.name, M.ROLE_MEMBER).click({ timeout: 15_000 });
 		await page.getByRole('menuitem', { name: M.ROLE_MANAGER_HINT }).click({ timeout: 15_000 });
-		secondBody = (await t.waitForCallCount('PUT', teamPath, 2)).body as {
-			memberIds: string[];
-			managerIds: string[];
-		};
+		// the second change is on its row at once too, but its write waits for the first answer (`queueRosterWrite`)
+		await expect(roleButton(page, second.name, M.ROLE_MANAGER)).toHaveCount(1);
+		expect(teamWrites(), 'no second roster while the first answer is held').toHaveLength(1);
 	} finally {
 		releaseFirstWrite();
 	}
 
+	// once the first answer arrived, the second roster is built from the team as the first write left it
+	const secondBody = (await t.waitForCallCount('PUT', teamPath, 2)).body as {
+		memberIds: string[];
+		managerIds: string[];
+	};
 	report('first write', { managerIds: firstBody?.managerIds, memberIds: firstBody?.memberIds });
 	report('second write', { managerIds: secondBody?.managerIds, memberIds: secondBody?.memberIds });
 	expect(firstBody?.managerIds).toContain(first.employeeId);
 	expect(firstBody?.managerIds).not.toContain(second.employeeId);
 	expect(secondBody?.managerIds, 'the second member joins the managers').toContain(second.employeeId);
+	expect(secondBody?.managerIds, 'the first change is kept in the second roster').toContain(first.employeeId);
 	expect(secondBody?.managerIds).toContain(t.people()[0].employeeId);
 	expect(secondBody?.memberIds).toHaveLength(9);
-	// the second roster is built from the team data as the page last read it, so it carries its own change only:
-	// `rosterWithRole(teamRosterOf(team.members ?? [], isTeamManagerMember), …)` at
-	// `use-team-members-settings.ts:381-383` + `core/lib/utils/settings-team.ts:159-184`, where `team` is
-	// `getActiveTeam()` (`core/hooks/organizations/teams/use-get-active-team.ts:13`)
-	expect(secondBody?.managerIds, 'the first change is not in the second roster').not.toContain(first.employeeId);
 
-	// what the team holds after both writes and the released answer, once the page read the team again
-	const secondWrite = t.calls.filter((call) => call.method === 'PUT' && call.path === teamPath)[1];
+	// what the team holds after both writes, once the page read the team again
+	const secondWrite = teamWrites()[1];
 	await expect.poll(() => teamReadAfter(t, secondWrite, teamPath), { timeout: 30_000 }).toBe(true);
 	const stored = t.members().find((member) => member.employeeId === first.employeeId);
 	report('after the release', {
 		storedFirstIsManager: stored?.isManager ?? null,
-		storedSecondIsManager: t.members().find((member) => member.employeeId === second.employeeId)?.isManager ?? null,
-		firstRowRole: await roleButton(page, first.name, M.ROLE_MANAGER)
-			.count()
-			.then((count) => (count === 1 ? 'Manager' : 'other')),
-		secondRowRole: await roleButton(page, second.name, M.ROLE_MANAGER)
-			.count()
-			.then((count) => (count === 1 ? 'Manager' : 'other'))
+		storedSecondIsManager: t.members().find((member) => member.employeeId === second.employeeId)?.isManager ?? null
 	});
-	expect(stored?.isManager, 'the second write took the first member out of the managers').toBe(false);
-	// while the row still prints the first member as a manager: the label is the optimistic `roleOverrides` entry,
-	// taken back on an error only (`use-team-members-settings.ts:386-388`), not the roster the server kept
+	expect(stored?.isManager, 'the first member is still a manager after the second write').toBe(true);
+	expect(t.members().find((member) => member.employeeId === second.employeeId)?.isManager).toBe(true);
 	await expect(roleButton(page, first.name, M.ROLE_MANAGER)).toHaveCount(1);
 	await expect(roleButton(page, second.name, M.ROLE_MANAGER)).toHaveCount(1);
 	await expect(membersSection(page).locator('li')).toHaveCount(9);
+	expect(teamWrites()).toHaveLength(2);
 	await parkPointer(page);
 	await expect(toastOf(page, EN.toasts.teams.MEMBER_NOT_SAVED)).toHaveCount(0, { timeout: 30_000 });
 

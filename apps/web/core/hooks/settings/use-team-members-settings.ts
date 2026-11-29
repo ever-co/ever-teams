@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { toast } from 'sonner';
 import { useTranslations, type DottedLanguageObjectStringPaths } from 'next-intl';
@@ -346,6 +346,20 @@ export function useTeamMembersSettings() {
 		writesEmployeeTracking
 	]);
 
+	// Every team write sends the whole roster, built from the team as last read. Two of them in flight would each carry
+	// only their own change, and the later one would undo the earlier (a second role change made before the first
+	// answer arrived). So they run one after the other, each building its roster once the previous write has updated
+	// the team; a failed write does not stop the next one.
+	const rosterWrites = useRef<Promise<void>>(Promise.resolve());
+	const queueRosterWrite = useCallback(<T>(write: () => Promise<T>): Promise<T> => {
+		const queued = rosterWrites.current.then(write);
+		rosterWrites.current = queued.then(
+			() => undefined,
+			() => undefined
+		);
+		return queued;
+	}, []);
+
 	const showFailure = useCallback(
 		(titleKey: DottedLanguageObjectStringPaths, values: Record<string, string>, error: unknown) => {
 			const reasonKey = errorReasonKeyOf(error) as DottedLanguageObjectStringPaths;
@@ -379,10 +393,16 @@ export function useTeamMembersSettings() {
 			setPendingRoles((current) => new Set(current).add(rowId));
 			let name = '';
 			try {
-				const { team, member, employeeId } = findMember(rowId);
-				name = memberNameOf(member);
-				const roster = rosterWithRole(teamRosterOf(team.members ?? [], isTeamManagerMember), employeeId, role);
-				await editOrganizationTeam({ ...team, ...roster });
+				await queueRosterWrite(async () => {
+					const { team, member, employeeId } = findMember(rowId);
+					name = memberNameOf(member);
+					const roster = rosterWithRole(
+						teamRosterOf(team.members ?? [], isTeamManagerMember),
+						employeeId,
+						role
+					);
+					await editOrganizationTeam({ ...team, ...roster });
+				});
 			} catch (error) {
 				setRoleOverrides((current) => withoutKey(current, rowId));
 				showFailure('settings.members.ROLE_NOT_SAVED', { name }, error);
@@ -394,7 +414,7 @@ export function useTeamMembersSettings() {
 				});
 			}
 		},
-		[editOrganizationTeam, findMember, showFailure]
+		[editOrganizationTeam, findMember, queueRosterWrite, showFailure]
 	);
 
 	const removeMember = useCallback(
@@ -407,19 +427,21 @@ export function useTeamMembersSettings() {
 				// As before: the team update below still removes the member, and Gauzy unassigns their tasks itself
 				logErrorInDev('Unassigning the removed member from the team tasks failed:', error);
 			}
-			const team = getActiveTeam();
-			if (!team) {
-				throw new Error('No active team');
-			}
-			const roster = rosterWithout(teamRosterOf(team.members ?? [], isTeamManagerMember), employeeId);
-			try {
-				await editOrganizationTeam({ ...team, ...roster });
-			} catch (error) {
-				showFailure('settings.members.REMOVE_FAILED', { name }, error);
-				throw error;
-			}
+			await queueRosterWrite(async () => {
+				const team = getActiveTeam();
+				if (!team) {
+					throw new Error('No active team');
+				}
+				const roster = rosterWithout(teamRosterOf(team.members ?? [], isTeamManagerMember), employeeId);
+				try {
+					await editOrganizationTeam({ ...team, ...roster });
+				} catch (error) {
+					showFailure('settings.members.REMOVE_FAILED', { name }, error);
+					throw error;
+				}
+			});
 		},
-		[deleteEmployeeFromTasks, editOrganizationTeam, findMember, getActiveTeam, showFailure]
+		[deleteEmployeeFromTasks, editOrganizationTeam, findMember, getActiveTeam, queueRosterWrite, showFailure]
 	);
 
 	const renameMember = useCallback(
