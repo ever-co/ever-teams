@@ -3,6 +3,7 @@ import { daysOfPeriod, type Period } from '@/core/lib/utils/dashboard-period';
 import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
 import { ETimesheetStatus } from '@/core/types/generics/enums/timesheet';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
+import { myWeekDaysOf, myWeekEntriesOf } from './my-week';
 import { approvedDayKeysOf, dayBoundsOf, placementOf } from './timesheet-sheet-edit';
 import { timesheetExportRowsOf } from './timesheet-export';
 import { groupLogsByWorkDay, relativeDayOf, sheetDaysOf, weekSheetOf } from './timesheets';
@@ -84,6 +85,16 @@ describe("a profile's zone puts each entry on its day there, whatever the browse
 		const timesheet = { status: ETimesheetStatus.APPROVED } as ITimeLog['timesheet'];
 		const approved = logOf('approved', MORNING_START, MORNING_END, { timesheet });
 		expect(approvedDayKeysOf([approved], TOKYO)).toEqual(new Set([SUNDAY]));
+	});
+
+	it('My week: the Sunday bar holds the 50 minutes', () => {
+		const entries = myWeekEntriesOf(SUNDAY_LOGS, WEEK, ME, NOW, TOKYO);
+		expect(entries.map((entry) => entry.dayKey)).toEqual([SUNDAY, SUNDAY]);
+
+		const days = myWeekDaysOf(WEEK, entries, new Date(2026, 10, 22));
+		const secondsByDay = Object.fromEntries(days.map((day) => [day.key, day.seconds]));
+		expect(secondsByDay[SUNDAY]).toBe(50 * MINUTE);
+		expect(secondsByDay[SATURDAY]).toBe(0);
 	});
 
 	it("keeps the browser's days for a profile without a zone, as before", () => {
