@@ -400,9 +400,17 @@ export function useTimerApi({
 	});
 
 	const stopTimerMutation = useMutation({
-		mutationFn: async ({ source, description }: { source: ETimeLogSource; description?: string }) => {
+		mutationFn: async ({
+			source,
+			description,
+			taskId
+		}: {
+			source: ETimeLogSource;
+			description?: string;
+			taskId?: string;
+		}) => {
 			try {
-				return await timerService.stopTimer({ source, description });
+				return await timerService.stopTimer({ source, description, taskId });
 			} catch (error) {
 				// 406 means Gauzy has no running timer left: a previous attempt whose response was lost,
 				// or another device, already stopped it. Report the real status instead of a failure.
@@ -1107,7 +1115,12 @@ export function useTimerApi({
 		}
 		// Tracked after the sync above, so that sync's status read can never put a running timer back
 		const request: Promise<void> = trackTimerCommand(
-			stopTimerMutate({ source: runningLog?.source || ETimeLogSource.TEAMS, description: notesAtStop })
+			// The run's own task: this browser may have picked another one before the run started elsewhere (#5696)
+			stopTimerMutate({
+				source: runningLog?.source || ETimeLogSource.TEAMS,
+				description: notesAtStop,
+				taskId: runningLog?.taskId ?? undefined
+			})
 		)
 			.catch((error) => {
 				// The session goes on: the timer does too, and the person asks again. Only a stop the session's end
