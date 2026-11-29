@@ -43,7 +43,9 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   `organizationTeamId`): for a member of the other team the writes are
  *   `DELETE /api/tasks/employee/<their id>?organizationTeamId=<their team>` and `PUT /api/organization-team/<their
  *   team>`. Until the fix they wrote the ACTIVE team: `Remove` sent the active team's roster unchanged, so the member
- *   stayed in their own team, and `Make a manager` put the id in the active team's `managerIds`.
+ *   stayed in their own team, and `Make a manager` put the id in the active team's `managerIds`. The menu also reads
+ *   the row team's roles (`useRowTeamMemberIdentity`): a manager of Beta is offered `Unmake a manager` on their Beta
+ *   row, where the active team's roles offered `Make a manager` again.
  * - Assigning or unassigning a task never moves the row: the task cell follows `member.activeTaskId` of the team
  *   answer (`user-team-active-task.tsx:17-25`), which no task write touches — the member you just assigned a task
  *   to still prints the empty cell, and the row you unassigned from still prints the task.
@@ -835,10 +837,23 @@ test('make a member a manager of the team, and back: the roster sent for the act
 	expect(crossTeam.body?.managerIds).toEqual([manager.id, beta.id]);
 	expect(storedMember(harness, ids.teamB, beta.id)?.isManager).toBe(true);
 	await expect(rowOf(page, TEAM_BETA, BETA_NAME)).toHaveCount(1);
+
+	/* That member now manages Beta, and their row's menu reads Beta's roles (`useRowTeamMemberIdentity`), not the
+	   active team's: it offers the other half, which writes Beta again. */
+	await openRowMenu(page, TEAM_BETA, BETA_NAME);
+	await expect(menuItem(page, EN.common.UNMAKE_A_MANAGER)).toBeVisible({ timeout: 10_000 });
+	await expect(menuPanels(page).getByRole('button', { name: EN.common.MAKE_A_MANAGER, exact: true })).toHaveCount(0);
+	harness.resetCalls();
+	await menuItem(page, EN.common.UNMAKE_A_MANAGER).click({ timeout: 15_000 });
+	const crossUnmade = await harness.waitForCall('PUT', teamsDetailRoute(ids.teamB));
+	expect(crossUnmade.body?.memberIds).toEqual([manager.id, beta.id]);
+	expect(crossUnmade.body?.managerIds).toEqual([manager.id]);
+	expect(storedMember(harness, ids.teamB, beta.id)?.isManager).toBe(false);
 	report('role change', {
 		made: made.body?.managerIds,
 		unmade: unmade.body?.managerIds,
-		crossTeam: { path: teamsDetailRoute(ids.teamB), managerIds: crossTeam.body?.managerIds }
+		crossTeam: { path: teamsDetailRoute(ids.teamB), managerIds: crossTeam.body?.managerIds },
+		crossUnmade: { path: teamsDetailRoute(ids.teamB), managerIds: crossUnmade.body?.managerIds }
 	});
 });
 
