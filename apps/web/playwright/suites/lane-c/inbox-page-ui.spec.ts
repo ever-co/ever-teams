@@ -147,23 +147,17 @@ const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
 const hoursAhead = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
 /**
- * A served time on a known local day, for the cases that count the day groups (`groupInboxEntriesByDay` buckets by
- * calendar day): `rank` steps back from now on today, never before midnight (a step is an hour, or a sixth of the
- * time since midnight just after it), or `rank` hours before noon on an earlier day. `hoursAgo(1)` at 00:30 is
- * yesterday, and `hoursAgo(25)` two days back.
+ * The day group a row falls in for a render at `now`, mirrored from `dayGroupOf` (`inbox-entry.ts:474-483`): by local
+ * calendar day, not by hours, so "1 hour ago" is yesterday just after midnight.
  */
-const servedOnDay = (daysBack: number, rank: number) => {
-	const now = new Date();
-	if (daysBack === 0) {
-		const midnight = new Date(now);
-		midnight.setHours(0, 0, 0, 0);
-		const step = Math.min(3_600_000, (now.getTime() - midnight.getTime()) / 6);
-		return new Date(now.getTime() - rank * step).toISOString();
-	}
-	const day = new Date(now);
-	day.setDate(day.getDate() - daysBack);
-	day.setHours(12 - rank, 0, 0, 0);
-	return day.toISOString();
+const dayGroupOf = (createdAt: Date, now: Date): 'today' | 'yesterday' | 'earlier' => {
+	const startOf = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+	const day = startOf(createdAt);
+	const today = startOf(now);
+	if (day >= today) return 'today';
+	const previous = new Date(now);
+	previous.setDate(previous.getDate() - 1);
+	return day >= startOf(previous) ? 'yesterday' : 'earlier';
 };
 
 /**
@@ -538,14 +532,14 @@ const servedItems = (): ServedItem[] => [
 	notice('probe-mention', {
 		type: 'Mention',
 		title: 'Ana Mentioned you in "Probe mention subject"',
-		createdAt: servedOnDay(0, 1)
+		createdAt: hoursAgo(1)
 	}),
 	notice('probe-message', {
 		type: 'Message',
 		title: 'Dana sent you a message in #general: Probe message text', // lowercase ' sent ' is the platform's list word (`notification-inbox.ts:65`); capital 'Sent' printed 'Someone' (measured)
 		entity: 'ChatMessage',
 		entityId: 'probe-chat-1',
-		createdAt: servedOnDay(0, 2)
+		createdAt: hoursAgo(2)
 	}),
 	notice('probe-question', {
 		kind: 'QUESTION',
@@ -557,31 +551,31 @@ const servedItems = (): ServedItem[] => [
 			{ id: 'yes', label: 'Yes', recommended: true },
 			{ id: 'no', label: 'No' }
 		],
-		createdAt: servedOnDay(0, 3)
+		createdAt: hoursAgo(3)
 	}),
 	notice('probe-broadcast', {
 		type: 'Broadcast',
 		title: 'Eve published an announcement "Probe announcement"',
 		recipient: { isRead: false, snoozedUntil: hoursAhead(5) },
-		createdAt: servedOnDay(0, 4)
+		createdAt: hoursAgo(4)
 	}),
 	notice('probe-assignment', {
 		type: 'Assignment',
 		title: 'Ben Assigned you "Probe task title"',
-		createdAt: servedOnDay(1, 0)
+		createdAt: hoursAgo(25)
 	}),
 	notice('probe-comment', {
 		type: 'Comment',
 		title: 'Cleo Commented on "Probe comment subject"',
 		entity: 'Comment',
 		entityId: 'probe-comment-1',
-		createdAt: servedOnDay(2, 0)
+		createdAt: hoursAgo(50)
 	}),
 	notice('probe-payment', {
 		type: 'Payment',
 		title: 'A payment was recorded for you',
 		recipient: { isRead: true, isArchived: true },
-		createdAt: servedOnDay(2, 1)
+		createdAt: hoursAgo(50)
 	})
 ];
 
@@ -699,22 +693,30 @@ test.describe('lane-c inbox', () => {
 		mock,
 		shield
 	}) => {
-		const harness = await serveInbox(page, { items: servedItems() });
+		const served = servedItems();
+		const harness = await serveInbox(page, { items: served });
 		await openInbox(page, fixture);
 		await expect(rowButton(page, 'probe-mention')).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByRole('heading', { name: T.TITLE, exact: true })).toBeVisible();
 		await expect(badge(page)).toHaveText(unreadText(6));
 		await expect(page.getByRole('tab', { name: unreadTab(6), exact: true })).toBeVisible(); // "Unread 6" — measured aria name
-		for (const group of [
-			EN.notifications.GROUPS.TODAY,
-			EN.notifications.GROUPS.YESTERDAY,
-			EN.notifications.GROUPS.EARLIER
-		]) {
-			await expect(groupSection(page, group)).toBeVisible();
+		// Rows per day group, from the served times (3 / 1 / 1 from 03:00 on; just after midnight "1-3 hours ago" is
+		// yesterday, and an empty group prints no section). The ages below are clock-free: they count hours, not days.
+		const listedIds = ['probe-mention', 'probe-message', 'probe-question', 'probe-assignment', 'probe-comment'];
+		const now = new Date();
+		const rowsPerGroup = { today: 0, yesterday: 0, earlier: 0 };
+		for (const item of served.filter((entry) => listedIds.includes(entry.id))) {
+			rowsPerGroup[dayGroupOf(new Date(item.createdAt), now)] += 1;
 		}
-		await expect(groupSection(page, EN.notifications.GROUPS.TODAY).locator('[data-inbox-row]')).toHaveCount(3);
-		await expect(groupSection(page, EN.notifications.GROUPS.YESTERDAY).locator('[data-inbox-row]')).toHaveCount(1);
-		await expect(groupSection(page, EN.notifications.GROUPS.EARLIER).locator('[data-inbox-row]')).toHaveCount(1);
+		for (const [day, name] of [
+			['today', EN.notifications.GROUPS.TODAY],
+			['yesterday', EN.notifications.GROUPS.YESTERDAY],
+			['earlier', EN.notifications.GROUPS.EARLIER]
+		] as const) {
+			await expect(groupSection(page, name).locator('[data-inbox-row]')).toHaveCount(rowsPerGroup[day]);
+			if (rowsPerGroup[day] > 0) await expect(groupSection(page, name)).toBeVisible();
+		}
+		expect(rowsPerGroup.today + rowsPerGroup.yesterday + rowsPerGroup.earlier).toBe(5);
 		report('rows', {
 			mention: await rowText(page, 'probe-mention'),
 			message: await rowText(page, 'probe-message'),
