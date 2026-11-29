@@ -69,12 +69,8 @@ export function UserInfo({ className, memberInfo, publicTeam = false }: Props) {
 						as="h3"
 						className="flex w-full items-center gap-1.5 overflow-hidden whitespace-nowrap text-sm font-medium"
 					>
-						<div className="max-w-44 truncate">
-							{publicTeam ? (
-								<span className="flex capitalize">{fullname.slice(0, 1)}</span>
-							) : (
-								<bdi>{fullname}</bdi>
-							)}
+						<div dir="auto" className="max-w-44 truncate">
+							{publicTeam ? <span className="flex capitalize">{fullname.slice(0, 1)}</span> : fullname}
 						</div>
 						{(isTeamManager || isTeamCreator) && (
 							<Tooltip
@@ -106,7 +102,7 @@ export function UserInfo({ className, memberInfo, publicTeam = false }: Props) {
 					>
 						<Text className="flex items-center gap-1 text-xs text-muted-foreground">
 							<Mail className="size-3.5 shrink-0" />
-							<span className="max-w-40 overflow-hidden text-ellipsis whitespace-nowrap pr-1">
+							<span dir="auto" className="max-w-40 overflow-hidden text-ellipsis whitespace-nowrap pe-1">
 								{memberUser?.email}
 							</span>
 						</Text>
