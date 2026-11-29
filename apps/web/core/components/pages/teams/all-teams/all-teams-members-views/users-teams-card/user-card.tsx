@@ -7,7 +7,7 @@ import UserTeamActiveTaskTimes from './user-team-active-task-times';
 import UserTeamActiveTaskEstimate from './user-team-task-estimate';
 import UserTeamActiveTaskTodayWorked from './user-team-today-worked';
 import {
-	useMemberIdentity,
+	useRowTeamMemberIdentity,
 	useMemberActiveTask,
 	useTeamMemberMutations,
 	useTeamMemberRoleActions,
@@ -90,8 +90,9 @@ export default function UserTeamCard({
 }
 
 function UserActiveTaskMenu({ member }: { member: TOrganizationTeamEmployee }) {
-	// Granular hooks — "pay only for what you use"
-	const identity = useMemberIdentity(member);
+	// Granular hooks — "pay only for what you use". The roles are the row's own team's: a row may be of a team that is
+	// not the active one, and its menu acts on that team (`useTeamMemberRoleActions`).
+	const identity = useRowTeamMemberIdentity(member);
 	const memberTask = useMemberActiveTask(member);
 	const mutations = useTeamMemberMutations(member);
 	const roleActions = useTeamMemberRoleActions(member);
