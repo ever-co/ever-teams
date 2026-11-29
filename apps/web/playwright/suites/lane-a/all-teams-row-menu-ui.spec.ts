@@ -39,14 +39,11 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * served scenario, and the two "cannot be reached" claims are pinned by what the held page actually renders.
  *
  * Measured behaviour worth a reviewer's attention (all of it asserted below):
- * - `Remove` and `Make a manager` act on the ACTIVE team, not on the team whose row was clicked: for a member of the
- *   other team the writes are `DELETE /api/tasks/employee/<their id>?organizationTeamId=<active team>` and
- *   `PUT /api/organization-team/<active team>`, and `Remove` there sends the active team's roster unchanged, so the
- *   member is still in their own team; `Make a manager` puts the id in the active team's `managerIds`, among members
- *   that do not include them. Untagged: the hook says at `use-team-member-role-actions.ts:19` "Reads the active team
- *   when an action runs", so it does what it states — the gap is that `/all-teams` offers these items on rows of
- *   other teams, where acting on the active team is never what the click names (a lead downgraded the worker's two
- *   `[MEASURED, NOT INTENDED]` tags on that ground, 2026-11-28).
+ * - `Remove` and `Make a manager` act on the team of the row clicked (`memberTeamOf`, the member's
+ *   `organizationTeamId`): for a member of the other team the writes are
+ *   `DELETE /api/tasks/employee/<their id>?organizationTeamId=<their team>` and `PUT /api/organization-team/<their
+ *   team>`. Until the fix they wrote the ACTIVE team: `Remove` sent the active team's roster unchanged, so the member
+ *   stayed in their own team, and `Make a manager` put the id in the active team's `managerIds`.
  * - Assigning or unassigning a task never moves the row: the task cell follows `member.activeTaskId` of the team
  *   answer (`user-team-active-task.tsx:17-25`), which no task write touches — the member you just assigned a task
  *   to still prints the empty cell, and the row you unassigned from still prints the task.
@@ -785,9 +782,9 @@ test('make a member a manager of the team, and back: the roster sent for the act
 	const rowBefore = await readText(rowOf(page, TEAM_ALPHA, PAUSED_NAME));
 	const alphaMemberIds = [manager.id, paused.id, off.id];
 
-	/* Every role action reads the ACTIVE team and sends its whole roster (`use-team-member-role-actions.ts`,
-	   `use-get-active-team.ts:11-14`, `rosterWithRole` in `core/lib/utils/settings-team.ts:159-190` →
-	   `team.service.ts:309-319`): the body is the active team, all of its members, and the new manager id. */
+	/* Every role action reads the row's own team, here the active one, and sends its whole roster
+	   (`use-team-member-role-actions.ts`, `memberTeamOf` and `rosterWithRole` in `core/lib/utils/settings-team.ts` →
+	   `team.service.ts:309-319`): the body is that team, all of its members, and the new manager id. */
 	harness.resetCalls();
 	await openRowMenu(page, TEAM_ALPHA, PAUSED_NAME);
 	await menuItem(page, EN.common.MAKE_A_MANAGER).click({ timeout: 15_000 });
@@ -824,25 +821,24 @@ test('make a member a manager of the team, and back: the roster sent for the act
 		.poll(async () => flat(await rowOf(page, TEAM_ALPHA, PAUSED_NAME).innerText()), { timeout: 10_000 })
 		.toBe(rowBefore);
 
-	/* The same item on the OTHER team's member row still writes the ACTIVE team: `PUT` to the active team id, with
-	   the active team's members, and the clicked member added to `managerIds` although they are not one of those
-	   members — so that member is not a manager of their own team. */
+	/* The same item on the OTHER team's member row writes that member's own team: `PUT` to its id, with its two
+	   members, and the clicked member added to its `managerIds`. The active team is not written. */
 	harness.resetCalls();
 	await openRowMenu(page, TEAM_BETA, BETA_NAME);
 	await menuItem(page, EN.common.MAKE_A_MANAGER).click({ timeout: 15_000 });
-	const crossTeam = await harness.waitForCall('PUT', teamsDetailRoute(ids.teamA));
-	expect(harness.calls().some((call) => call.method === 'PUT' && call.path === teamsDetailRoute(ids.teamB))).toBe(
+	const crossTeam = await harness.waitForCall('PUT', teamsDetailRoute(ids.teamB));
+	expect(harness.calls().some((call) => call.method === 'PUT' && call.path === teamsDetailRoute(ids.teamA))).toBe(
 		false
 	);
-	expect(crossTeam.body?.id).toBe(ids.teamA);
-	expect(crossTeam.body?.memberIds).toEqual(alphaMemberIds);
+	expect(crossTeam.body?.id).toBe(ids.teamB);
+	expect(crossTeam.body?.memberIds).toEqual([manager.id, beta.id]);
 	expect(crossTeam.body?.managerIds).toEqual([manager.id, beta.id]);
-	expect(storedMember(harness, ids.teamB, beta.id)?.isManager).toBe(false);
+	expect(storedMember(harness, ids.teamB, beta.id)?.isManager).toBe(true);
 	await expect(rowOf(page, TEAM_BETA, BETA_NAME)).toHaveCount(1);
 	report('role change', {
 		made: made.body?.managerIds,
 		unmade: unmade.body?.managerIds,
-		crossTeam: { path: teamsDetailRoute(ids.teamA), managerIds: crossTeam.body?.managerIds }
+		crossTeam: { path: teamsDetailRoute(ids.teamB), managerIds: crossTeam.body?.managerIds }
 	});
 });
 
@@ -897,21 +893,21 @@ test('remove a member from one team: the confirmation, the two writes, the rows 
 	expect(storedMember(harness, ids.teamB, beta.id)?.employeeId).toBe(beta.id);
 	report('remove', { calls: harness.shapes(), deleteSearch: memberTasks.search });
 
-	/* The same item on a member of the team that is NOT the active one: both writes name the active team, and the
-	   roster it sends is the active team's roster as it already is, so this member keeps their place
-	   (`removeMemberFromTeam` reads `getActiveTeam()`, `use-get-active-team.ts:11-14`). */
+	/* The same item on a member of the team that is NOT the active one: both writes name that member's own team, and
+	   the roster it sends is that team's roster without them (`removeMemberFromTeam` reads `memberTeamOf`). */
 	harness.resetCalls();
 	await openRowMenu(page, TEAM_BETA, BETA_NAME);
 	await menuItem(page, EN.common.REMOVE).click({ timeout: 15_000 });
 	await expect(confirmation).toHaveCount(1, { timeout: 10_000 });
 	await confirmation.getByRole('button', { name: EN.common.CONFIRM, exact: true }).click({ timeout: 15_000 });
 	const crossTasks = await harness.waitForCall('DELETE', employeeTasksRoute(beta.id));
-	expect(crossTasks.search).toContain(`organizationTeamId=${ids.teamA}`);
-	const crossRoster = await harness.waitForCall('PUT', teamsDetailRoute(ids.teamA));
-	expect(crossRoster.body?.memberIds).toEqual([manager.id, off.id]);
-	await expect(rowOf(page, TEAM_BETA, BETA_NAME)).toHaveCount(1, { timeout: 10_000 });
-	await expect(groupRows(page, TEAM_BETA)).toHaveCount(betaMembers);
-	expect(storedMember(harness, ids.teamB, beta.id)?.employeeId).toBe(beta.id);
+	expect(crossTasks.search).toContain(`organizationTeamId=${ids.teamB}`);
+	const crossRoster = await harness.waitForCall('PUT', teamsDetailRoute(ids.teamB));
+	expect(crossRoster.body?.memberIds).toEqual([manager.id]);
+	expect(crossRoster.body?.managerIds).toEqual([manager.id]);
+	await expect(rowOf(page, TEAM_BETA, BETA_NAME)).toHaveCount(0, { timeout: 10_000 });
+	await expect(groupRows(page, TEAM_BETA)).toHaveCount(betaMembers - 1);
+	expect(storedMember(harness, ids.teamB, beta.id)).toBeUndefined();
 	report('remove a member of the other team', {
 		calls: harness.shapes(),
 		deleteSearch: crossTasks.search,

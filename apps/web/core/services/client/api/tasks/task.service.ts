@@ -433,12 +433,14 @@ class TaskService extends APIService {
 	 * Deletes an employee from tasks with validation
 	 *
 	 * @param {string} employeeId - Employee identifier
+	 * @param {string} organizationTeamId - The team whose tasks they leave; the active team when not given
 	 * @returns {Promise<DeleteResponse>} - Delete operation response
 	 */
-	deleteEmployeeFromTasks = async (employeeId: string): Promise<DeleteResponse> => {
+	deleteEmployeeFromTasks = async (employeeId: string, organizationTeamId?: string): Promise<DeleteResponse> => {
+		const teamId = organizationTeamId || this.activeTeamId;
 		try {
 			const response = await this.delete<DeleteResponse>(
-				`/tasks/employee/${employeeId}?organizationTeamId=${this.activeTeamId}`
+				`/tasks/employee/${employeeId}?organizationTeamId=${teamId}`
 			);
 			return response.data;
 		} catch (error) {
@@ -449,7 +451,7 @@ class TaskService extends APIService {
 						message: error.message,
 						issues: error.issues,
 						employeeId,
-						activeTeamId: this.activeTeamId
+						organizationTeamId: teamId
 					},
 					'TaskService'
 				);

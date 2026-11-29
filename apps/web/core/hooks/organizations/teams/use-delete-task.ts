@@ -46,8 +46,8 @@ export function useDeleteTask() {
 
 	// Delete employee from tasks mutation
 	const deleteEmployeeFromTasksMutation = useMutation({
-		mutationFn: async (employeeId: string) => {
-			return await taskService.deleteEmployeeFromTasks(employeeId);
+		mutationFn: async ({ employeeId, organizationTeamId }: { employeeId: string; organizationTeamId?: string }) => {
+			return await taskService.deleteEmployeeFromTasks(employeeId, organizationTeamId);
 		},
 		onSuccess: () => {
 			invalidateTeamTasksData();
@@ -69,10 +69,11 @@ export function useDeleteTask() {
 	);
 
 	const deleteEmployeeFromTasksMutateAsync = deleteEmployeeFromTasksMutation.mutateAsync;
+	// Without a team, the active one: the team page and the settings act on the team they show
 	const deleteEmployeeFromTasks = useCallback(
-		async (employeeId: string) => {
+		async (employeeId: string, organizationTeamId?: string) => {
 			try {
-				await deleteEmployeeFromTasksMutateAsync(employeeId);
+				await deleteEmployeeFromTasksMutateAsync({ employeeId, organizationTeamId });
 			} catch (error) {
 				logErrorInDev('Error deleting employee from tasks:', error);
 				throw error;
