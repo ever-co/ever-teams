@@ -360,6 +360,7 @@ type Refusal = { status: number; message: string };
 /** `timeLogConflictSchema` (`core/types/schemas/timer/time-log.schema.ts:49-…`): an `id` plus the recorded moment. */
 type ServedConflict = {
 	id: string;
+	employeeId: string;
 	startedAt: string;
 	stoppedAt: string | null;
 	isRunning: boolean;
@@ -407,7 +408,7 @@ type TimeImportEdgesHarness = {
 	posts: Array<{ body: Record<string, unknown>; status: number }>;
 	shapes: () => string[];
 	/** The parsed query of every conflict read, in the order the browser sent them. */
-	lookups: () => Array<Record<string, string>>;
+	lookups: (fromCall?: number) => Array<Record<string, string>>;
 	conflictReads: () => number;
 	/** The bodies of every `POST /api/employee-placeholder/bulk`, in order. */
 	placeholderWrites: () => Record<string, unknown>[];
@@ -415,7 +416,7 @@ type TimeImportEdgesHarness = {
 	openCalls: (path: string) => ServedCall[];
 	/** Holds the answer of the next conflict read until the returned function releases it. */
 	holdNextConflictRead: () => () => void;
-	/** Served on every conflict read from now on. */
+	/** Recorded intervals returned for their employee when they overlap the requested window. */
 	setConflicts: (conflicts: ServedConflict[]) => void;
 	queuePlaceholderRefusals: (refusals: Refusal[]) => void;
 };
@@ -680,7 +681,16 @@ async function serveTimeImportEdges(
 				if (held) {
 					await held.promise;
 				}
-				return respond(call, 200, store.conflicts);
+				const employeeId = url.searchParams.get('employeeId');
+				const start = Date.parse(url.searchParams.get('startDate') ?? '');
+				const end = Date.parse(url.searchParams.get('endDate') ?? '');
+				const matches = store.conflicts.filter(
+					(conflict) =>
+						conflict.employeeId === employeeId &&
+						Date.parse(conflict.startedAt) < end &&
+						(conflict.stoppedAt === null ? Infinity : Date.parse(conflict.stoppedAt)) > start
+				);
+				return respond(call, 200, matches);
 			}
 
 			if (pathname === TIME_LOG_ROUTE && method === 'POST') {
@@ -721,8 +731,9 @@ async function serveTimeImportEdges(
 			calls.map((call) =>
 				`${call.method} ${call.path}${call.query}${call.body === null ? '' : ` ${call.body}`}`.trim()
 			),
-		lookups: () =>
+		lookups: (fromCall = 0) =>
 			calls
+				.slice(fromCall)
 				.filter((call) => call.path === CONFLICT_ROUTE)
 				.map((call) => {
 					const params: Record<string, string> = {};
@@ -1079,7 +1090,10 @@ test.describe('time import edges ui', () => {
 		}
 		// the re-check read the day for the viewer and for each of the four members Gauzy created (`LOOKUPS_AT_ONCE = 4`,
 		// so the order inside the batch is the batch's own: compared as a set)
-		expect(new Set(served.lookups().map((lookup) => lookup.employeeId))).toEqual(
+		const addCall = served.calls.findIndex((call) => call.path === PLACEHOLDER_BULK && call.method === 'POST');
+		const addLookups = served.lookups(addCall + 1);
+		expect(addLookups).toHaveLength(5);
+		expect(new Set(addLookups.map((lookup) => lookup.employeeId))).toEqual(
 			new Set([
 				fixture.ids.employee,
 				'e0000000-0000-4000-8000-000000000001',
@@ -1088,7 +1102,9 @@ test.describe('time import edges ui', () => {
 				'e0000000-0000-4000-8000-000000000004'
 			])
 		);
-		expect(served.lookups().filter((lookup) => lookup.startDate === dayWindow.startDate).length).toBe(6);
+		for (const lookup of addLookups) {
+			expect(lookup).toMatchObject(dayWindow);
+		}
 
 		// and the import of the whole file completes
 		await section.getByRole('button', { name: msg('timeImport.IMPORT_ACTION', { count: 6 }), exact: true }).click();
@@ -1134,6 +1150,12 @@ test.describe('time import edges ui', () => {
 		});
 		await expect(add).toBeVisible({ timeout: 45_000 });
 
+		const teamReads = () =>
+			served.calls.filter(
+				(call) =>
+					call.method === 'GET' && (call.path === TEAM_LIST || call.path === teamReadPath(fixture.ids.teamA))
+			).length;
+		const readsBeforeRefusal = teamReads();
 		await add.click();
 		await expect(alert).toBeVisible({ timeout: 30_000 });
 		// `offer.tsx:105-109` and `placeholderFailureOf:156` → `errorReasonKeyOf` → `toasts.REASONS.INVALID`
@@ -1148,6 +1170,7 @@ test.describe('time import edges ui', () => {
 			bulkWrites: served.placeholderWrites().length,
 			conflictReads: served.conflictReads()
 		});
+		expect(teamReads()).toBe(readsBeforeRefusal);
 
 		await add.click();
 		await expect(alert).toBeVisible({ timeout: 30_000 });
@@ -1176,6 +1199,7 @@ test.describe('time import edges ui', () => {
 		).toHaveCount(1);
 		// two bulk writes and nothing else: no team reload and no re-check followed a refusal
 		expect(served.placeholderWrites().length).toBe(2);
+		expect(teamReads()).toBe(readsBeforeRefusal);
 		expect(served.conflictReads()).toBe(1);
 		expect(served.posts).toEqual([]);
 
@@ -1368,6 +1392,7 @@ test.describe('time import edges ui', () => {
 		// time appeared on the third row's half hour between the preview and the confirm
 		const rowStart = momentOf(day, rows[2].clock);
 		const conflict: ServedConflict = {
+			employeeId: fixture.ids.employee,
 			id: 'c0000000-0000-4000-8000-000000000001',
 			startedAt: new Date(rowStart.getTime() + 30 * 60_000).toISOString(),
 			stoppedAt: new Date(rowStart.getTime() + 90 * 60_000).toISOString(),
@@ -1446,6 +1471,7 @@ test.describe('time import edges ui', () => {
 
 		const rowStart = momentOf(day, rows[2].clock);
 		const conflict: ServedConflict = {
+			employeeId: fixture.ids.employee,
 			id: 'c0000000-0000-4000-8000-000000000001',
 			startedAt: new Date(rowStart.getTime() + 30 * 60_000).toISOString(),
 			stoppedAt: new Date(rowStart.getTime() + 90 * 60_000).toISOString(),
@@ -1527,6 +1553,7 @@ test.describe('time import edges ui', () => {
 		});
 		await expect(importButton).toBeVisible({ timeout: 45_000 });
 
+		const confirmStart = served.calls.length;
 		const release = served.holdNextConflictRead();
 		try {
 			await importButton.click();
@@ -1566,6 +1593,16 @@ test.describe('time import edges ui', () => {
 		expect(served.posts.map((post) => post.body.description)).toEqual([rows[0].notes, rows[1].notes]);
 		// the preview's read, the held re-check read, then one read per row before its POST
 		expect(served.conflictReads()).toBe(4);
+		const confirmCalls = served.calls
+			.slice(confirmStart)
+			.filter((call) => call.path === CONFLICT_ROUTE || call.path === TIME_LOG_ROUTE);
+		expect(confirmCalls.map((call) => `${call.method} ${call.path}`)).toEqual([
+			`GET ${CONFLICT_ROUTE}`,
+			`GET ${CONFLICT_ROUTE}`,
+			`POST ${TIME_LOG_ROUTE}`,
+			`GET ${CONFLICT_ROUTE}`,
+			`POST ${TIME_LOG_ROUTE}`
+		]);
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 });
