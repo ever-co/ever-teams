@@ -1,5 +1,6 @@
 import { authenticatedGuard } from '@/core/services/server/guards/authenticated-guard-app';
-import { getAllTeamInvitationsRequest } from '@/core/services/server/requests';
+import { getTeamInvitationsRequest } from '@/core/services/server/requests';
+import { gauzyErrorResponse } from '@/core/services/server/gauzy-error-response';
 import { NextResponse } from 'next/server';
 
 export async function GET(req: Request) {
@@ -9,15 +10,12 @@ export async function GET(req: Request) {
 		return $res('Unauthorized');
 	}
 
-	// Get all team invitations (all roles)
-	const { data } = await getAllTeamInvitationsRequest(
-		{
-			tenantId,
-			teamId,
-			organizationId
-		},
-		access_token
-	);
-
-	return $res(data);
+	// All the team's invitations (no role filter). Read without the helper that answers an empty list on any
+	// failure: a refusal of the API reaches the page as in direct mode, never as "no invitations" (#5726)
+	try {
+		const { data } = await getTeamInvitationsRequest({ tenantId, teamId, organizationId }, access_token);
+		return $res(data);
+	} catch (error) {
+		return await gauzyErrorResponse(error, 'The invitations could not be read.');
+	}
 }

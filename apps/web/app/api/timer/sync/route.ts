@@ -3,6 +3,7 @@ import { toTimeSlotDuration } from '@/core/lib/helpers/timer';
 import { getTimerStatusRequest, readTodayRange, syncTimeSlotRequest } from '@/core/services/server/requests';
 import { NextResponse } from 'next/server';
 import { refuseForeignOrigin } from '@/core/services/server/same-origin-request';
+import { gauzyErrorResponse } from '@/core/services/server/gauzy-error-response';
 
 export async function POST(req: Request) {
 	const foreign = refuseForeignOrigin(req);
@@ -22,19 +23,24 @@ export async function POST(req: Request) {
 	const startedAt =
 		typeof body.startedAt === 'string' && !Number.isNaN(Date.parse(body.startedAt)) ? body.startedAt : undefined;
 	const timeLogId = typeof body.timeLogId === 'string' && body.timeLogId ? body.timeLogId : undefined;
-	await syncTimeSlotRequest(
-		{
-			tenantId,
-			organizationId,
-			logType: 'TRACKED',
-			source,
-			employeeId: user.employee?.id,
-			duration: toTimeSlotDuration(duration),
-			...(startedAt ? { startedAt } : {}),
-			...(timeLogId ? { timeLogId } : {})
-		},
-		access_token
-	);
+	try {
+		await syncTimeSlotRequest(
+			{
+				tenantId,
+				organizationId,
+				logType: 'TRACKED',
+				source,
+				employeeId: user.employee?.id,
+				duration: toTimeSlotDuration(duration),
+				...(startedAt ? { startedAt } : {}),
+				...(timeLogId ? { timeLogId } : {})
+			},
+			access_token
+		);
+	} catch (error) {
+		// A refusal of the API goes back with its status and reason, as the time slot write of direct mode does (#5726)
+		return await gauzyErrorResponse(error, 'The tracked time could not be saved.');
+	}
 
 	// The time slot is recorded by now: a failed status read must not fail the sync, or the client
 	// would restore its reference and the retry would credit this interval a second time.
