@@ -22,7 +22,7 @@ jest.mock('next/dynamic', () => {
 	};
 });
 jest.mock('@/core/components/auth/auth-user-task-input', () => ({
-	AuthUserTaskInput: () => <div data-testid="task-input" />
+	AuthUserTaskInput: ({ className }: { className?: string }) => <div data-testid="task-input" className={className} />
 }));
 jest.mock('@/core/components/timer/timer', () => ({ Timer: () => <div data-testid="timer" /> }));
 jest.mock('@/core/components/timer/timer-run-menu', () => ({
