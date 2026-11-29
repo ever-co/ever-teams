@@ -56,4 +56,31 @@ describe('the home task block in the room the page leaves it', () => {
 			expect(field.width, 'the task field width').to.be.at.least(TASK_FIELD_MIN_WIDTH_PX);
 		});
 	});
+
+	it('keeps every task chip inside the task column, a line of chips starting under Estimate (#5702)', () => {
+		cy.viewport(768, 1024);
+		cy.hardVisit('/');
+
+		cy.get('[data-task-chips]', { timeout: 30_000 })
+			.should('be.visible')
+			.then(($chips) => {
+				const chips = $chips[0];
+				const estimate = (chips.previousElementSibling as Element).getBoundingClientRect();
+				const row = (chips.parentElement as Element).getBoundingClientRect();
+				const chipBoxes = Array.from(chips.children)
+					.map((chip) => chip.getBoundingClientRect())
+					.filter((box) => box.width > 0);
+				const firstChip = chipBoxes[0];
+
+				expect(firstChip.top, 'the chips have a line of their own').to.be.at.least(estimate.bottom);
+				expect(Math.round(firstChip.left), 'the first chip starts under Estimate').to.equal(
+					Math.round(estimate.left)
+				);
+				for (const box of chipBoxes) {
+					expect(Math.round(box.right), 'a chip ends inside the task column').to.be.at.most(
+						Math.round(row.right)
+					);
+				}
+			});
+	});
 });
