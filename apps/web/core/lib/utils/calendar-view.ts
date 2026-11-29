@@ -396,8 +396,9 @@ function daySegmentsOf(entry: CalendarEntry, range: Period, zone: string | null)
 	const startDay = dayOfInstantIn(entry.start, zone);
 	const isOnStartDay = firstDay.getTime() === startDay.getTime();
 	const isOneDay = firstDay.getTime() === lastDay.getTime();
+	// One shown day still counts only its part of a log that runs past the last shown day
 	if (isOnStartDay && isOneDay) {
-		return [entry];
+		return [daySegmentOf(entry, firstDay, zone)];
 	}
 	const segments: CalendarEntry[] = [];
 	for (let day = firstDay; day.getTime() <= lastDay.getTime(); day = addDays(day, 1)) {

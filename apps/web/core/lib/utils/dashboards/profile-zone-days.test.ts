@@ -144,6 +144,19 @@ describe("a profile's zone puts each entry on its day there, whatever the browse
 		]);
 	});
 
+	it('Work diary: counts on the last shown day only its part of an entry that runs past it', () => {
+		// 23:50 Sunday to 00:06 Monday in Tokyo, the week shown ending on that Sunday
+		const pastTokyoMidnight = logOf('late', '2026-11-22T14:50:00.000Z', '2026-11-22T15:06:00.000Z');
+		const inTokyo = calendarEntriesOf([pastTokyoMidnight], WEEK, ME, NOW, TOKYO);
+		expect(inTokyo.map((entry) => [entry.dayKey, entry.daySeconds, entry.durationSeconds])).toEqual([
+			[SUNDAY, 10 * MINUTE, 16 * MINUTE]
+		]);
+		// The same run on the browser's own days: 23:50 Sunday to 00:06 Monday in New York
+		const pastBrowserMidnight = logOf('late', '2026-11-23T04:50:00.000Z', '2026-11-23T05:06:00.000Z');
+		const inBrowser = calendarEntriesOf([pastBrowserMidnight], WEEK, ME, NOW);
+		expect(inBrowser.map((entry) => [entry.dayKey, entry.daySeconds])).toEqual([[SUNDAY, 10 * MINUTE]]);
+	});
+
 	it("keeps the browser's days for a profile without a zone, as before", () => {
 		const days = groupLogsByWorkDay(SUNDAY_LOGS);
 		expect(days.map((day) => [day.key, day.totalSeconds])).toEqual([
