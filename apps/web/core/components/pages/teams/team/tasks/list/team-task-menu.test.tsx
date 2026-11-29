@@ -6,16 +6,10 @@ import type { TTask } from '@/core/types/schemas/task/task.schema';
 jest.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }));
 jest.mock('jotai', () => ({ useAtomValue: () => ({ members: [] }) }));
 jest.mock('@/core/stores', () => ({ activeTeamState: {} }));
-jest.mock('@/core/components/common/dropdown-menu', () => {
-	const Passthrough = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>;
-	return {
-		DropdownMenu: Passthrough,
-		DropdownMenuContent: Passthrough,
-		DropdownMenuItem: Passthrough,
-		DropdownMenuSeparator: () => null,
-		DropdownMenuShortcut: () => null
-	};
-});
+jest.mock(
+	'@/core/components/common/dropdown-menu',
+	() => jest.requireActual('@/test/doubles/task-menu-doubles').dropdownMenuDouble
+);
 jest.mock('@/core/components/icons', () => new Proxy({}, { get: () => () => null }));
 jest.mock('@/core/components/tasks/task-property-icon', () => ({ TaskPropertyPlaceholderIcon: () => null }));
 jest.mock('@/core/components/tasks/task-assignee-items', () => ({ isTaskAssignee: () => false }));
@@ -32,22 +26,14 @@ jest.mock('@/core/hooks/tasks/use-task-menu-actions', () => ({
 	useTaskMenuActions: () => ({ copyTaskLink: jest.fn(), copyTaskId: jest.fn(), makeCopy: jest.fn() })
 }));
 jest.mock('@/core/hooks/queries/user-user.query', () => ({ useUserQuery: () => ({ data: { id: 'user-1' } }) }));
-jest.mock('@/core/components/tasks/delete/task-delete-menu-item', () => ({
-	TaskDeleteMenuItem: ({ task, onDelete }: { task: TTask; onDelete: (task: TTask) => void }) => (
-		<button type="button" onClick={() => onDelete(task)}>
-			delete {task.id}
-		</button>
-	)
-}));
-jest.mock('@/core/components/tasks/delete/task-delete-flow', () => ({
-	TaskDeleteFlow: ({ task, onClose }: { task: TTask; onClose: () => void }) => (
-		<div role="dialog" aria-label={`deleting ${task.id}`}>
-			<button type="button" onClick={onClose}>
-				done
-			</button>
-		</div>
-	)
-}));
+jest.mock(
+	'@/core/components/tasks/delete/task-delete-menu-item',
+	() => jest.requireActual('@/test/doubles/task-menu-doubles').taskDeleteMenuItemDouble
+);
+jest.mock(
+	'@/core/components/tasks/delete/task-delete-flow',
+	() => jest.requireActual('@/test/doubles/task-menu-doubles').taskDeleteFlowDouble
+);
 
 import { TeamTaskMenu } from './team-task-menu';
 

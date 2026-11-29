@@ -5,31 +5,10 @@ import type { TTask } from '@/core/types/schemas/task/task.schema';
 
 jest.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }));
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }));
-jest.mock('@/core/components/common/dropdown-menu', () => {
-	const { createContext, useContext } = jest.requireActual('react');
-	const OpenMenu = createContext(() => undefined);
-	const Passthrough = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>;
-	return {
-		DropdownMenu: ({
-			children,
-			onOpenChange
-		}: {
-			children: React.ReactNode;
-			onOpenChange: (open: boolean) => void;
-		}) => <OpenMenu.Provider value={() => onOpenChange(true)}>{children}</OpenMenu.Provider>,
-		DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => {
-			const open = useContext(OpenMenu);
-			return <div onClick={open}>{children}</div>;
-		},
-		DropdownMenuContent: Passthrough,
-		DropdownMenuItem: Passthrough,
-		DropdownMenuCheckboxItem: Passthrough,
-		DropdownMenuSeparator: () => null,
-		DropdownMenuSub: Passthrough,
-		DropdownMenuSubContent: Passthrough,
-		DropdownMenuSubTrigger: Passthrough
-	};
-});
+jest.mock(
+	'@/core/components/common/dropdown-menu',
+	() => jest.requireActual('@/test/doubles/task-menu-doubles').dropdownMenuDouble
+);
 jest.mock('@/core/components/duplicated-components/_button', () => ({
 	Button: ({ children, ...props }: { children: React.ReactNode }) => (
 		<button type="button" {...props}>
@@ -62,22 +41,14 @@ jest.mock('@/core/components/tasks/task-assignee-items', () => ({
 	isTaskAssignee: () => false,
 	TaskAssigneeMenuItem: () => null
 }));
-jest.mock('@/core/components/tasks/delete/task-delete-menu-item', () => ({
-	TaskDeleteMenuItem: ({ task, onDelete }: { task: TTask; onDelete: (task: TTask) => void }) => (
-		<button type="button" onClick={() => onDelete(task)}>
-			delete {task.id}
-		</button>
-	)
-}));
-jest.mock('@/core/components/tasks/delete/task-delete-flow', () => ({
-	TaskDeleteFlow: ({ task, onClose }: { task: TTask; onClose: () => void }) => (
-		<div role="dialog" aria-label={`deleting ${task.id}`}>
-			<button type="button" onClick={onClose}>
-				done
-			</button>
-		</div>
-	)
-}));
+jest.mock(
+	'@/core/components/tasks/delete/task-delete-menu-item',
+	() => jest.requireActual('@/test/doubles/task-menu-doubles').taskDeleteMenuItemDouble
+);
+jest.mock(
+	'@/core/components/tasks/delete/task-delete-flow',
+	() => jest.requireActual('@/test/doubles/task-menu-doubles').taskDeleteFlowDouble
+);
 
 import { KanbanTaskMenu } from './kanban-task-menu';
 
