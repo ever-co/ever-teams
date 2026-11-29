@@ -18,6 +18,15 @@ import { useTimerTaskStart } from '@/core/hooks/timer/use-timer-task-start';
 
 type RenderAboveTasks = (close: () => void) => ReactNode;
 
+/**
+ * Spread between: the chips end the Estimate line while they fit, and a line holding only the chips starts them at
+ * its left edge, under the task field and Estimate, instead of pushing them to the right (#5702). A column narrower
+ * than the chips wraps them, so none runs past the block's edge.
+ */
+export const ESTIMATE_ROW_CLASS_NAME = 'flex flex-row flex-wrap gap-3 items-center justify-between ml-2 lg:gap-4';
+
+export const TASK_CHIPS_CLASS_NAME = 'hidden flex-wrap gap-2 md:flex md:items-center';
+
 export function AuthUserTaskInput({ className }: IClassName) {
 	const t = useTranslations();
 	const { activeTask: activeTeamTask, isLoading: isActiveTaskLoading } = useActiveTeamTask();
@@ -66,13 +75,13 @@ export function AuthUserTaskInput({ className }: IClassName) {
 				renderAboveTasks={renderAboveTasks}
 			/>
 			<TimerTaskStartLayer request={timerStart.request} />
-			<div className="flex flex-row flex-wrap gap-3 items-center ml-2 lg:gap-4 md:justify-between lg:justify-start">
+			<div className={ESTIMATE_ROW_CLASS_NAME}>
 				<div className="items-center mb-4 xl:flex lg:mb-0">
 					<span className="pr-2 font-normal text-muted-foreground">{t('common.ESTIMATE')}:</span>
 					<TaskEstimate _task={activeTeamTask} />
 				</div>
 
-				<div className="hidden flex-1 gap-2 justify-end md:flex md:items-center">
+				<div data-task-chips="" className={TASK_CHIPS_CLASS_NAME}>
 					<ActiveTaskStatusDropdown
 						task={activeTeamTask}
 						className="w-fit lg:max-w-[190px]"
