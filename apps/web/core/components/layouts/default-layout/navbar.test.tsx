@@ -3,6 +3,7 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { Navbar } from './navbar';
+import { TOP_BAR_CONTROLS_SELECTOR } from '@/core/lib/utils/top-bar-controls';
 
 jest.mock('jotai', () => ({
 	atom: () => Symbol('atom'),
@@ -101,5 +102,13 @@ describe('Navbar, in a bar the open sidebar narrows', () => {
 
 		expect(group?.className).toContain('md:flex');
 		expect(group?.className).not.toContain('@4xl/bar:flex');
+	});
+
+	it('marks the group, so the account menu can tell when the bar hides it', () => {
+		render(<Navbar showTimer />);
+
+		const group = screen.getByTestId('keyboard-shortcuts').parentElement;
+
+		expect(document.querySelector(TOP_BAR_CONTROLS_SELECTOR)).toBe(group);
 	});
 });

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAtomValue } from 'jotai';
@@ -30,6 +30,7 @@ import { EntityTile } from '@/core/components/common/entity-tile';
 import { ETimerStatus } from '@/core/types/generics/enums/timer';
 import { useUserQuery } from '@/core/hooks/queries/user-user.query';
 import { cn } from '@/core/lib/helpers';
+import { topBarShowsItsControls } from '@/core/lib/utils/top-bar-controls';
 import { ThemeSwitch } from '@/core/components/common/theme-switch';
 import { MENU_ROW, MENU_ROW_DESTRUCTIVE, MENU_SEPARATOR, MENU_SURFACE } from '@/core/components/common/menu-recipes';
 import type { TOrganizationTeam } from '@/core/types/schemas/team/organization-team.schema';
@@ -280,6 +281,9 @@ function UserNavMenu({ identity, showsIdentity }: Readonly<{ identity: AccountId
 	const name = user?.name || user?.firstName || user?.lastName || user?.username || '';
 	const isTeamDropdownAllowed = isTeamDropdownAllowedOn(pathname);
 	const showsTeamsDropdown = isTeamMember && isTeamDropdownAllowed;
+	// Read as the menu opens (the panel mounts it on each opening): the controls the bar hides now (#5691)
+	const [barShowsItsControls] = useState(topBarShowsItsControls);
+	const carriesBarControls = !barShowsItsControls;
 
 	return (
 		<div className={cn(MENU_SURFACE, 'flex w-full flex-col')}>
@@ -362,14 +366,14 @@ function UserNavMenu({ identity, showsIdentity }: Readonly<{ identity: AccountId
 				</li>
 			</ul>
 
-			{/* Wherever the top bar may be under 56rem, which holds them from there: a 71rem window less the open
-			    15rem sidebar. Both may show them a little above that; never neither (#5691) */}
-			<ul className="flex flex-col items-center justify-start gap-2 min-[71rem]:hidden">
-				<MenuSeparator />
-				{!publicTeam && <Collaborate />}
-				{showsTeamsDropdown && <TeamsDropDown publicTeam={publicTeam || false} />}
-				<KeyboardShortcuts />
-			</ul>
+			{carriesBarControls && (
+				<ul className="flex flex-col items-center justify-start gap-2">
+					<MenuSeparator />
+					{!publicTeam && <Collaborate />}
+					{showsTeamsDropdown && <TeamsDropDown publicTeam={publicTeam || false} />}
+					<KeyboardShortcuts />
+				</ul>
+			)}
 
 			<MenuSeparator />
 
