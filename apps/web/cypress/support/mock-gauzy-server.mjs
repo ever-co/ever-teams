@@ -95,6 +95,8 @@ function buildData(fixture, scenario, requestUrl, requestTenantId) {
 		allowManualTime: true,
 		allowModifyTime: true,
 		allowDeleteTime: true,
+		// `scenario.allowBreaks`: the organization turned breaks on, so a running timer shows its break button (#5702)
+		...(scenario.allowBreaks === true ? { allowBreaks: true } : {}),
 		tenantId
 	};
 	const baseUser = {

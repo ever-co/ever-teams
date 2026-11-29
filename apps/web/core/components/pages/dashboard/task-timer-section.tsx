@@ -38,8 +38,13 @@ export const TASK_INPUT_WITHOUT_TIMER_CLASS_NAME = 'md:w-full';
 export const TASK_INPUT_TOGGLE_CLASS_NAME =
 	'w-full rounded-md p-1 md:hidden flex justify-center mt-2 cursor-pointer hairline-ring ring-border text-muted-foreground transition-colors hover:bg-foreground/5';
 
-/** The timer is as wide as its content in the pane, never the 260px minimum it has elsewhere. */
-export const TASK_BLOCK_TIMER_CLASS_NAME = 'min-w-0';
+/**
+ * The timer is as wide as its content in the pane, never the 260px minimum it has elsewhere. While the timer stands
+ * above the task field (phones, tablets, a page narrowed by a side panel), the pane's own padding frames it: the round
+ * controls sit 8px from every edge, and the row keeps room for the clock, its source glyph, the break button and Stop
+ * (#5702). Beside the task field it keeps its own padding inside the pane.
+ */
+export const TASK_BLOCK_TIMER_CLASS_NAME = 'min-w-0 px-0 @4xl/task-block:px-2';
 
 const TaskBlockInput = dynamic(
 	() => import('@/core/components/auth/auth-user-task-input').then((mod) => ({ default: mod.AuthUserTaskInput })),
