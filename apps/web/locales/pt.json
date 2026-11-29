@@ -5795,7 +5795,7 @@
 			"LANGUAGE_LOAD_FAILED": "Não foi possível carregar os idiomas.",
 			"LANGUAGE_EMPTY": "Nenhum idioma disponível.",
 			"TIME_ZONE": "Fuso horário",
-			"TIME_ZONE_DESCRIPTION": "Folhas de ponto e relatórios contam seus dias neste fuso.",
+			"TIME_ZONE_DESCRIPTION": "As folhas de ponto, Minha semana e o Diário de trabalho contam seus dias neste fuso.",
 			"TIME_ZONE_PICK": "Escolha um fuso horário",
 			"TIME_ZONE_SEARCH": "Buscar por cidade ou região",
 			"TIME_ZONE_EMPTY": "Nenhum fuso horário encontrado.",
@@ -8516,7 +8516,7 @@
 	},
 	"timeZoneNotice": {
 		"TITLE": "Seu perfil usa {profileZone} ({profileOffset}). Este navegador está em {browserZone} ({browserOffset}).",
-		"DESCRIPTION": "As folhas de ponto contam seus dias no fuso do seu perfil e os outros relatórios no deste navegador, então um registro perto da meia-noite pode cair em outro dia.",
+		"DESCRIPTION": "As folhas de ponto, Minha semana e o Diário de trabalho contam seus dias no fuso do seu perfil e os outros relatórios no deste navegador, então um registro perto da meia-noite pode cair em outro dia.",
 		"TITLE_NO_PROFILE_ZONE": "Seu perfil não tem fuso horário. Este navegador está em {browserZone} ({browserOffset}).",
 		"DESCRIPTION_NO_PROFILE_ZONE": "Até você escolher um, as folhas de ponto contam seus dias em UTC e os outros relatórios no fuso deste navegador.",
 		"USE": "Usar {zone}",

@@ -5795,7 +5795,7 @@
 			"LANGUAGE_LOAD_FAILED": "Die Sprachen konnten nicht geladen werden.",
 			"LANGUAGE_EMPTY": "Keine Sprache verfügbar.",
 			"TIME_ZONE": "Zeitzone",
-			"TIME_ZONE_DESCRIPTION": "Stundenzettel und Berichte zählen deine Tage in dieser Zeitzone.",
+			"TIME_ZONE_DESCRIPTION": "Stundenzettel, Meine Woche und das Arbeitsprotokoll zählen deine Tage in dieser Zeitzone.",
 			"TIME_ZONE_PICK": "Zeitzone wählen",
 			"TIME_ZONE_SEARCH": "Nach Stadt oder Region suchen",
 			"TIME_ZONE_EMPTY": "Keine Zeitzone gefunden.",
@@ -8516,7 +8516,7 @@
 	},
 	"timeZoneNotice": {
 		"TITLE": "Dein Profil verwendet {profileZone} ({profileOffset}). Dieser Browser ist in {browserZone} ({browserOffset}).",
-		"DESCRIPTION": "Stundenzettel zählen deine Tage in der Zeitzone deines Profils, die übrigen Berichte in der dieses Browsers: Ein Eintrag um Mitternacht kann auf einen anderen Tag fallen.",
+		"DESCRIPTION": "Stundenzettel, Meine Woche und das Arbeitsprotokoll zählen deine Tage in der Zeitzone deines Profils, die übrigen Berichte in der dieses Browsers: Ein Eintrag um Mitternacht kann auf einen anderen Tag fallen.",
 		"TITLE_NO_PROFILE_ZONE": "Dein Profil hat keine Zeitzone. Dieser Browser ist in {browserZone} ({browserOffset}).",
 		"DESCRIPTION_NO_PROFILE_ZONE": "Bis du eine wählst, zählen Stundenzettel deine Tage in UTC und die übrigen Berichte in der Zeitzone dieses Browsers.",
 		"USE": "{zone} verwenden",
