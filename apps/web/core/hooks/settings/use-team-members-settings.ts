@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { toast } from 'sonner';
 import { useTranslations, type DottedLanguageObjectStringPaths } from 'next-intl';
 import { activeTeamState, isTeamManagerMember, organizationTeamsState } from '@/core/stores';
@@ -225,6 +225,7 @@ export function useTeamMembersSettings() {
 	const { data: user } = useUserQuery();
 	const activeTeam = useAtomValue(activeTeamState);
 	const setTeams = useSetAtom(organizationTeamsState);
+	const store = useStore();
 	const getActiveTeam = useGetActiveTeam();
 	const { editOrganizationTeam } = useEditOrganizationTeam({ toastOnError: false });
 	const { deleteEmployeeFromTasks } = useDeleteTask();
@@ -449,7 +450,7 @@ export function useTeamMembersSettings() {
 
 	const removeMember = useCallback(
 		async (rowId: string) => {
-			const { member, employeeId } = findMember(rowId);
+			const { team: selectedTeam, member, employeeId } = findMember(rowId);
 			const name = memberNameOf(member);
 			try {
 				await deleteEmployeeFromTasks(employeeId);
@@ -461,15 +462,19 @@ export function useTeamMembersSettings() {
 			// read, the removal carried a member whose role change was in flight with their old role, and the server
 			// dropped that change while the row still printed the new one
 			const write = roleWritesRef.current.then(async () => {
-				const team = getActiveTeam();
-				if (!team) {
-					throw new Error('No active team');
-				}
-				const roster = rosterWithout(
-					rosterWithChosenRoles(team.members ?? [], chosenRolesRef.current),
-					employeeId
-				);
 				try {
+					// The team the member was removed from, as the writes before left it: never the team active by
+					// then, which may hold the same employee
+					const team = store
+						.get(organizationTeamsState)
+						.find((candidate) => candidate.id === selectedTeam.id);
+					if (!team) {
+						throw new Error('Team not found');
+					}
+					const roster = rosterWithout(
+						rosterWithChosenRoles(team.members ?? [], chosenRolesRef.current),
+						employeeId
+					);
 					await editOrganizationTeam({ ...team, ...roster });
 				} catch (error) {
 					showFailure('settings.members.REMOVE_FAILED', { name }, error);
@@ -480,7 +485,7 @@ export function useTeamMembersSettings() {
 			roleWritesRef.current = write.catch(() => undefined);
 			return write;
 		},
-		[deleteEmployeeFromTasks, editOrganizationTeam, findMember, getActiveTeam, showFailure]
+		[deleteEmployeeFromTasks, editOrganizationTeam, findMember, showFailure, store]
 	);
 
 	const renameMember = useCallback(

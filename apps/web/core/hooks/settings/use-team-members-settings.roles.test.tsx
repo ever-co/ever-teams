@@ -65,7 +65,10 @@ function renderMembers() {
 			<Provider store={store}>{children}</Provider>
 		</QueryClientProvider>
 	);
-	return renderHook(() => useTeamMembersSettings(), { wrapper });
+	return Object.assign(
+		renderHook(() => useTeamMembersSettings(), { wrapper }),
+		{ store }
+	);
 }
 
 /**
@@ -189,6 +192,34 @@ describe('a removal made while a role change is unanswered', () => {
 		const sent = mockEditOrganizationTeam.mock.calls[1][0];
 		expect(sent.memberIds).toEqual(['employee-lena', 'employee-nadia']);
 		expect(sent.managerIds).toEqual(['employee-lena', 'employee-nadia']);
+	});
+
+	it('writes the team it was made in, though another team became active while it waited', async () => {
+		const answerFirst = holdFirstWrite();
+		const { result, store } = renderMembers();
+		const otherTeam = { ...TEAM, id: 'team-b', name: 'Team B', members: [{ ...member('omar'), id: 'row-b-omar' }] };
+		act(() => {
+			store.set(organizationTeamsState, [TEAM, otherTeam] as never);
+		});
+
+		let removal: Promise<void> = Promise.resolve();
+		act(() => {
+			void result.current.changeRole('row-nadia', 'manager');
+			removal = result.current.removeMember('row-omar');
+		});
+		await waitFor(() => expect(mockEditOrganizationTeam).toHaveBeenCalledTimes(1));
+		act(() => {
+			store.set(activeTeamIdState, 'team-b');
+		});
+
+		await act(async () => {
+			answerFirst();
+			await removal;
+		});
+
+		const sent = mockEditOrganizationTeam.mock.calls[1][0];
+		expect(sent.id).toBe('team-a');
+		expect(sent.memberIds).toEqual(['employee-lena', 'employee-nadia']);
 	});
 
 	it('does not hold up the next change when it is refused', async () => {
