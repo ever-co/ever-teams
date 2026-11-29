@@ -1,7 +1,9 @@
 /** @jest-environment jsdom */
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
+
+let mockFinishDelete: () => void = () => undefined;
 
 jest.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }));
 jest.mock('@/core/components/common/dropdown-menu', () => {
@@ -77,19 +79,26 @@ jest.mock('@/core/components/tasks/delete/task-delete-menu-item', () => ({
 	)
 }));
 jest.mock('@/core/components/tasks/delete/task-delete-flow', () => ({
-	TaskDeleteFlow: ({ task, onClose, onDeleted }: { task: TTask; onClose: () => void; onDeleted?: () => void }) => (
-		<div role="dialog" aria-label={`deleting ${task.id}`}>
-			<button
-				type="button"
-				onClick={() => {
-					onDeleted?.();
-					onClose();
-				}}
-			>
-				deleted
-			</button>
-		</div>
-	)
+	TaskDeleteFlow: ({ task, onClose, onDeleted }: { task: TTask; onClose: () => void; onDeleted?: () => void }) => {
+		// What the flow does when its delete is through, kept to be called after the host has changed
+		mockFinishDelete = () => {
+			onDeleted?.();
+			onClose();
+		};
+		return (
+			<div role="dialog" aria-label={`deleting ${task.id}`}>
+				<button
+					type="button"
+					onClick={() => {
+						onDeleted?.();
+						onClose();
+					}}
+				>
+					deleted
+				</button>
+			</div>
+		);
+	}
 }));
 
 import { TaskDetailActionsMenu } from './task-detail-actions';
@@ -117,5 +126,34 @@ describe('the menu of the task page and the task drawer', () => {
 
 		expect(onDeleted).toHaveBeenCalledTimes(1);
 		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it('stays on the task the person moved to while the delete was on its way', () => {
+		const onDeleted = jest.fn();
+		const { rerender } = render(<TaskDetailActionsMenu task={TASK} onDeleted={onDeleted} />);
+		fireEvent.click(screen.getByRole('button', { name: 'common.MORE_OPTIONS' }));
+		fireEvent.click(screen.getByText('delete task-1'));
+
+		rerender(
+			<TaskDetailActionsMenu
+				task={{ id: 'task-2', title: 'Write the release notes' } as TTask}
+				onDeleted={onDeleted}
+			/>
+		);
+		act(() => mockFinishDelete());
+
+		expect(onDeleted).not.toHaveBeenCalled();
+	});
+
+	it('goes nowhere once the host is gone', () => {
+		const onDeleted = jest.fn();
+		const { unmount } = render(<TaskDetailActionsMenu task={TASK} onDeleted={onDeleted} />);
+		fireEvent.click(screen.getByRole('button', { name: 'common.MORE_OPTIONS' }));
+		fireEvent.click(screen.getByText('delete task-1'));
+
+		unmount();
+		mockFinishDelete();
+
+		expect(onDeleted).not.toHaveBeenCalled();
 	});
 });

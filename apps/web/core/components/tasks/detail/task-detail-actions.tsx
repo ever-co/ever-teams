@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'next-intl';
 import {
 	Calendar,
@@ -290,7 +290,10 @@ function TaskDetailMenuItems({
 	);
 }
 
-/** `onDeleted`: where the host goes once its task is deleted (the page goes back, the drawer closes). */
+/**
+ * `onDeleted`: where the host goes once its task is deleted (the page goes back, the drawer closes). It runs only
+ * while the host still shows that task: the person may have moved to another one while the delete was on its way.
+ */
 export function TaskDetailActionsMenu({ task, onDeleted }: Readonly<{ task: TTask; onDeleted?: () => void }>) {
 	const t = useTranslations();
 	const { data: user } = useUserQuery();
@@ -298,6 +301,26 @@ export function TaskDetailActionsMenu({ task, onDeleted }: Readonly<{ task: TTas
 	const [isPlanning, setIsPlanning] = useState(false);
 	const [isSendingToChat, setIsSendingToChat] = useState(false);
 	const [deleting, setDeleting] = useState<TTask | null>(null);
+	const shownTaskIdRef = useRef(task.id);
+	const isMountedRef = useRef(false);
+
+	useEffect(() => {
+		shownTaskIdRef.current = task.id;
+	}, [task.id]);
+
+	useEffect(() => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+		};
+	}, []);
+
+	const leaveDeletedTask = (deletedTaskId: string) => {
+		const isStillShown = isMountedRef.current && shownTaskIdRef.current === deletedTaskId;
+		if (isStillShown) {
+			onDeleted?.();
+		}
+	};
 	const employeeId = user?.employee?.id ?? user?.employeeId ?? '';
 	const chatEnabled = isChatEnabled();
 	return (
@@ -328,7 +351,13 @@ export function TaskDetailActionsMenu({ task, onDeleted }: Readonly<{ task: TTas
 				/>
 			)}
 			{isSendingToChat && <SendTaskToChatDialog task={task} onClose={() => setIsSendingToChat(false)} />}
-			{deleting && <TaskDeleteFlow task={deleting} onClose={() => setDeleting(null)} onDeleted={onDeleted} />}
+			{deleting && (
+				<TaskDeleteFlow
+					task={deleting}
+					onClose={() => setDeleting(null)}
+					onDeleted={() => leaveDeletedTask(deleting.id)}
+				/>
+			)}
 		</>
 	);
 }
