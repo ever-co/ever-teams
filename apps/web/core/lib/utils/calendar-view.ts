@@ -16,6 +16,7 @@ import {
 } from 'date-fns';
 import { daysOfPeriod, type Period, type WeekStart } from '@/core/lib/utils/dashboard-period';
 import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
+import { dayKeyOfInstantIn, dayOfInstantIn, dayStartIn, nextDayStartIn } from '@/core/lib/utils/zoned-time';
 import { dateFormatOf, type FormatLocale } from '@/core/lib/utils/workspace-formats';
 import {
 	endOfLog,
@@ -111,7 +112,10 @@ export interface CalendarEntry {
 	log: ITimeLog;
 	start: Date;
 	end: Date;
-	/** The local day this entry is drawn on: a log crossing midnight gives one entry per day it covers. */
+	/**
+	 * The day this entry is drawn on, in the zone the page counts days in (the browser's without one): a log crossing
+	 * midnight gives one entry per day it covers.
+	 */
 	dayKey: string;
 	/** The whole log, shown on each of its days. */
 	durationSeconds: number;
@@ -324,7 +328,7 @@ function isInRange(date: Date, range: Period) {
 	return isAfterStart && isBeforeEnd;
 }
 
-function entryOf(log: ITimeLog, start: Date, now: Date): CalendarEntry {
+function entryOf(log: ITimeLog, start: Date, now: Date, zone: string | null): CalendarEntry {
 	const isRunning = log.isRunning === true;
 	let durationSeconds = logDurationSeconds(log);
 	let end = stoppedEndOf(log, start, durationSeconds);
@@ -340,7 +344,7 @@ function entryOf(log: ITimeLog, start: Date, now: Date): CalendarEntry {
 		log,
 		start,
 		end,
-		dayKey: localDayKeyOf(start),
+		dayKey: dayKeyOfInstantIn(start, zone),
 		durationSeconds,
 		daySeconds: durationSeconds,
 		isManual: isManualLog(log),
@@ -373,22 +377,23 @@ function lastMomentOf(entry: CalendarEntry) {
 	return addMilliseconds(entry.end, -1);
 }
 
-function daySegmentOf(entry: CalendarEntry, dayStart: Date): CalendarEntry {
-	const nextDayStart = addDays(dayStart, 1);
+function daySegmentOf(entry: CalendarEntry, day: Date, zone: string | null): CalendarEntry {
+	const dayStart = dayStartIn(day, zone);
+	const nextDayStart = nextDayStartIn(day, zone);
 	const segmentStart = max([entry.start, dayStart]);
 	const segmentEnd = min([entry.end, nextDayStart]);
 	const daySeconds = secondsBetween(segmentStart, segmentEnd);
-	const dayKey = localDayKeyOf(dayStart);
+	const dayKey = localDayKeyOf(day);
 	return { ...entry, dayKey, daySeconds };
 }
 
-/** One entry per visible local day the log covers, each counting only its own part of the log. */
-function daySegmentsOf(entry: CalendarEntry, range: Period): CalendarEntry[] {
+/** One entry per visible day the log covers, each counting only its own part of the log. */
+function daySegmentsOf(entry: CalendarEntry, range: Period, zone: string | null): CalendarEntry[] {
 	const shownStart = max([entry.start, range.from]);
 	const shownLastMoment = min([lastMomentOf(entry), range.to]);
-	const firstDay = startOfDay(shownStart);
-	const lastDay = startOfDay(shownLastMoment);
-	const startDay = startOfDay(entry.start);
+	const firstDay = dayOfInstantIn(shownStart, zone);
+	const lastDay = dayOfInstantIn(shownLastMoment, zone);
+	const startDay = dayOfInstantIn(entry.start, zone);
 	const isOnStartDay = firstDay.getTime() === startDay.getTime();
 	const isOneDay = firstDay.getTime() === lastDay.getTime();
 	if (isOnStartDay && isOneDay) {
@@ -396,22 +401,34 @@ function daySegmentsOf(entry: CalendarEntry, range: Period): CalendarEntry[] {
 	}
 	const segments: CalendarEntry[] = [];
 	for (let day = firstDay; day.getTime() <= lastDay.getTime(); day = addDays(day, 1)) {
-		const segment = daySegmentOf(entry, day);
+		const segment = daySegmentOf(entry, day, zone);
 		segments.push(segment);
 	}
 	return segments;
 }
 
+/** The instants a range of calendar days covers in a zone; the range itself in the browser's. */
+function shownRangeIn(range: Period, zone: string | null): Period {
+	if (!zone) {
+		return range;
+	}
+	const lastInstant = nextDayStartIn(range.to, zone).getTime() - 1;
+	return { from: dayStartIn(range.from, zone), to: new Date(lastInstant) };
+}
+
 /**
  * The member's logs that cover the visible days, a log crossing midnight on each of its days. Logs of anyone else are dropped: Gauzy answers a caller who
  * may not read the asked member with the caller's own logs, and those must never be drawn under another name.
+ * The days are those of `zone`, the one the page counts days in (#5725), or the browser's without one.
  */
 export function calendarEntriesOf(
 	logs: ReadonlyArray<ITimeLog>,
 	range: Period,
 	employeeId: string,
-	now: Date
+	now: Date,
+	zone: string | null = null
 ): CalendarEntry[] {
+	const shownRange = shownRangeIn(range, zone);
 	const entries: CalendarEntry[] = [];
 	for (const log of logs) {
 		const isMemberLog = employeeIdOfLog(log) === employeeId;
@@ -422,11 +439,11 @@ export function calendarEntriesOf(
 		if (!start) {
 			continue;
 		}
-		const entry = entryOf(log, start, now);
-		if (!overlapsRange(entry, range)) {
+		const entry = entryOf(log, start, now, zone);
+		if (!overlapsRange(entry, shownRange)) {
 			continue;
 		}
-		const segments = daySegmentsOf(entry, range);
+		const segments = daySegmentsOf(entry, shownRange, zone);
 		entries.push(...segments);
 	}
 	entries.sort((first, second) => first.start.getTime() - second.start.getTime());

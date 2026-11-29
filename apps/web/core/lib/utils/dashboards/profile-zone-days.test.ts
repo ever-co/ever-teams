@@ -1,4 +1,5 @@
 /** @jest-environment <rootDir>/test/environments/jsdom-west-of-utc.ts */
+import { calendarDaysOf, calendarEntriesOf } from '@/core/lib/utils/calendar-view';
 import { daysOfPeriod, type Period } from '@/core/lib/utils/dashboard-period';
 import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
 import { ETimesheetStatus } from '@/core/types/generics/enums/timesheet';
@@ -117,11 +118,39 @@ describe("a profile's zone puts each entry on its day there, whatever the browse
 		expect(localDayKeyOf(latestLogDayOf([MORNING], TOKYO) ?? new Date(0))).toBe(SUNDAY);
 	});
 
+	it("Work diary: the week strip and the day's tasks count the 50 minutes on Sunday", () => {
+		const entries = calendarEntriesOf(SUNDAY_LOGS, WEEK, ME, NOW, TOKYO);
+		const days = calendarDaysOf(WEEK, entries, new Map());
+		const sunday = days.find((day) => day.key === SUNDAY);
+		const saturday = days.find((day) => day.key === SATURDAY);
+		expect(sunday?.trackedSeconds).toBe(50 * MINUTE);
+		expect(sunday?.entries.map((entry) => entry.id)).toEqual(['morning', 'afternoon']);
+		expect(saturday?.trackedSeconds).toBe(0);
+	});
+
+	it("puts one entry on the same day on all three pages, and a Los Angeles evening on that profile's Saturday", () => {
+		const losAngeles = 'America/Los_Angeles';
+		// 23:50 on Saturday to 00:06 on Sunday in Los Angeles: Sunday 02:50 to 03:06 in New York
+		const lateRun = logOf('late', '2026-11-22T07:50:00.000Z', '2026-11-22T08:06:00.000Z');
+		const timesheetDay = groupLogsByWorkDay([lateRun], losAngeles)[0]?.key;
+		const myWeekDay = myWeekEntriesOf([lateRun], WEEK, ME, NOW, losAngeles)[0]?.dayKey;
+		const diaryEntries = calendarEntriesOf([lateRun], WEEK, ME, NOW, losAngeles);
+		expect(timesheetDay).toBe(SATURDAY);
+		expect(myWeekDay).toBe(SATURDAY);
+		// The diary splits a run at midnight, the profile's midnight: 10 minutes on Saturday, 6 on Sunday
+		expect(diaryEntries.map((entry) => [entry.dayKey, entry.daySeconds])).toEqual([
+			[SATURDAY, 10 * MINUTE],
+			[SUNDAY, 6 * MINUTE]
+		]);
+	});
+
 	it("keeps the browser's days for a profile without a zone, as before", () => {
 		const days = groupLogsByWorkDay(SUNDAY_LOGS);
 		expect(days.map((day) => [day.key, day.totalSeconds])).toEqual([
 			[SUNDAY, 6 * MINUTE],
 			[SATURDAY, 44 * MINUTE]
 		]);
+		const entries = calendarEntriesOf(SUNDAY_LOGS, WEEK, ME, NOW);
+		expect(entries.map((entry) => entry.dayKey)).toEqual([SATURDAY, SUNDAY]);
 	});
 });

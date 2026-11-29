@@ -14,6 +14,8 @@ import { useEmployeeDailyPlans } from '@/core/hooks/daily-plans/use-employee-dai
 import { useUpdateDailyPlan } from '@/core/hooks/daily-plans/use-update-daily-plan';
 import { useSetActiveTask } from '@/core/hooks/organizations/teams/use-team-tasks-state';
 import { useUserQuery } from '@/core/hooks/queries/user-user.query';
+import { useDayTimeZone } from '@/core/hooks/settings/use-day-time-zone';
+import { dayOfInstantIn } from '@/core/lib/utils/zoned-time';
 import { useTimerActions } from '@/core/hooks/timer';
 import type { TimerStartOutcome } from '@/core/hooks/timer/use-timer-api';
 import { checkPastDate } from '@/core/lib/helpers';
@@ -106,6 +108,7 @@ export function usePlanEditor(options: PlanEditorOptions) {
 	const t = useTranslations();
 	const router = useRouter();
 	const { data: currentUser } = useUserQuery();
+	const dayZone = useDayTimeZone();
 	const { employeeDailyPlans, employeeFuturePlans, employeeTodayPlan } = useEmployeeDailyPlans(employeeId ?? null);
 	const { updateDailyPlan } = useUpdateDailyPlan({ handlesOwnError: true });
 	const teamTasks = useAtomValue(tasksByTeamState);
@@ -309,13 +312,15 @@ export function usePlanEditor(options: PlanEditorOptions) {
 		closeModal();
 		if (isOwnPlan) {
 			const planDayKey = plan?.date ? getDailyPlanDay(plan.date) : null;
-			const planDay = planDayKey ? diaryDayOfParam(planDayKey, new Date()) : (selectedDate ?? new Date());
-			router.push(workDiaryPathOf(planDay));
+			// The diary counts its days in the profile's zone (#5725): today is that zone's
+			const today = dayOfInstantIn(new Date(), dayZone);
+			const planDay = planDayKey ? diaryDayOfParam(planDayKey, today) : (selectedDate ?? today);
+			router.push(workDiaryPathOf(planDay, today));
 			return;
 		}
 		const planUserName = plan?.employee?.fullName || plan?.employee?.user?.name || '';
 		router.push(timesheetPathOf(planUserId ?? '', planUserName));
-	}, [closeModal, isOwnPlan, plan?.date, plan?.employee, planUserId, router, selectedDate]);
+	}, [closeModal, dayZone, isOwnPlan, plan?.date, plan?.employee, planUserId, router, selectedDate]);
 
 	const primaryAction = primaryActionOf(isPast, isToday, isTimerRunning, isDraft, isOwnPlan);
 	const hasNoTask = (plan?.tasks ?? []).length === 0;
