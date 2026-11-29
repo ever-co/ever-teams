@@ -275,7 +275,7 @@ export const UserTeamCard = React.memo(function UserTeamCard({
 
 					{/* Member: avatar, name, e-mail and the details toggle */}
 					<div className={cn(MEMBER_FIRST_CELL, 'relative')}>
-						<UserInfo memberInfo={identity} className="w-full pr-9" publicTeam={publicTeam} />
+						<UserInfo memberInfo={identity} className="w-full pe-9" publicTeam={publicTeam} />
 						{shouldShowChevron && (
 							<ChevronToggleButton
 								isExpanded={isAccordionExpanded}
@@ -443,7 +443,7 @@ function AuthUserTotalWork({ member }: Readonly<{ member: IUserTeamCard['member'
 	);
 
 	return (
-		<div className="mr-10 flex flex-col items-end gap-0.5 font-normal">
+		<div className="me-10 flex flex-col items-end gap-0.5 font-normal">
 			<span className="text-xs text-muted-foreground">{t('common.TOTAL_TIME')}:</span>
 			<Text className="text-xs font-medium tabular-nums">
 				{h}h : {m}m
