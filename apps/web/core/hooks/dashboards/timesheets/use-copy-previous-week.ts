@@ -32,6 +32,8 @@ const DAYS_IN_A_WEEK = 7;
 export interface PendingCopy {
 	/** The member and week the copy was prepared for: it is never confirmed into another sheet. */
 	sheetKey: string;
+	/** The zone its days were counted in (#5725): a copy prepared under another zone would land on other days. */
+	dayZone: string | null;
 	plans: CopyCellPlan[];
 	totalSeconds: number;
 	/** Cells of last week that land on a closed day of this one (future, approved, running). */
@@ -102,7 +104,8 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 	const isAvailable = hasMember && isOneWeek(period);
 
 	const isPendingForAnotherSheet = pendingCopy !== null && pendingCopy.sheetKey !== sheetKey;
-	if (isPendingForAnotherSheet) {
+	const isPendingForAnotherZone = pendingCopy !== null && pendingCopy.dayZone !== dayZone;
+	if (isPendingForAnotherSheet || isPendingForAnotherZone) {
 		setPendingCopy(null);
 	}
 
@@ -191,8 +194,8 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 			return;
 		}
 		const totalSeconds = totalSecondsOfPlans(plans);
-		setPendingCopy({ sheetKey, plans, totalSeconds, lockedCount, withoutRoomCount: fit.withoutRoomCount });
-	}, [addRows, days, dayLockOf, readPreviousRows, rows, sheetKey, t, writes]);
+		setPendingCopy({ sheetKey, dayZone, plans, totalSeconds, lockedCount, withoutRoomCount: fit.withoutRoomCount });
+	}, [addRows, dayZone, days, dayLockOf, readPreviousRows, rows, sheetKey, t, writes]);
 
 	const cancelCopy = useCallback(() => {
 		setPendingCopy(null);
@@ -203,7 +206,9 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 			return;
 		}
 		const isForThisSheet = pendingCopy.sheetKey === sheetKey;
-		if (!isForThisSheet) {
+		const isForThisZone = pendingCopy.dayZone === dayZone;
+		const isStillValid = isForThisSheet && isForThisZone;
+		if (!isStillValid) {
 			return;
 		}
 		const { plans, lockedCount, withoutRoomCount } = pendingCopy;
@@ -223,7 +228,7 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 		if (result.notCopiedCount > 0) {
 			toast(t('dashboard.timesheets.SHEET.COPY.NOT_COPIED', { count: result.notCopiedCount }));
 		}
-	}, [pendingCopy, sheetKey, t, writes]);
+	}, [dayZone, pendingCopy, sheetKey, t, writes]);
 
 	return {
 		isAvailable,

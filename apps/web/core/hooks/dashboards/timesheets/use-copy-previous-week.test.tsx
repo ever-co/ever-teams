@@ -97,6 +97,24 @@ describe('useCopyPreviousWeek', () => {
 		expect(mockApplyCopyPlan).not.toHaveBeenCalled();
 	});
 
+	it("drops a copy prepared under one zone once the profile's zone changes (#5725)", async () => {
+		mockGetTimeLogs.mockResolvedValue([lastWeekLog]);
+		const { result, rerender } = renderCopy(inputOf({ dayZone: 'Asia/Tokyo' }));
+
+		await act(async () => {
+			await result.current.prepareRowsAndTime();
+		});
+		expect(result.current.pendingCopy?.plans).toHaveLength(1);
+
+		rerender(inputOf({ dayZone: 'America/New_York' }));
+		expect(result.current.pendingCopy).toBeNull();
+
+		await act(async () => {
+			await result.current.confirmCopy();
+		});
+		expect(mockApplyCopyPlan).not.toHaveBeenCalled();
+	});
+
 	it("discards last week's read when it answers after another member is shown", async () => {
 		let answer: (logs: ITimeLog[]) => void = () => undefined;
 		const slowRead = new Promise<ITimeLog[]>((resolve) => {
