@@ -240,6 +240,7 @@ export function useTeamMembersSettings() {
 	const [roleOverrides, setRoleOverrides] = useState<Overrides<TeamRole>>({});
 	// The same roles, read by a change while the state of an earlier one has not rendered yet
 	const chosenRolesRef = useRef<Overrides<TeamRole>>({});
+	const roleWritesRef = useRef<Promise<void>>(Promise.resolve());
 	const [trackingOverrides, setTrackingOverrides] = useState<Overrides<boolean>>({});
 	const [workspaceRoleOverrides, setWorkspaceRoleOverrides] = useState<Overrides<string>>({});
 	const [pendingRoles, setPendingRoles] = useState<ReadonlySet<string>>(new Set());
@@ -404,11 +405,8 @@ export function useTeamMembersSettings() {
 		[getActiveTeam]
 	);
 
-	const changeRole = useCallback(
+	const writeChosenRole = useCallback(
 		async (rowId: string, role: TeamRole) => {
-			chosenRolesRef.current = { ...chosenRolesRef.current, [rowId]: role };
-			setRoleOverrides((current) => ({ ...current, [rowId]: role }));
-			setPendingRoles((current) => new Set(current).add(rowId));
 			let name = '';
 			try {
 				const { team, member } = findMember(rowId);
@@ -416,8 +414,12 @@ export function useTeamMembersSettings() {
 				const roster = rosterWithChosenRoles(team.members ?? [], chosenRolesRef.current);
 				await editOrganizationTeam({ ...team, ...roster });
 			} catch (error) {
-				chosenRolesRef.current = withoutKey(chosenRolesRef.current, rowId);
-				setRoleOverrides((current) => withoutKey(current, rowId));
+				// Taken back only while it is still the row's choice: a later change of the same row stands
+				const isStillChosen = chosenRolesRef.current[rowId] === role;
+				if (isStillChosen) {
+					chosenRolesRef.current = withoutKey(chosenRolesRef.current, rowId);
+					setRoleOverrides((current) => withoutKey(current, rowId));
+				}
 				showFailure('settings.members.ROLE_NOT_SAVED', { name }, error);
 			} finally {
 				setPendingRoles((current) => {
@@ -428,6 +430,20 @@ export function useTeamMembersSettings() {
 			}
 		},
 		[editOrganizationTeam, findMember, showFailure]
+	);
+
+	const changeRole = useCallback(
+		(rowId: string, role: TeamRole) => {
+			chosenRolesRef.current = { ...chosenRolesRef.current, [rowId]: role };
+			setRoleOverrides((current) => ({ ...current, [rowId]: role }));
+			setPendingRoles((current) => new Set(current).add(rowId));
+			// Role writes go one after another, each roster built once the write before it is answered: a choice the
+			// server refused never rides in a roster sent before its refusal came back
+			const write = roleWritesRef.current.then(() => writeChosenRole(rowId, role));
+			roleWritesRef.current = write;
+			return write;
+		},
+		[writeChosenRole]
 	);
 
 	const removeMember = useCallback(

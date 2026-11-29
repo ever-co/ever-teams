@@ -89,8 +89,9 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *    **the member is removed anyway**, exactly as `use-team-members-settings.ts:404-408` states in its comment.
  * 5. Fixed: a second role change made while the first write's answer was held sent the roster as it was *before* the
  *    first one (measured second write `[me, Bert, Fatima, Dana]`, Nadia dropped while her row still printed
- *    "Manager"). `changeRole` now builds it with every role chosen on the page that the team read does not show yet
- *    (`rosterWithChosenRoles`). Test 15 asserts both changes in the second write and in the store.
+ *    "Manager"). Role writes now go one after another, and each roster carries every role chosen on the page that the
+ *    team read does not show yet (`rosterWithChosenRoles`). Test 15 asserts that the second write waits for the first
+ *    answer, and both changes in the second write and in the store.
  * 6. Both lists live inside `#members` and only one is rendered (`members-section.tsx:389-420`), and the active
  *    list's accessible name "Members" is a substring of the inactive list's "Inactive members", so the active list
  *    is matched with `exact: true`.
@@ -1786,6 +1787,11 @@ test('15. two members made managers one after the other, the first answer held',
 
 		await roleButton(page, second.name, M.ROLE_MEMBER).click({ timeout: 15_000 });
 		await page.getByRole('menuitem', { name: M.ROLE_MANAGER_HINT }).click({ timeout: 15_000 });
+		// the second change is on its row at once too, but its write waits for the first answer (`changeRole` sends
+		// role writes one after another, each roster built once the one before is answered)
+		await expect(roleButton(page, second.name, M.ROLE_MANAGER)).toHaveCount(1);
+		expect(t.calls.filter((call) => call.method === 'PUT' && call.path === teamPath)).toHaveLength(1);
+		releaseFirstWrite();
 		secondBody = (await t.waitForCallCount('PUT', teamPath, 2)).body as {
 			memberIds: string[];
 			managerIds: string[];

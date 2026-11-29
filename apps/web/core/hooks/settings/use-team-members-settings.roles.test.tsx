@@ -2,7 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Provider, createStore } from 'jotai';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { PropsWithChildren } from 'react';
 import { activeTeamIdState, organizationTeamsState } from '@/core/stores';
 import type { TOrganizationTeamEmployee } from '@/core/types/schemas';
@@ -73,26 +73,71 @@ function renderMembers() {
  * as read before the first, so it sent Nadia as a plain member: the server dropped her change while her row said
  * "Manager".
  */
-describe('two role changes, the second sent before the first is answered', () => {
+describe('two role changes, the second made before the first is answered', () => {
 	beforeEach(() => {
 		mockEditOrganizationTeam.mockReset();
 	});
 
-	it('sends the first change again with the second', async () => {
-		mockEditOrganizationTeam.mockImplementationOnce(() => new Promise(() => undefined));
+	function holdFirstWrite() {
+		let answer: (refusal?: Error) => void = () => undefined;
+		mockEditOrganizationTeam.mockImplementationOnce(
+			() =>
+				new Promise<void>((resolve, reject) => {
+					answer = (refusal?: Error) => {
+						if (refusal) {
+							reject(refusal);
+							return;
+						}
+						resolve();
+					};
+				})
+		);
 		mockEditOrganizationTeam.mockResolvedValueOnce(undefined);
+		return (refusal?: Error) => answer(refusal);
+	}
+
+	it('sends the second once the first is answered, with the first change in it', async () => {
+		const answerFirst = holdFirstWrite();
 		const { result } = renderMembers();
 
+		let second: Promise<void> = Promise.resolve();
 		act(() => {
 			void result.current.changeRole('row-nadia', 'manager');
+			second = result.current.changeRole('row-omar', 'manager');
 		});
+		await waitFor(() => expect(mockEditOrganizationTeam).toHaveBeenCalledTimes(1));
 		await act(async () => {
-			await result.current.changeRole('row-omar', 'manager');
+			await Promise.resolve();
+		});
+		expect(mockEditOrganizationTeam).toHaveBeenCalledTimes(1);
+
+		await act(async () => {
+			answerFirst();
+			await second;
 		});
 
-		const second = mockEditOrganizationTeam.mock.calls[1][0];
-		expect(second.managerIds).toEqual(['employee-lena', 'employee-nadia', 'employee-omar']);
-		expect(second.memberIds).toEqual(['employee-lena', 'employee-nadia', 'employee-omar']);
+		const sent = mockEditOrganizationTeam.mock.calls[1][0];
+		expect(sent.managerIds).toEqual(['employee-lena', 'employee-nadia', 'employee-omar']);
+		expect(sent.memberIds).toEqual(['employee-lena', 'employee-nadia', 'employee-omar']);
+	});
+
+	it('leaves out a change refused while the second waited for it', async () => {
+		const answerFirst = holdFirstWrite();
+		const { result } = renderMembers();
+
+		let second: Promise<void> = Promise.resolve();
+		act(() => {
+			void result.current.changeRole('row-nadia', 'manager');
+			second = result.current.changeRole('row-omar', 'manager');
+		});
+		await waitFor(() => expect(mockEditOrganizationTeam).toHaveBeenCalledTimes(1));
+		await act(async () => {
+			answerFirst(new Error('Forbidden'));
+			await second;
+		});
+
+		const sent = mockEditOrganizationTeam.mock.calls[1][0];
+		expect(sent.managerIds).toEqual(['employee-lena', 'employee-omar']);
 	});
 
 	it('leaves out a change that was refused', async () => {
