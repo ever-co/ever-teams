@@ -28,7 +28,7 @@ jest.mock('@/core/components/optimized-components/dashboard', () => ({
 }));
 jest.mock('@/core/components/optimized-components/teams', () => ({
 	LazyRequestToJoinModal: () => null,
-	LazyTeamsDropDown: () => null
+	LazyTeamsDropDown: () => <div data-testid="teams-dropdown" />
 }));
 jest.mock('@/core/components/notifications/inbox/notification-bell', () => ({ NotificationBell: () => null }));
 jest.mock('@/core/components/whats-new/whats-new-button', () => ({ WhatsNewButton: () => null }));
@@ -102,6 +102,16 @@ describe('Navbar, in a bar the open sidebar narrows', () => {
 
 		expect(group?.className).toContain('md:flex');
 		expect(group?.className).not.toContain('@4xl/bar:flex');
+	});
+
+	it("shows a public team page's switcher from a 42rem bar, where it fits beside the join button and the timer", () => {
+		render(<Navbar showTimer publicTeam />);
+
+		const group = screen.getByTestId('teams-dropdown').parentElement;
+
+		expect(group?.className).toContain('@2xl/bar:flex');
+		expect(group?.className).not.toContain('md:flex');
+		expect(group?.contains(screen.getByTestId('keyboard-shortcuts'))).toBe(false);
 	});
 
 	it('marks the group, so the account menu can tell when the bar hides it', () => {
