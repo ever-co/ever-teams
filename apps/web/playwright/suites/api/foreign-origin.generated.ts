@@ -1504,6 +1504,12 @@ export const foreignOriginRoutes: ForeignOriginRoute[] = [
 		file: 'apps/web/app/api/tasks/[id]/route.ts'
 	},
 	{
+		path: '/api/tasks/[id]/members/[employeeId]',
+		verb: 'PUT',
+		guard: 'proxy-helper',
+		file: 'apps/web/app/api/tasks/[id]/members/[employeeId]/route.ts'
+	},
+	{
 		path: '/api/tasks/[id]/recover',
 		verb: 'PUT',
 		guard: 'proxy-helper',
