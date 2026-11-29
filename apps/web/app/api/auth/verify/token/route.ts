@@ -1,5 +1,6 @@
 import { authFormValidate } from '@/core/lib/helpers/validations';
 import { verifyUserEmailByTokenRequest } from '@/core/services/server/requests';
+import { gauzyErrorResponse } from '@/core/services/server/gauzy-error-response';
 import { NextResponse } from 'next/server';
 
 export async function POST(req: Request) {
@@ -11,10 +12,18 @@ export async function POST(req: Request) {
 		return NextResponse.json({ errors });
 	}
 
-	const { data } = await verifyUserEmailByTokenRequest({
-		token: body.token,
-		email: body.email
-	});
+	try {
+		const { data } = await verifyUserEmailByTokenRequest(
+			{
+				token: body.token,
+				email: body.email
+			},
+			{ keepsStatusOnError: true }
+		);
 
-	return NextResponse.json(data);
+		return NextResponse.json(data);
+	} catch (error) {
+		// A wrong or used link goes back with its status and reason, as in direct mode (#5726)
+		return await gauzyErrorResponse(error, 'The e-mail could not be verified.');
+	}
 }
