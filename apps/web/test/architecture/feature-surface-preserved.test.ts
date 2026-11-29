@@ -2100,10 +2100,11 @@ describe('Ever Teams feature surface preservation', () => {
 		// 417 files and 534 verbs with a profile's month summary (/api/timesheet/statistics/profile-activity GET; #5612).
 		// 419 files and 536 verbs with the sites the signed-in person signed in from (/api/embed/grants GET, [id] DELETE;
 		// #5595).
-		expect(routes.filter((value) => /\/route\.[jt]s$/.test(value))).toHaveLength(419);
+		// 420 files and 537 verbs with the call that adds one assignee to a task (/api/tasks/[id]/members/[employeeId] PUT).
+		expect(routes.filter((value) => /\/route\.[jt]s$/.test(value))).toHaveLength(420);
 		expect(
 			routes.filter((value) => /\/route\.[jt]s::(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(value))
-		).toHaveLength(536);
+		).toHaveLength(537);
 		expect(routes).toEqual(
 			expect.arrayContaining([
 				// Proxy mode twin of Gauzy's e-mail verification status (#5677)
