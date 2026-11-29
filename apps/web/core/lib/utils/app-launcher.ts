@@ -228,7 +228,7 @@ export function panelSections(everApps: ReadonlyArray<EverApp>, preferences: App
  * The rail's top item is the Ever mark, and the mark stands for Ever Platform (owner, 2026-11-28: one Ever figure,
  * not one in the rail and another in the sidebar): its tile is not repeated under the mark.
  */
-export const RAIL_MARK_APP_KEY = 'ever:platform';
+const RAIL_MARK_APP_KEY = 'ever:platform';
 
 /** The rail: one tile per shown app, pinned first, in the panel's order, under the mark (so without Ever Platform). */
 export function railItems(everApps: ReadonlyArray<EverApp>, preferences: AppLauncherPreferences) {
