@@ -1352,7 +1352,12 @@ export function useTimerApi({
 		if ((isTaskSwitch || isTaskLeft) && timerStatusRef.current?.running && firstLoad) {
 			// If timer is started at some other source keep the timer running...
 			// If timer is started in the browser Stop the timer on Task Change
-			if (timerStatusRef.current.lastLog?.source === ETimeLogSource.TEAMS) {
+			// A run whose entry names another team is not this page's run: a task picked here never switches away from
+			// it, and it is stopped only by its own Stop (#5731)
+			const runTeamId = timerStatusRef.current.lastLog?.organizationTeamId;
+			const isRunOfAnotherTeam = !!runTeamId && runTeamId !== activeTeamRef.current?.id;
+			const isTeamsRun = timerStatusRef.current.lastLog?.source === ETimeLogSource.TEAMS;
+			if (isTeamsRun && !isRunOfAnotherTeam) {
 				const timeSinceLastStop = Date.now() - lastStopTimerTimestamp;
 				if (timeSinceLastStop > STOP_TIMER_EFFECT_DEBOUNCE_MS) {
 					notifyAutomaticStop(stopTimer(), t('toasts.timer.STOPPED_TASK_SWITCH'));
@@ -1363,7 +1368,7 @@ export function useTimerApi({
 		if (currentTaskId) {
 			lastActiveTaskId.current = currentTaskId;
 		}
-	}, [firstLoad, activeTeamTask?.id, stopTimer, timerStatusRef, isUpdatingActiveTask, t, store]);
+	}, [firstLoad, activeTeamTask?.id, stopTimer, timerStatusRef, isUpdatingActiveTask, t, store, activeTeamRef]);
 
 	// ==================== RETURN ====================
 
