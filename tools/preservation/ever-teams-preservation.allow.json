@@ -634,5 +634,9 @@
 	{
 		"id": "removed:testNames:apps/web/core/lib/utils/time-log-overlap.test.ts::removes nothing from an entry that only touches the new one::#1",
 		"reason": "The API (Gauzy delete-time-span.handler.ts) cuts only the shared time from an entry the manual time overlaps, deletes an entry it covers end to end, and splits one it sits inside; the warning used to count every overlapped entry whole (issue #5720). #5866 counts the shared time, so this test, written for the whole-entry count, is replaced by 'ignores an entry that only touches the new period' (same assertion, renamed)."
+	},
+	{
+		"id": "removed:testNames:apps/web/playwright/suites/lane-b/public-team-page-ui.spec.ts::10 the estimate pill a public visitor can open, and the PUT its Save sends::#1",
+		"reason": "A signed-out visitor of a public team page got the estimate field and its Save sent a task write the API refuses, against task-estimate.tsx (\"Without the right to edit it is plain text\"). The fix gives that visitor plain text, so this lane test, which pinned the field and its write, is replaced by '10 a public visitor reads the estimate as text and can write nothing' (the same served team, the opposite assertion)."
 	}
 ]
