@@ -38,12 +38,14 @@ const NO_MEMBERS: SheetMember[] = [];
  * The week sheet view, derived from the logs the page already shows: the members with time in them (plus
  * `emptyMembers`, offered without time so an empty week can be filled), the one whose sheet is open (picked in the
  * rail, otherwise the first with time waiting for approval), the sheet's rows and day columns, the member's logs
- * waiting for approval, and the cell whose entries are open in the popover.
+ * waiting for approval, and the cell whose entries are open in the popover. The columns and their totals count each
+ * entry on its day in `dayZone`, the profile's (#5725), or the browser's without one.
  */
 export function useTimesheetSheet(
 	shownLogs: ReadonlyArray<ITimeLog>,
 	period: Period,
-	emptyMembers: ReadonlyArray<SheetMember> = NO_MEMBERS
+	emptyMembers: ReadonlyArray<SheetMember> = NO_MEMBERS,
+	dayZone: string | null = null
 ) {
 	const [pickedMemberId, setPickedMemberId] = useState<string | null>(null);
 	const [openCell, setOpenCell] = useState<SheetCellTarget | null>(null);
@@ -55,8 +57,8 @@ export function useTimesheetSheet(
 	}, [emptyMembers, shownLogs]);
 	const member = useMemo(() => pickedMemberOf(members, pickedMemberId), [members, pickedMemberId]);
 	const memberLogs = member?.logs ?? NO_LOGS;
-	const days = useMemo(() => sheetDaysOf(period, memberLogs), [memberLogs, period]);
-	const sheet = useMemo(() => weekSheetOf(memberLogs), [memberLogs]);
+	const days = useMemo(() => sheetDaysOf(period, memberLogs, new Date(), dayZone), [dayZone, memberLogs, period]);
+	const sheet = useMemo(() => weekSheetOf(memberLogs, dayZone), [dayZone, memberLogs]);
 	const pendingLogs = useMemo(() => pendingLogsOf(memberLogs), [memberLogs]);
 	const pendingSeconds = useMemo(() => totalDurationOf(pendingLogs), [pendingLogs]);
 

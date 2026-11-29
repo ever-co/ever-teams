@@ -1,0 +1,78 @@
+/** @jest-environment <rootDir>/test/environments/jsdom-west-of-utc.ts */
+import { daysOfPeriod, type Period } from '@/core/lib/utils/dashboard-period';
+import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
+import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
+import { timesheetExportRowsOf } from './timesheet-export';
+import { groupLogsByWorkDay, relativeDayOf, sheetDaysOf, weekSheetOf } from './timesheets';
+
+/**
+ * Marta's profile is in Tokyo, her laptop in New York (this file's browser zone). On Sunday 22 November 2026, Tokyo
+ * time, she logs 44 minutes from 10:39 and 6 minutes from 16:03: Saturday 20:39 and Sunday 02:03 in New York.
+ */
+const TOKYO = 'Asia/Tokyo';
+const ME = 'employee-marta';
+const MINUTE = 60;
+
+/** Monday 16 to Sunday 22 November 2026, as the pages hold a week: the browser's midnights of those dates. */
+const WEEK: Period = { from: new Date(2026, 10, 16), to: new Date(2026, 10, 22, 23, 59, 59, 999) };
+const SATURDAY = '2026-11-21';
+const SUNDAY = '2026-11-22';
+/** Sunday noon in Tokyo, still Saturday 22:00 in New York. */
+const NOW = new Date('2026-11-22T03:00:00.000Z');
+
+function logOf(id: string, startedAt: string, stoppedAt: string, extra: Partial<ITimeLog> = {}): ITimeLog {
+	const seconds = (new Date(stoppedAt).getTime() - new Date(startedAt).getTime()) / 1000;
+	return {
+		id,
+		employeeId: ME,
+		startedAt,
+		stoppedAt,
+		duration: seconds,
+		isRunning: false,
+		...extra
+	} as unknown as ITimeLog;
+}
+
+const MORNING_START = '2026-11-22T01:39:00.000Z';
+const MORNING_END = '2026-11-22T02:23:00.000Z';
+const MORNING = logOf('morning', MORNING_START, MORNING_END);
+const AFTERNOON = logOf('afternoon', '2026-11-22T07:03:00.000Z', '2026-11-22T07:09:00.000Z');
+const SUNDAY_LOGS = [MORNING, AFTERNOON];
+
+describe("a profile's zone puts each entry on its day there, whatever the browser's zone (#5725)", () => {
+	it('runs in a New York browser, where her Tokyo Sunday starts on Saturday', () => {
+		expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe('America/New_York');
+		expect(localDayKeyOf(new Date(MORNING_START))).toBe(SATURDAY);
+	});
+
+	it('Timesheets: the list, the sheet columns and their totals put the 50 minutes on Sunday', () => {
+		const days = groupLogsByWorkDay(SUNDAY_LOGS, TOKYO);
+		expect(days.map((day) => [day.key, day.totalSeconds])).toEqual([[SUNDAY, 50 * MINUTE]]);
+
+		const columns = sheetDaysOf(WEEK, SUNDAY_LOGS, NOW, TOKYO);
+		expect(columns.map((day) => day.key)).toEqual(daysOfPeriod(WEEK).map(localDayKeyOf));
+		expect(columns.find((day) => day.isToday)?.key).toBe(SUNDAY);
+
+		const sheet = weekSheetOf(SUNDAY_LOGS, TOKYO);
+		expect(sheet.dayTotals.get(SUNDAY)).toBe(50 * MINUTE);
+		expect(sheet.dayTotals.has(SATURDAY)).toBe(false);
+		expect(sheet.totalSeconds).toBe(50 * MINUTE);
+
+		const rows = timesheetExportRowsOf(SUNDAY_LOGS, '', TOKYO);
+		expect(rows.map((row) => row.dayKey)).toEqual([SUNDAY, SUNDAY]);
+	});
+
+	it('Timesheets: Sunday is named today, and Saturday yesterday', () => {
+		expect(relativeDayOf(new Date(2026, 10, 22), NOW, TOKYO)).toBe('today');
+		expect(relativeDayOf(new Date(2026, 10, 21), NOW, TOKYO)).toBe('yesterday');
+		expect(relativeDayOf(new Date(2026, 10, 21), NOW)).toBe('today');
+	});
+
+	it("keeps the browser's days for a profile without a zone, as before", () => {
+		const days = groupLogsByWorkDay(SUNDAY_LOGS);
+		expect(days.map((day) => [day.key, day.totalSeconds])).toEqual([
+			[SUNDAY, 6 * MINUTE],
+			[SATURDAY, 44 * MINUTE]
+		]);
+	});
+});
