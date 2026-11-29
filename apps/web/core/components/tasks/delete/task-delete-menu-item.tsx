@@ -6,20 +6,8 @@ import { DropdownMenuItem, DropdownMenuSeparator } from '@/core/components/commo
 import { Trash } from '@/core/components/icons';
 import { useCanDeleteTasks } from '@/core/hooks/tasks/use-can-delete-tasks';
 import { useTaskTracker } from '@/core/hooks/tasks/use-task-tracker';
-import type { TTaskTracker } from '@/core/lib/utils/task-delete';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
-
-type TTranslate = ReturnType<typeof useTranslations>;
-
-function refusalOf(t: TTranslate, tracker: TTaskTracker): string {
-	if (tracker.kind === 'you') {
-		return t('taskTrash.TRACKED_BY_YOU');
-	}
-	if (!tracker.name) {
-		return t('taskTrash.TRACKED_BY_TEAMMATE');
-	}
-	return t('taskTrash.TRACKED_BY', { name: tracker.name });
-}
+import { refusalOf } from './task-delete-refusal';
 
 /**
  * The last entry of a task menu, for the people who may delete tasks. A task someone is tracking time on is refused
