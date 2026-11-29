@@ -18,6 +18,7 @@ interface StopBody {
 	stoppedAt?: unknown;
 	description?: unknown;
 	timeLogId?: unknown;
+	taskId?: unknown;
 }
 
 interface StopFields {
@@ -30,6 +31,18 @@ interface StopFields {
 type StopReading = { fields: StopFields; refusal: null } | { fields: null; refusal: string };
 
 const refused = (refusal: string): StopReading => ({ fields: null, refusal });
+
+/** The task the stop names: the run's own task when the body names one, else this browser's active task. */
+function stopTaskFieldOf(namedTaskId: unknown, activeTaskId: string | undefined): { taskId?: string } {
+	const namesTask = typeof namedTaskId === 'string' && namedTaskId.length > 0;
+	if (namesTask) {
+		return { taskId: namedTaskId };
+	}
+	if (activeTaskId) {
+		return { taskId: activeTaskId };
+	}
+	return {};
+}
 
 /** The fields of a stop the route hands on to Gauzy, or why it refuses the body (a 400). */
 function stopFieldsOf(body: StopBody): StopReading {
@@ -99,8 +112,9 @@ export async function POST(req: Request) {
 				logType: 'TRACKED',
 				source: body.source,
 				tags: [],
-				// Task id is optional in case timer is already started in another source
-				...(taskId ? { taskId } : {}),
+				// Task id is optional in case timer is already started in another source. The run's own task, when the
+				// browser names it, wins over this browser's active task, which may be another one (#5696)
+				...stopTaskFieldOf(body.taskId, taskId),
 				...fields
 			},
 			access_token
