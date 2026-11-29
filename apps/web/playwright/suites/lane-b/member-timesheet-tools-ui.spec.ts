@@ -501,14 +501,14 @@ const WEEKDAY_INDEX: Record<string, number> = {
 	Saturday: 6
 };
 /** Choose the Monday from the reference date in the requested zone. The mock UTC profile supplies the query bounds. */
-const weekOfZone = (zone: string, weeksFromNow = 0) => {
+const weekOfZone = (zone: string, weeksFromNow = 0, reference = new Date()) => {
 	const parts = new Intl.DateTimeFormat('en-US', {
 		timeZone: zone,
 		weekday: 'long',
 		year: 'numeric',
 		month: '2-digit',
 		day: '2-digit'
-	}).formatToParts(new Date());
+	}).formatToParts(reference);
 	const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value ?? '';
 	const today = new Date(`${part('year')}-${part('month')}-${part('day')}T12:00:00Z`);
 	const sinceMonday = (WEEKDAY_INDEX[part('weekday')] + 6) % 7;
@@ -1618,6 +1618,8 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			.poll(() => menuTexts(openMenu(page)), { timeout: 15_000 })
 			.toEqual([REA.CONTINUE, REA.DUPLICATE, C.EDIT, T.BILLABLE, C.DELETE]);
 		report('own entry menu items', await menuTexts(openMenu(page)));
+		const copyDay = zoneTodayKeyOf(LANE_TIME_ZONE);
+		await page.clock.setFixedTime(atOn(copyDay, 0, 45));
 		await pickMenuItem(page, REA.DUPLICATE);
 		const dialog = await openAddTimeDialog(page);
 
@@ -1687,13 +1689,16 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			'the copied interval is not the source length in 5-minute steps'
 		).toBe(1_800);
 		expect(zoneDayKeyOf(startedAt, browserZone), 'the copy was not placed inside the member own today').toBe(
-			zoneDayKeyOf(new Date(), browserZone)
+			copyDay
 		);
 		await expect.poll(() => dialogCount(page, C.ADD_TIME_ENTRY), { timeout: 30_000 }).toBe(0);
 
-		// the row the copy left, in the week that holds today
-		await stepWeeksTo(page, api, weeks.shown, openedWeekOf(), provedByARead);
-		const copyRow = rowByTotal(page, 1_800);
+		// The mock reads UTC week bounds. A copy just after local midnight can belong to the prior UTC week.
+		const copyWeek = weekOfZone('UTC', 0, startedAt);
+		await stepWeeksTo(page, api, weeks.shown, copyWeek, provedByARead);
+		const copyRow = rowByTotal(page, 1_800).filter({
+			has: page.getByRole('cell', { name: timeRangeOf(startedAt, stoppedAt), exact: true })
+		});
 		await expect(copyRow).toHaveCount(1, { timeout: 20_000 });
 		report('the copy row', await cellsOf(copyRow.first()));
 		await expect(rowCell(copyRow.first(), timeRangeOf(startedAt, stoppedAt))).toHaveCount(1);
