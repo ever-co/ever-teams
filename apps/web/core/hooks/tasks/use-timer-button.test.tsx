@@ -10,7 +10,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import type { PropsWithChildren } from 'react';
 
-import { timerStatusState } from '@/core/stores';
+import { activeTeamIdState, timerStatusState } from '@/core/stores';
 import type { ITimerStatus } from '@/core/types/interfaces/timer/timer-status';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
 import { useTimerButtonLogic } from './use-timer-button';
@@ -56,11 +56,16 @@ jest.mock('@/core/hooks/activities/use-start-stop-timer-handler', () => ({
 }));
 
 const TASK_B = { id: 'task-b', title: 'Draft the release notes', status: 'open' } as never as TTask;
-const RUN_ON_TASK_A = { running: true, lastLog: { id: 'log-a', taskId: 'task-a' } } as never as ITimerStatus;
+// A run of the tab's own team, which its timer shows
+const RUN_ON_TASK_A = {
+	running: true,
+	lastLog: { id: 'log-a', taskId: 'task-a', organizationTeamId: 'team-1' }
+} as never as ITimerStatus;
 
 /** The card of task B, in a tab whose timer status is `status` (null: not read yet). */
 function renderCardOfTaskB(status: ITimerStatus | null) {
 	const store = createStore();
+	store.set(activeTeamIdState, 'team-1');
 	store.set(timerStatusState, status);
 	const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
 	const view = renderHook(() => useTimerButtonLogic({ task: TASK_B }), { wrapper });
@@ -212,6 +217,7 @@ describe("a task card's Start", () => {
 
 	it('starts nothing when its task was closed while the first read was on its way', async () => {
 		const store = createStore();
+		store.set(activeTeamIdState, 'team-1');
 		store.set(timerStatusState, null);
 		const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
 		const view = renderHook(({ task }) => useTimerButtonLogic({ task }), {
@@ -254,5 +260,29 @@ describe("a task card's Start", () => {
 
 		expect(mockCalls).toEqual(['start task-b']);
 		expect(view.result.current.loading).toBe(false);
+	});
+});
+
+/**
+ * #5731: Rafael's timer runs in Harbor Field while his browser is on Harbor Support, whose timer does not show it. The
+ * Start of a task card there ended that run without a word and started another one.
+ */
+describe("a task card's Start over a run the tab does not show", () => {
+	it('ends nothing and starts nothing, and says a timer runs elsewhere, as the timer does', async () => {
+		mockSetActiveTask.mockClear();
+		const { view } = renderCardOfTaskB({
+			running: true,
+			lastLog: { id: 'log-a', taskId: 'task-a', organizationTeamId: 'team-of-another-run' }
+		} as never as ITimerStatus);
+
+		await act(async () => {
+			await view.result.current.startTimerWithTask();
+		});
+
+		expect(mockCalls).toEqual([]);
+		expect(mockSetActiveTask).not.toHaveBeenCalled();
+		expect(mockToastWarning).toHaveBeenCalledWith('timer.ALREADY_TRACKING_MESSAGE', {
+			id: 'timer-already-tracking'
+		});
 	});
 });

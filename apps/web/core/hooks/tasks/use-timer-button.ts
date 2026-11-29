@@ -3,13 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStartStopTimerHandler } from '@/core/hooks/activities/use-start-stop-timer-handler';
 import { useSetActiveTask } from '@/core/hooks/organizations/teams/use-team-tasks-state';
 import { useTimerActions } from '@/core/hooks/timer';
-import type { TimerStartOutcome } from '@/core/hooks/timer/use-timer-api';
+import { ALREADY_TRACKING_TOAST_ID, type TimerStartOutcome } from '@/core/hooks/timer/use-timer-api';
 import { useTimerOptimisticUI } from '@/core/hooks/activities/use-timer-optimistic-ui';
 import { toast } from 'sonner';
 import { useTranslations } from 'next-intl';
 import { TTask } from '@/core/types/schemas/task/task.schema';
 import { activeTeamRequiresPlanState, activeTeamTaskState, timerStatusState } from '@/core/stores';
-import { useAtomValue } from 'jotai';
+import { teamTimerStatusState } from '@/core/stores/timer/team-timer-status';
+import { useAtomValue, useStore } from 'jotai';
 import { canTrackTask } from '@/core/lib/helpers/timer-policy';
 
 // Custom hook to extract TimerButtonCall business logic
@@ -17,6 +18,8 @@ export function useTimerButtonLogic({ task }: { task: TTask }) {
 	const [loading, setLoading] = useState(false);
 	const timerStatus = useAtomValue(timerStatusState);
 	const activeTeamTask = useAtomValue(activeTeamTaskState);
+	// The status the page shows is read at the click: this hook runs once per task card
+	const store = useStore();
 	// PERF: this hook runs once PER TASK CARD. useTimerView() composes all three timer layers, and Layer 3
 	// (useTimerUi) SUBSCRIBES to the ticking atoms (timeCounterState & co). Exactly one interval exists
 	// app-wide — init-state.tsx owns it, because useTimerUi's effects are gated on a `firstLoad` that only
@@ -62,6 +65,13 @@ export function useTimerButtonLogic({ task }: { task: TTask }) {
 			return;
 		}
 		if (timerStatus?.running) {
+			// A run this page does not show, as one of another team of the person, is never ended by a task's Start:
+			// the Start is refused, as the timer's own is (#5731, #5117)
+			const isRunShown = store.get(teamTimerStatusState)?.running === true;
+			if (!isRunShown) {
+				toast.warning(t('timer.ALREADY_TRACKING_MESSAGE'), { id: ALREADY_TRACKING_TOAST_ID });
+				return;
+			}
 			setLoading(true);
 			try {
 				// Use optimistic UI hook to handle stop with immediate feedback
@@ -113,7 +123,7 @@ export function useTimerButtonLogic({ task }: { task: TTask }) {
 			toast.dismiss(toastId);
 			console.error('Failed to start timer:', error);
 		}
-	}, [task, timerStatus?.running, setActiveTask, startTimer, handleStop, t, warnWhenTaskClosed]);
+	}, [task, timerStatus?.running, setActiveTask, startTimer, handleStop, t, warnWhenTaskClosed, store]);
 
 	// Set while a start waits for this tab's first read of the timer: settles that start once the switch has run
 	const queuedStartDone = useRef<(() => void) | null>(null);
