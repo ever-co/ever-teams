@@ -210,14 +210,16 @@ const LOGGED_BUILT_IN_ROUTE = '/tasks/built-in';
 /** `locales/en.json`: `taskViews` (its 74 keys), plus the shared copy the notices and the list borrow. */
 const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 'utf8')) as {
 	taskViews: Record<string, string>;
-	common: { CLEAR: string; CLEAR_FILTERS: string; CANCEL: string };
+	common: { CLEAR: string; CLEAR_FILTERS: string; CANCEL: string; KANBAN: string; CALENDAR: string; TABLE: string };
 	sidebar: { TEAMTASKS: string };
 	dashboard: { states: { ERROR_TITLE: string; ERROR_MESSAGE: string } };
 	pages: {
 		unauthorized: { TRY_AGAIN: string };
 		error: { HEADING_TITLE: string; HEADING_DESCRIPTION: string };
 		teamTasks: {
+			LAYOUT: string;
 			LAYOUT_LIST: string;
+			LAYOUT_TIMELINE: string;
 			META_TASKS: string;
 			NEW_TASK: string;
 			SHOW_ALL_TASKS: string;
@@ -1035,6 +1037,43 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 	});
 
 	// ---------------------------------------------------------------- 7. a saved view page
+
+	test('switching a saved view from List to Kanban keeps the same task and returns it to its row', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const id = 'bbbb0000-0000-4000-8000-0000000000e2';
+		const title = 'Layout switch view';
+		await serveTaskViews(page, { views: [viewOf(fixture, id, title, { visibility: 'shared', version: 3 })] });
+		await signInAndVisit(page, fixture, `/views/${id}`);
+		await expect(page.getByRole('heading', { level: 1, name: title, exact: true })).toBeVisible();
+
+		const layouts = page.getByRole('tablist', { name: EN.pages.teamTasks.LAYOUT, exact: true });
+		await expect(layouts.getByRole('tab')).toHaveText([
+			LAYOUT_LIST,
+			EN.common.KANBAN,
+			EN.common.CALENDAR,
+			EN.common.TABLE,
+			EN.pages.teamTasks.LAYOUT_TIMELINE
+		]);
+		const list = layouts.getByRole('tab', { name: LAYOUT_LIST, exact: true });
+		const board = layouts.getByRole('tab', { name: EN.common.KANBAN, exact: true });
+		const row = page.getByRole('row').filter({ hasText: 'Fixture active task' });
+		const card = page.getByRole('article', { name: 'Fixture active task', exact: true });
+		await expect(list).toHaveAttribute('aria-selected', 'true');
+		await expect(row).toBeVisible();
+		await board.click();
+		await expect(board).toHaveAttribute('aria-selected', 'true');
+		await expect(card).toBeVisible();
+		await expect(row).toHaveCount(0);
+		await list.click();
+		await expect(list).toHaveAttribute('aria-selected', 'true');
+		await expect(row).toBeVisible();
+		await expect(card).toHaveCount(0);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
 
 	test('7 · a saved view page: its title and breadcrumb, the one read of the view, the tasks it lists, its menu', async ({
 		page,

@@ -1092,10 +1092,18 @@ test.describe('lane-a chat conversation', () => {
 		shield
 	}) => {
 		const served = await serveChat(page, servedStore(fixture));
+		const chatUrl = `${APP_ORIGIN}/chat/${ID_RANDOM}`;
+		let chatStart: number | undefined;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame() && frame.url() === chatUrl && chatStart === undefined) {
+				chatStart = served.calls.length;
+			}
+		});
 		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
-		await expect.poll(() => page.url(), { timeout: 20_000 }).toBe(`${APP_ORIGIN}/chat/${ID_RANDOM}`);
-		// The reads are read out **now**, before this test waits long enough for the 5 s forward poll to arrive.
-		const openedCalls = served.shapes();
+		await expect(page).toHaveURL(chatUrl);
+		expect(chatStart).toBeDefined();
+		// hardVisit opens the home document first. Its sidebar can read chat states before the conversation mounts.
+		const openedCalls = served.shapes().slice(chatStart);
 		const env = await runtimeEnvOf(page);
 		const header = (await headerOf(page))[0];
 		const rows = await rowsSnapshot(page);
@@ -1656,6 +1664,20 @@ test.describe('lane-a chat conversation', () => {
 		shield
 	}) => {
 		const base = servedStore(fixture);
+		const [beforeMidnight, lastRead, afterMidnight, newest] = await page.evaluate(() =>
+			['2026-01-12T23:20', '2026-01-12T23:40', '2026-01-13T00:05', '2026-01-13T00:30'].map((time) =>
+				new Date(time).toISOString()
+			)
+		);
+		const messageTimes = new Map([
+			[MSG_OLD, beforeMidnight],
+			[MSG_MINE, lastRead],
+			[MSG_REACTION, afterMidnight],
+			[MSG_NEWEST, newest]
+		]);
+		for (const message of base.messages) {
+			message.createdAt = messageTimes.get(message.id) ?? message.createdAt;
+		}
 		base.conversations = base.conversations.map((conversation) =>
 			conversation.id === ID_RANDOM && conversation.state
 				? {
@@ -1665,7 +1687,7 @@ test.describe('lane-a chat conversation', () => {
 							unreadCount: 3,
 							mentionCount: 0,
 							lastReadMessageId: MSG_MINE,
-							lastReadAt: new Date(Date.parse(TIME_MINE) - 1).toISOString()
+							lastReadAt: new Date(Date.parse(lastRead) - 1).toISOString()
 						}
 					}
 				: conversation
@@ -1684,9 +1706,10 @@ test.describe('lane-a chat conversation', () => {
 		// line stands above the first message **of someone else** after the last read one (`chat-timeline.ts:26-41`).
 		expect(served.writesFrom(0)).toEqual([`POST ${readPath} {}`]);
 		expect(openedOrder).toEqual([
-			`separator:${await dayLabelIn(page, TIME_OLD)}`,
+			`separator:${await dayLabelIn(page, beforeMidnight)}`,
 			`message:${MSG_OLD}`,
 			`message:${MSG_MINE}`,
+			`separator:${await dayLabelIn(page, afterMidnight)}`,
 			`separator:${T.NEW_DIVIDER}`,
 			`message:${MSG_REACTION}`,
 			`message:${MSG_NEWEST}`
@@ -1709,9 +1732,10 @@ test.describe('lane-a chat conversation', () => {
 		});
 		expect(served.writesFrom(indexUnread)).toEqual([`POST /api/chat/messages/${MSG_NEWEST}/unread {}`]);
 		expect(movedOrder).toEqual([
-			`separator:${await dayLabelIn(page, TIME_OLD)}`,
+			`separator:${await dayLabelIn(page, beforeMidnight)}`,
 			`message:${MSG_OLD}`,
 			`message:${MSG_MINE}`,
+			`separator:${await dayLabelIn(page, afterMidnight)}`,
 			`message:${MSG_REACTION}`,
 			`separator:${T.NEW_DIVIDER}`,
 			`message:${MSG_NEWEST}`
