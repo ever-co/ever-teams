@@ -64,7 +64,12 @@ export function usePublicOrganizationTeams() {
 	const memoizedMiscTeamId = useMemo(() => miscQueryParams?.teamId, [miscQueryParams?.teamId]);
 	const queryClient = useQueryClient();
 	// React Query: Get Public Team Data
-	const { data: publicTeamData, isLoading: publicTeamLoading } = useQuery({
+	const {
+		data: publicTeamData,
+		isLoading: publicTeamLoading,
+		isError: publicTeamFailed,
+		refetch: refetchPublicTeam
+	} = useQuery({
 		queryKey: queryKeys.teams.public.byProfileAndTeam(memoizedProfileLink, memoizedTeamId),
 		queryFn: () => publicOrganizationTeamService.getPublicOrganizationTeams(memoizedProfileLink!, memoizedTeamId!),
 		enabled: !!(memoizedProfileLink && memoizedTeamId),
@@ -193,12 +198,21 @@ export function usePublicOrganizationTeams() {
 		[setMiscQueryParams, miscQueryParams?.profileLink, miscQueryParams?.teamId]
 	);
 
+	// The first read failed and there is no team to show: the page says so. A refresh that fails later keeps the
+	// team on the page. The retry asks at once, where the refresh interval waits one stale window after an error.
+	const hasFailedToLoad = publicTeamFailed && !publicTeamData;
+	const retryPublicTeam = useCallback(() => {
+		void refetchPublicTeam();
+	}, [refetchPublicTeam]);
+
 	return {
 		getOrganizationTeamsLoading,
 		loadPublicTeamData,
 		loadPublicTeamMiscData,
 		loading: publicTeamLoading, // React Query loading state
 		loadingMiscData: publicTeamMiscLoading, // React Query loading state
+		hasFailedToLoad,
+		retryPublicTeam,
 		activeTeam,
 		publicTeam
 	};

@@ -67,3 +67,66 @@ describe('usePublicOrganizationTeams, on its first load', () => {
 		expect(mockGetPublicTeamSettings).toHaveBeenCalledWith('acme-team', 'team-1');
 	});
 });
+
+/**
+ * Ada opens a team's public link while the API refuses it. The page stayed on its loading skeleton for good: nothing
+ * told her the read failed, or let her ask again.
+ */
+describe('usePublicOrganizationTeams, when the first read fails', () => {
+	beforeEach(() => {
+		mockGetPublicTeam.mockReset();
+		mockGetPublicTeamSettings.mockReset();
+		jest.spyOn(console, 'error').mockImplementation(() => undefined);
+	});
+
+	afterEach(() => {
+		jest.restoreAllMocks();
+	});
+
+	it('says the team could not be loaded', async () => {
+		mockGetPublicTeam.mockRejectedValue(new Error('Bad Gateway'));
+		const { result } = renderPublicTeams();
+
+		await act(async () => {
+			await result.current.loadPublicTeamData('acme-team', 'team-1');
+		});
+
+		await waitFor(() => expect(result.current.hasFailedToLoad).toBe(true));
+	});
+
+	it('reads again at once on retry, and shows the team once the API answers', async () => {
+		let isApiUp = false;
+		mockGetPublicTeam.mockImplementation(async () => {
+			if (!isApiUp) {
+				throw new Error('Bad Gateway');
+			}
+			return TEAM;
+		});
+		const { result } = renderPublicTeams();
+		await act(async () => {
+			await result.current.loadPublicTeamData('acme-team', 'team-1');
+		});
+		await waitFor(() => expect(result.current.hasFailedToLoad).toBe(true));
+		const readsBeforeRetry = mockGetPublicTeam.mock.calls.length;
+
+		isApiUp = true;
+		await act(async () => {
+			result.current.retryPublicTeam();
+		});
+
+		await waitFor(() => expect(result.current.hasFailedToLoad).toBe(false));
+		expect(mockGetPublicTeam.mock.calls.length).toBe(readsBeforeRetry + 1);
+		await waitFor(() => expect(result.current.publicTeam?.name).toBe('Acme'));
+	});
+
+	it('is not a failure while the first read is on its way', () => {
+		mockGetPublicTeam.mockImplementation(() => new Promise(() => undefined));
+		const { result } = renderPublicTeams();
+
+		act(() => {
+			void result.current.loadPublicTeamData('acme-team', 'team-1');
+		});
+
+		expect(result.current.hasFailedToLoad).toBe(false);
+	});
+});
