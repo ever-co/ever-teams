@@ -91,7 +91,9 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *    first one (measured second write `[me, Bert, Fatima, Dana]`, Nadia dropped while her row still printed
  *    "Manager"). Role writes now go one after another, and each roster carries every role chosen on the page that the
  *    team read does not show yet (`rosterWithChosenRoles`). Test 15 asserts that the second write waits for the first
- *    answer, and both changes in the second write and in the store.
+ *    answer, and both changes in the second write and in the store. A removal's team write takes the same queue and
+ *    the same roles (`removeMember`); no test here holds an answer around a removal, the hook's unit test
+ *    (`use-team-members-settings.roles.test.tsx`) pins it.
  * 6. Both lists live inside `#members` and only one is rendered (`members-section.tsx:389-420`), and the active
  *    list's accessible name "Members" is a substring of the inactive list's "Inactive members", so the active list
  *    is matched with `exact: true`.

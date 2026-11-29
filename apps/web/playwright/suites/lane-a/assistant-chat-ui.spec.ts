@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import type { ChatSession } from '../../../core/components/features/chat-panel/chat-history';
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { APP_ORIGIN, signInAndVisit } from '../../helpers';
 
@@ -188,9 +189,9 @@ const scopedHistory = async (page: Page) => {
 	const keys = (await localStorageKeys(page)).filter((key) => key.startsWith(`${CHAT_HISTORY_KEY}:`));
 	return page.evaluate(
 		(names: string[]) =>
-			names.map((name) => {
+			names.flatMap((name): ChatSession[] => {
 				const value: unknown = JSON.parse(String(window.localStorage.getItem(name)));
-				return Array.isArray(value) ? value.map((session) => (session as { title: string }).title) : [];
+				return Array.isArray(value) ? value : [];
 			}),
 		keys
 	);
@@ -993,7 +994,7 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 
 		// the chat that New chat left behind is still stored, and the Recent chats menu opens it again
 		const history = await scopedHistory(page);
-		report('8 stored history', { history });
+		report('8 stored history', { history: history.map(({ title }) => title) });
 		const trigger = page.getByRole('button').filter({ hasText: 'Question of the new chat' });
 		await expect(trigger).toHaveCount(1);
 		await trigger.click({ timeout: 15_000 });
@@ -1024,7 +1025,12 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 		await page.getByLabel(V.COMPOSER_LABEL).fill(question);
 		await main.getByRole('button', { name: V.SEND, exact: true }).click({ timeout: 15_000 });
 		await expect(main.getByText('Served answer.', { exact: true })).toHaveCount(1, { timeout: 30_000 });
-		await expect.poll(() => scopedHistory(page).then((groups) => groups.flat().length)).toBeGreaterThan(0);
+		await expect
+			.poll(async () => {
+				const session = (await scopedHistory(page)).find(({ title }) => title === question);
+				return session?.messages.find(({ role }) => role === 'assistant')?.parts;
+			})
+			.toContainEqual(expect.objectContaining({ type: 'text', text: 'Served answer.' }));
 
 		await page.reload({ waitUntil: 'domcontentloaded' });
 		await expect(page.getByLabel(V.COMPOSER_LABEL)).toBeVisible({ timeout: 30_000 });
@@ -1040,13 +1046,13 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 		const history = await scopedHistory(page);
 		report('9 after the reload', {
 			config,
-			history,
+			history: history.map(({ title }) => title),
 			chatCalls: chat.shapes(),
 			mainText: flat(await main.innerText())
 		});
 		expect(config.provider).toBe('openai');
 		expect(config.apiKey.isTheFakeKey).toBe(true);
-		expect(history.flat()).toHaveLength(1);
+		expect(history).toHaveLength(1);
 
 		// the conversation survived as a stored session: the menu lists it by its first question
 		const trigger = page.getByRole('button').filter({ hasText: V.NEW_CHAT });
@@ -1099,13 +1105,20 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 			chatCalls: chat.shapes()
 		});
 		expect(keys).not.toContain(CHAT_HISTORY_KEY);
-		await expect(main.getByRole('button', { name: 'Legacy conversation', exact: true })).toHaveCount(0);
+		await page.getByRole('button').filter({ hasText: V.NEW_CHAT }).click();
+		const menu = page.getByRole('menu');
+		await expect(menu).toBeVisible();
+		await expect(menu.getByText(V.NO_CONVERSATIONS, { exact: true })).toBeVisible();
+		await expect(menu.getByRole('menuitem').filter({ hasText: 'Legacy conversation' })).toHaveCount(0);
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
 	test('11. the availability window: the skeleton shows no add-a-key notice', async ({ page, fixture, shield }) => {
 		const chat = await serveChat(page);
-		let release: (() => void) | undefined;
+		let release!: () => void;
+		const responseGate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
 		const availability: { calls: string[] } = { calls: [] };
 		// The availability read is the app's own `GET /api/editor-assist` (`app/api/editor-assist/route.ts:132-138`,
 		// body `{ server: hasServerAiProvider() }`); this file answers it with the same body the lane really answers
@@ -1114,30 +1127,30 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 			(url) => url.origin === APP_ORIGIN && url.pathname === '/api/editor-assist',
 			async (route) => {
 				availability.calls.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
-				await new Promise<void>((done) => {
-					release = done;
-				});
+				await responseGate;
 				await route
 					.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ server: false }) })
 					.catch(() => undefined);
 			}
 		);
-		await signInAndVisit(page, fixture, '/assistant');
-
 		const main = pageMain(page);
-		await expect(main.getByText(V.EMPTY_TITLE, { exact: true })).toBeVisible({ timeout: 30_000 });
-		await expect(main.getByText(V.NO_KEY_TITLE, { exact: true })).toHaveCount(0);
-		await expect(main.getByRole('button', { name: V.ADD_API_KEY, exact: true })).toHaveCount(0);
-		await expect(main.getByRole('button', { name: V.CONFIGURE_BUTTON, exact: true })).toHaveCount(0);
-		await expect(page.getByLabel(V.COMPOSER_LABEL)).toHaveCount(0);
-		await expect(main.getByRole('button', { name: V.EXAMPLE_TASK_LABEL, exact: true })).toHaveCount(1);
-		report('11 while the availability read is open', {
-			availabilityCalls: availability.calls,
-			mainText: flat(await main.innerText()),
-			chatCalls: chat.shapes()
-		});
-
-		release?.();
+		try {
+			await signInAndVisit(page, fixture, '/assistant');
+			await expect.poll(() => availability.calls).toContain('GET /api/editor-assist');
+			await expect(main.getByText(V.EMPTY_TITLE, { exact: true })).toBeVisible({ timeout: 30_000 });
+			await expect(main.getByText(V.NO_KEY_TITLE, { exact: true })).toHaveCount(0);
+			await expect(main.getByRole('button', { name: V.ADD_API_KEY, exact: true })).toHaveCount(0);
+			await expect(main.getByRole('button', { name: V.CONFIGURE_BUTTON, exact: true })).toHaveCount(0);
+			await expect(page.getByLabel(V.COMPOSER_LABEL)).toHaveCount(0);
+			await expect(main.getByRole('button', { name: V.EXAMPLE_TASK_LABEL, exact: true })).toHaveCount(1);
+			report('11 while the availability read is open', {
+				availabilityCalls: availability.calls,
+				mainText: flat(await main.innerText()),
+				chatCalls: chat.shapes()
+			});
+		} finally {
+			release();
+		}
 		await expect(page.getByLabel(V.COMPOSER_LABEL)).toBeVisible({ timeout: 30_000 });
 		await expect(main.getByText(V.NO_KEY_TITLE, { exact: true })).toHaveCount(1);
 		await expect(page.getByLabel(V.COMPOSER_LABEL)).toHaveAttribute('placeholder', V.INPUT_PLACEHOLDER_NO_KEY);
