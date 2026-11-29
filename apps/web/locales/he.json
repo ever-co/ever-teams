@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "יצירה/סגירת אפוסים",
 			"ISSUE_CREATE_CLOSE": "יצירה/סגירת בעיות",
 			"ISSUE_ASSIGN_UNASSIGN": "הקצאה/ביטול הקצאה של בעיות",
+			"TASKS_CREATE_EDIT": "יצירה ועריכה של משימות",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "הערכה, יצירה וסגירה של אפיקים ובעיות, הקצאה וביטול הקצאה של בעיות",
 			"INVITE_MEMBERS": "הזמן חברים",
 			"REMOVE_MEMBERS": "הסר חברים",
 			"HANDLE_REQUESTS": "טפל בבקשות",

@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "Crear/cerrar épicos",
 			"ISSUE_CREATE_CLOSE": "Crear/cerrar problemas",
 			"ISSUE_ASSIGN_UNASSIGN": "Asignar/desasignar problemas",
+			"TASKS_CREATE_EDIT": "Crear y editar tareas",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "Estimar, crear y cerrar épicas y problemas, asignar y desasignar problemas",
 			"INVITE_MEMBERS": "Invitar miembros",
 			"REMOVE_MEMBERS": "Eliminar miembros",
 			"HANDLE_REQUESTS": "Manejar solicitudes",

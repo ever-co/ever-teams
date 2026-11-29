@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "Creazione/Chiusura Epics",
 			"ISSUE_CREATE_CLOSE": "Creazione/Chiusura Problema",
 			"ISSUE_ASSIGN_UNASSIGN": "Assegnazione/Cancellazione Assegnazione Problema",
+			"TASKS_CREATE_EDIT": "Creare e modificare attività",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "Stimare, creare e chiudere epiche e problemi, assegnare e annullare l'assegnazione dei problemi",
 			"INVITE_MEMBERS": "Invita Membri",
 			"REMOVE_MEMBERS": "Rimuovi Membri",
 			"HANDLE_REQUESTS": "Gestisci Richieste",

@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "史诗创建/关闭",
 			"ISSUE_CREATE_CLOSE": "议题创建/关闭",
 			"ISSUE_ASSIGN_UNASSIGN": "议题分配/取消分配",
+			"TASKS_CREATE_EDIT": "创建和编辑任务",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "估算、创建和关闭史诗与议题，分配和取消分配议题",
 			"INVITE_MEMBERS": "邀请成员",
 			"REMOVE_MEMBERS": "移除成员",
 			"HANDLE_REQUESTS": "处理请求",

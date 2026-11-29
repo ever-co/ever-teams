@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "إنشاء/إغلاق الملاحم",
 			"ISSUE_CREATE_CLOSE": "إنشاء/إغلاق القضية",
 			"ISSUE_ASSIGN_UNASSIGN": "تعيين/إلغاء تعيين القضية",
+			"TASKS_CREATE_EDIT": "إنشاء المهام وتعديلها",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "تقدير الملحمات والقضايا وإنشاؤها وإغلاقها، وتعيين القضايا وإلغاء تعيينها",
 			"INVITE_MEMBERS": "دعوة أعضاء",
 			"REMOVE_MEMBERS": "إزالة أعضاء",
 			"HANDLE_REQUESTS": "التعامل مع الطلبات",

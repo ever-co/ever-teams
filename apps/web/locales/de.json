@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "Epics erstellen/schließen",
 			"ISSUE_CREATE_CLOSE": "Ticket erstellen/schließen",
 			"ISSUE_ASSIGN_UNASSIGN": "Ticket zuweisen/entziehen",
+			"TASKS_CREATE_EDIT": "Aufgaben erstellen und bearbeiten",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "Epics und Tickets schätzen, erstellen und schließen, Tickets zuweisen und entziehen",
 			"INVITE_MEMBERS": "Mitglieder einladen",
 			"REMOVE_MEMBERS": "Mitglieder entfernen",
 			"HANDLE_REQUESTS": "Anfragen bearbeiten",

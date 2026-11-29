@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "Epics maken/sluiten",
 			"ISSUE_CREATE_CLOSE": "Probleem maken/sluiten",
 			"ISSUE_ASSIGN_UNASSIGN": "Probleem toewijzen/intrekken",
+			"TASKS_CREATE_EDIT": "Taken maken en bewerken",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "Epics en problemen schatten, maken en sluiten, problemen toewijzen en intrekken",
 			"INVITE_MEMBERS": "Leden uitnodigen",
 			"REMOVE_MEMBERS": "Leden verwijderen",
 			"HANDLE_REQUESTS": "Verzoeken behandelen",
