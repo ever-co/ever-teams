@@ -35,6 +35,8 @@ type Props = IClassName & {
 	plan?: TDailyPlan;
 	allowEmptyTask?: boolean;
 	useActiveTeamTaskByDefault?: boolean;
+	/** The public team page: the estimate is read, never edited, whatever the viewer's role in their own team. */
+	readOnly?: boolean;
 };
 
 export function TaskEstimateInfo({
@@ -44,12 +46,17 @@ export function TaskEstimateInfo({
 	radial = false,
 	useActiveTeamTaskByDefault = true,
 	allowEmptyTask = true,
+	readOnly = false,
 	...rest
 }: Props) {
 	const { memberInfo, edition } = rest;
 	const t = useTranslations();
 	const loadingRef = useRef<boolean>(false);
 	const task = edition.task || memberInfo.memberTask;
+	// The right to edit is the member's own task or a manager of the team, as for the row menu's Estimate item;
+	// `allowEmptyTask={false}` only adds that there must be a task. A public or a teammate's view reads plain text.
+	const canEditEstimate = !readOnly && (memberInfo.isAuthUser || memberInfo.isAuthTeamManager);
+	const showsEstimateField = canEditEstimate && (allowEmptyTask || Boolean(task));
 	const closeFn = () => {
 		setTimeout(() => {
 			!loadingRef.current && edition.setEstimateEditMode(false);
@@ -68,9 +75,7 @@ export function TaskEstimateInfo({
 							closeable_fc={closeFn}
 							onOpenEdition={() => edition.setEstimateEditMode(true)}
 							onCloseEdition={() => edition.setEstimateEditMode(false)}
-							showEditAndSaveButton={
-								allowEmptyTask ? memberInfo.isAuthUser || memberInfo.isAuthTeamManager : Boolean(task)
-							}
+							showEditAndSaveButton={showsEstimateField}
 							useActiveTeamTaskByDefault={useActiveTeamTaskByDefault}
 						/>
 					</div>
