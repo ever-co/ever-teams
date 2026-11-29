@@ -35,3 +35,25 @@ export const teamTimerStatusState = atom<ITimerStatus | null>((get) => {
 	}
 	return { ...timerStatus, running: false };
 });
+
+/** The person's run whose entry names another of their teams than the active one: its team, and its task if any. */
+export interface RunOfAnotherTeam {
+	teamId: string;
+	taskId: string | null;
+}
+
+/**
+ * The run the active team's timer reads as stopped because its entry names another team (#5731). The timer shows it
+ * apart, with its task and team, so its Stop still reaches it. Null while no such run goes on.
+ */
+export const runOfAnotherTeamState = atom<RunOfAnotherTeam | null>((get) => {
+	const timerStatus = get(timerStatusState);
+	const runTeamId = timerStatus?.lastLog?.organizationTeamId;
+	if (!timerStatus?.running || !runTeamId) {
+		return null;
+	}
+	if (runTeamId === get(activeTeamIdState)) {
+		return null;
+	}
+	return { teamId: runTeamId, taskId: timerStatus.lastLog?.taskId ?? null };
+});

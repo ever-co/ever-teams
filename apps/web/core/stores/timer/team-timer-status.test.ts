@@ -3,7 +3,7 @@ import type { ITimerStatus } from '@/core/types/interfaces/timer/timer-status';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
 import { activeTeamIdState } from '../teams/organization-team';
 import { activeTeamTaskState, teamTasksState } from '../teams/team-tasks';
-import { teamTimerStatusState } from './team-timer-status';
+import { runOfAnotherTeamState, teamTimerStatusState } from './team-timer-status';
 import { timerStatusState } from './timer';
 
 const runningOn = (taskId: string) => ({ running: true, lastLog: { taskId } }) as unknown as ITimerStatus;
@@ -69,5 +69,27 @@ describe('teamTimerStatusState', () => {
 
 			expect(store.get(teamTimerStatusState)?.running).toBe(true);
 		});
+	});
+});
+
+describe('runOfAnotherTeamState (#5731)', () => {
+	it('names the team and task of a run whose entry names another team than the active one', () => {
+		const store = createStore();
+		store.set(activeTeamIdState, 'team-support');
+		store.set(timerStatusState, runningFor('team-field', 'task-a'));
+
+		expect(store.get(runOfAnotherTeamState)).toEqual({ teamId: 'team-field', taskId: 'task-a' });
+	});
+
+	it.each([
+		['a run of the active team', runningFor('team-support', 'task-a')],
+		['a run whose entry names no team', runningOn('task-a')],
+		['no run', { running: false, lastLog: { taskId: 'task-a', organizationTeamId: 'team-field' } }]
+	])('is null for %s', (_case, status) => {
+		const store = createStore();
+		store.set(activeTeamIdState, 'team-support');
+		store.set(timerStatusState, status as unknown as ITimerStatus);
+
+		expect(store.get(runOfAnotherTeamState)).toBeNull();
 	});
 });
