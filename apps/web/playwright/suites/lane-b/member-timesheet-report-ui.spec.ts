@@ -368,16 +368,10 @@ const report = (label: string, value: unknown) =>
 
 /* ------------------------------------------------------------------ the clock this file serves
 
-`at(offset, hour, minute)` is an instant on the local day `offset` days from the day the run runs on, and `atOn` puts
+The lane browser and test worker share their timezone. `atOn` puts
 one on a named calendar day. Nothing here names a date. */
 
 const pad = (value: number) => String(value).padStart(2, '0');
-const at = (offset: number, hour: number, minute = 0) => {
-	const day = new Date();
-	day.setHours(hour, minute, 0, 0);
-	day.setDate(day.getDate() + offset);
-	return day;
-};
 const isoOf = (date: Date) => date.toISOString();
 const flat = (value: string) => value.replace(/\s+/g, ' ').trim();
 
@@ -489,13 +483,13 @@ const dayKeysOf = (week: ServedWeek) =>
 		day.setUTCDate(day.getUTCDate() + index);
 		return `${day.getUTCFullYear()}-${pad(day.getUTCMonth() + 1)}-${pad(day.getUTCDate())}`;
 	});
-/** An instant on the calendar day `dayKey`, at `hour:minute` of the browser's own zone (the zone `at` builds in). */
+/** An instant on the calendar day `dayKey`, at `hour:minute` of the browser's own zone (the lane zone). */
 const atOn = (dayKey: string, hour: number, minute = 0) => {
 	const [year, month, day] = dayKey.split('-').map(Number);
 	return new Date(year, month - 1, day, hour, minute, 0, 0);
 };
 /** The day key a served log starts on, in the zone the page groups its days by. */
-const servedDayKeyOf = (log: ServedLog) => zoneDayKeyOf(String(log.startedAt), 'UTC');
+const servedDayKeyOf = (log: ServedLog) => zoneDayKeyOf(String(log.startedAt), LANE_TIME_ZONE);
 
 /** `formatPeriod` (`core/lib/utils/dashboard-period.ts:147-158`) read back in the zone the period's bounds are in. */
 const periodTextOf = (fromIso: string, toIso: string, zone: string) =>
@@ -505,8 +499,11 @@ const periodTextOf = (fromIso: string, toIso: string, zone: string) =>
 			new Date(toIso)
 		)
 	);
-const shortDayOf = (instant: Date | string, zone: string) =>
-	formatWith({ month: 'short', day: 'numeric', timeZone: zone }).format(new Date(instant));
+const shortDayOf = (instant: Date | string, zone: string) => {
+	const date = new Date(instant);
+	const year = date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+	return formatWith({ month: 'short', day: 'numeric', year, timeZone: zone }).format(date);
+};
 /** `DayName`'s day part (`timesheet-day-label.ts`): Today / Yesterday, else the short weekday, then the date. */
 const dayLabelOf = (instant: Date | string, zone: string) => {
 	const key = zoneDayKeyOf(instant, zone);
@@ -1294,7 +1291,7 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		expect(dayTexts, 'the day groups are not newest first with their log count and total').toEqual(
 			orderedDays.map((key) => [
 				'',
-				dayLabelOf(`${key}T12:00:00`, 'UTC'),
+				dayLabelOf(atOn(key, 12), LANE_TIME_ZONE),
 				`${copy(T.LOG_COUNT, { count: logsOfDay(key).length })}·${durationOf(
 					logsOfDay(key).reduce((sum, log) => sum + Number(log.duration), 0)
 				)}`
@@ -1358,7 +1355,7 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 			.locator('[role=checkbox]')
 			.evaluateAll((nodes: Element[]) => nodes.map((node) => node.getAttribute('aria-label') ?? ''));
 		report('checkboxes', checkboxes);
-		expect(checkboxes).toContain(copy(T.SELECT_DAY, { day: dayLabelOf(`${orderedDays[0]}T12:00:00`, 'UTC') }));
+		expect(checkboxes).toContain(copy(T.SELECT_DAY, { day: dayLabelOf(atOn(orderedDays[0], 12), LANE_TIME_ZONE) }));
 	});
 
 	// ------------------------------------------------- 3. the same logs in the other four views
@@ -1461,9 +1458,9 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 				   `Monday, Nov 23`, `Tuesday, Nov 24`, `Yesterday, Nov 25`, `Today, Nov 26`, `Friday, Nov 27`,
 				   `Saturday, Nov 28`, `Sunday, Nov 29`, i.e. every day of the shown week including the empty ones), with the
 				   newest log first inside each group. The seven days are the seven days of the period the page reads
-				   (`dayKeysOf`), never counted back from today; because the period is a whole week back, no group here can
-				   carry the `Today` / `Yesterday` name (`DayName`, `timesheet-day-label.ts`). */
-				const weekDays = dayKeysOf(week).map((key) => dayLabelOf(`${key}T12:00:00Z`, 'UTC'));
+				   (`dayKeysOf`), never counted back from today; on a Monday the preceding Sunday is still
+				   labelled Yesterday in the browser. */
+				const weekDays = dayKeysOf(week).map((key) => dayLabelOf(atOn(key, 12), LANE_TIME_ZONE));
 				expect(tree.groups, 'the week view does not group the period by day').toEqual([
 					PERIOD.LABEL,
 					T.STATUS_STRIP_LABEL,
@@ -1514,7 +1511,7 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 				expect(tree.sections, 'the month view has no section named after the month').toContain(monthLabel);
 				await expect(
 					page.getByRole('button', {
-						name: copy(T.OPEN_DAY, { day: dayLabelOf(`${week.fromKey}T12:00:00Z`, 'UTC') })
+						name: copy(T.OPEN_DAY, { day: dayLabelOf(atOn(week.fromKey, 12), LANE_TIME_ZONE) })
 					})
 				).toBeVisible();
 			}
@@ -1736,7 +1733,7 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		expect(cellTexts.length % 7, 'the calendar grid is not whole weeks').toBe(0);
 		const monthKeys = dayKeysOfMonth(month);
 		const servedKeys = new Set(state.logs.map(servedDayKeyOf));
-		const pastFreeKeys = monthKeys.filter((key) => key <= zoneTodayKeyOf('UTC') && !servedKeys.has(key));
+		const pastFreeKeys = monthKeys.filter((key) => key <= zoneTodayKeyOf(LANE_TIME_ZONE) && !servedKeys.has(key));
 		const rangeKeys =
 			pastFreeKeys.length >= 2
 				? pastFreeKeys.slice(-2)
@@ -2330,6 +2327,9 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 
 		report('add time buttons, organization role', await addTimeButtons(page).count());
 		await expect(addTimeButtons(page)).toHaveCount(1);
+		// A 90-minute period must already fit before now, including on a run just after midnight.
+		const entryDay = zoneTodayKeyOf(LANE_TIME_ZONE);
+		await page.clock.setFixedTime(atOn(entryDay, 17));
 		await addTimeButtons(page).first().click();
 		const dialog = await openDialog(page, C.ADD_TIME_ENTRY);
 
@@ -2393,8 +2393,8 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 			taskId: fixture.ids.task,
 			employeeId: fixture.ids.employee,
 			organizationTeamId: fixture.ids.teamA,
-			startedAt: isoOf(at(0, 9, 0)),
-			stoppedAt: isoOf(at(0, 10, 30)),
+			startedAt: isoOf(atOn(entryDay, 9)),
+			stoppedAt: isoOf(atOn(entryDay, 10, 30)),
 			organizationId: fixture.ids.organizationA,
 			tenantId: fixture.ids.tenantA
 		});
@@ -2407,7 +2407,7 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		await expect(metaLine(page)).toHaveText(
 			`${periodTextOf(week.from, week.to, 'UTC')} · ${durationOf(26100)} · ${copy(T.MEMBER_COUNT, { count: 2 })}`
 		);
-		// The report groups in UTC. The saved local morning can fall in a different UTC week from the current instant.
+		// The UTC profile selects the request bounds. The list labels the saved instant in the browser zone.
 		const periodGroup = page.getByRole('group', { name: PERIOD.LABEL, exact: true });
 		const savedAt = new Date(String(write?.body?.startedAt));
 		const savedWeek = weekOfZone('UTC', 0, savedAt);
@@ -2424,7 +2424,9 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		const savedRow = table(page)
 			.locator('[role=row]')
 			.filter({
-				has: page.getByRole('checkbox', { name: copy(T.SELECT_DAY, { day: dayLabelOf(savedAt, 'UTC') }) })
+				has: page.getByRole('checkbox', {
+					name: copy(T.SELECT_DAY, { day: dayLabelOf(savedAt, LANE_TIME_ZONE) })
+				})
 			});
 		await expect(savedRow).toHaveCount(1);
 		await expect(savedRow).toContainText(durationOf(5400));
@@ -2599,8 +2601,11 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		});
 		expect(targetKey, 'the served entries leave no open day of the week free on the task row').not.toBe('');
 
-		const targetDay = new Date(`${targetKey}T12:00:00Z`);
-		const cellName = copy(T.SHEET.EDIT.CELL_INPUT, { task: fixture.names.task, day: dayLabelOf(targetDay, 'UTC') });
+		const targetDay = atOn(targetKey, 12);
+		const cellName = copy(T.SHEET.EDIT.CELL_INPUT, {
+			task: fixture.names.task,
+			day: dayLabelOf(targetDay, LANE_TIME_ZONE)
+		});
 		// The input **is** the cell: `EditableCell` renders it inside `span[role=cell]` named by `SHEET.EDIT.CELL_INPUT`
 		// (`timesheets-sheet-cell.tsx:203-219`; `-probe-4.log` D6 target `Time on Fixture active task, Monday, Nov 23`). It
 		// is a textbox, not a spinbutton (`-0.log`: the locator by role found 0 of them).

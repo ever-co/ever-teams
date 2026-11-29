@@ -587,8 +587,11 @@ const periodTextOf = (fromIso: string, toIso: string, zone: string) =>
 			new Date(toIso)
 		)
 	);
-const shortDayOf = (instant: Date | string, zone: string) =>
-	formatWith({ month: 'short', day: 'numeric', timeZone: zone }).format(new Date(instant));
+const shortDayOf = (instant: Date | string, zone: string) => {
+	const date = new Date(instant);
+	const year = date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+	return formatWith({ month: 'short', day: 'numeric', year, timeZone: zone }).format(date);
+};
 /** `DayName`'s day part (`timesheet-day-label.ts`): Today / Yesterday, else the short weekday, then the date. */
 const dayLabelOf = (instant: Date | string, zone: string) => {
 	const key = zoneDayKeyOf(instant, zone);
@@ -1233,7 +1236,7 @@ const sheetTable = (page: Page, memberName: string) =>
 	page.getByRole('table', { name: copy(T.SHEET.TABLE_LABEL, { name: memberName }), exact: true });
 const sheetCellInput = (page: Page, memberName: string, taskTitle: string, dayKey: string, zone: string) =>
 	sheetTable(page, memberName).locator(
-		`input[inputmode=decimal][aria-label="${copy(T.SHEET.EDIT.CELL_INPUT, { task: taskTitle, day: dayLabelOf(`${dayKey}T12:00:00Z`, zone) })}"]`
+		`input[inputmode=decimal][aria-label="${copy(T.SHEET.EDIT.CELL_INPUT, { task: taskTitle, day: dayLabelOf(atOn(dayKey, 12), zone) })}"]`
 	);
 const lockedCells = (page: Page, memberName: string, lockCopy: string) =>
 	sheetTable(page, memberName).locator(`[role=cell][title="${lockCopy}"]`);
@@ -1367,7 +1370,7 @@ const sheetDayNamesOf = (sheet: Locator) =>
  */
 const sheetShowsWeek = async (sheet: Locator, week: ServedWeek, browserZone: string) => {
 	const expected = dayKeysOf(week).map((dayKey) =>
-		copy(T.SHEET.DAY_HEADER, { day: dayLabelOf(`${dayKey}T12:00:00Z`, browserZone), total: '' })
+		copy(T.SHEET.DAY_HEADER, { day: dayLabelOf(atOn(dayKey, 12), browserZone), total: '' })
 	);
 	await expect
 		.poll(
@@ -1768,6 +1771,8 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		await dialogFooterViewport(page);
 		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
 		await openListView(page);
+		// Both periods must fit on the member's day while the organization disallows future entries.
+		await page.clock.setFixedTime(atOn(zoneTodayKeyOf(LANE_TIME_ZONE), 17));
 		// the baseline is derived from what this file served — the opened week holds one log of one task in one
 		// billable state, so it prints one row — and it is asserted on the page before it is used as a baseline
 		const rowsBefore = servedRowCountOf(api.state.logs, openedWeekOf());
@@ -2139,7 +2144,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			await expect(
 				sheet.getByRole('columnheader', {
 					name: copy(T.SHEET.DAY_HEADER, {
-						day: dayLabelOf(`${dayKey}T12:00:00Z`, browserZone),
+						day: dayLabelOf(atOn(dayKey, 12), browserZone),
 						total: memberSecondsOf[index] ? durationOf(memberSecondsOf[index]) : T.SHEET.NO_TIME
 					})
 				})
@@ -2178,7 +2183,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 					)
 				)
 		);
-		const tuesdayLabel = dayLabelOf(`${days[1]}T12:00:00Z`, browserZone);
+		const tuesdayLabel = dayLabelOf(atOn(days[1], 12), browserZone);
 		const approvedColumns = lockedDayColumns(page, fixture.names.user, T.SHEET.EDIT.LOCK_APPROVED);
 		const approvedCellShapes = lockedCells(page, fixture.names.user, T.SHEET.EDIT.LOCK_APPROVED);
 		// one APPROVED entry locks the whole day column: of the four body rows, the three whose Tuesday cell holds
@@ -2226,7 +2231,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			await expect(openedLocks.first()).toContainText(T.SHEET.NO_TIME);
 			await expect(
 				sheet.locator(
-					`input[inputmode=decimal][aria-label*='${dayLabelOf(`${afterToday[0]}T12:00:00Z`, browserZone)}']`
+					`input[inputmode=decimal][aria-label*='${dayLabelOf(atOn(afterToday[0], 12), browserZone)}']`
 				)
 			).toHaveCount(0);
 		}
@@ -2249,7 +2254,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		const futureEntriesButton = sheet.getByRole('button', {
 			name: copy(T.SHEET.CELL_LABEL, {
 				task: fixture.names.task,
-				day: dayLabelOf(`${dayKeysOf(future)[0]}T12:00:00Z`, browserZone),
+				day: dayLabelOf(atOn(dayKeysOf(future)[0], 12), browserZone),
 				duration: durationOf(3_600),
 				count: 1
 			})
@@ -2390,7 +2395,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		const days = dayKeysOf(weeks.shown);
 		const daySecondsOf = [7_200 + 3_930 + 1_800 + 5_400, 3_600, 3_600 + 2_730, 0, 0, 0, 0];
 		for (const [index, dayKey] of days.entries()) {
-			const label = dayLabelOf(`${dayKey}T12:00:00Z`, browserZone);
+			const label = dayLabelOf(atOn(dayKey, 12), browserZone);
 			await expect(weekSection.getByRole('group', { name: label, exact: true })).toHaveCount(1);
 			if (daySecondsOf[index]) {
 				await expect(weekSection.getByRole('group', { name: label, exact: true }).first()).toContainText(
