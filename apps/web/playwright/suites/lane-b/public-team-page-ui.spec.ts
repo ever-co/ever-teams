@@ -108,12 +108,10 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *
  * ## Findings the measurements forced
  *
- * 1. **[MEASURED, NOT INTENDED]** `core/components/tasks/task-estimate.tsx:78-82` says "Without the right to edit it is
- *    plain text, so a field always means \"editable\"". Measured: a **signed-out** visitor gets the editable field and
- *    can save it — the pill's Save sent `PUT mock /api/tasks/<taskId>` and the card then read `Estimate: 7h 30m`
- *    (`-probe-8.log` B6 writes, `-probe-9.log` C4 estimate after / writes). The reason is `…/user-team-card/task-estimate.tsx:71-73`:
- *    with `allowEmptyTask={false}` (`user-team-card/index.tsx:326`) the flag becomes `Boolean(task)`, which a public
- *    payload satisfies. Test 10 pins both halves: Escape sends nothing, Save writes.
+ * 1. Fixed: a **signed-out** visitor got the editable estimate field and its Save sent `PUT /api/tasks/<taskId>`
+ *    (`-probe-8.log` B6, `-probe-9.log` C4), against `core/components/tasks/task-estimate.tsx:78-82` ("Without the right
+ *    to edit it is plain text"). `showsEstimateEditing` in `…/user-team-card/task-estimate.tsx` now gives no field
+ *    without a signed-in user. Tests 2 and 10 assert the plain text and that nothing is written.
  * 2. (measured, untagged: the comment's premise holds for the real payload) `core/components/timer/timer-status.tsx:143-145`
  *    says the public team payload carries no heartbeat, so a public view never shows presence. Measured: when a
  *    **served** public payload does carry
@@ -815,13 +813,16 @@ test('2 a served team: five member states, five cards, no names, no e-mails', as
 	expect(hidden.map((entry) => entry[1])).toEqual(hidden.map(() => false));
 	expect(hidden.map((entry) => entry[2])).toEqual(hidden.map(() => false));
 
-	// one control per card, each carrying its own task's estimate (`-probe-17.log` J1 `estimates`)
-	expect((await estimateLabels(page)).slice().sort()).toEqual(
-		['Estimate: 1h 30m', 'Estimate: 15m', 'Estimate: 20m', 'Estimate: 5m', 'Estimate: 10m'].sort()
-	);
+	// each card prints its own task's estimate as plain text, with no control to edit it (signed out)
+	expect(await estimateLabels(page)).toEqual([]);
+	for (const estimate of ['1h 30m', '15m', '20m', '5m', '10m']) {
+		await expect(page.getByText(estimate, { exact: true }).filter({ visible: true }).first()).toBeVisible({
+			timeout: 15_000
+		});
+	}
 	expect(snap.badgesShown).toBe(5);
-	// nobody here tracks outside the team (`isTrackingOutsideTeam`), so the page sent no timer read
-	expect(snap.estimateButtons.every(([, disabled]) => disabled === false)).toBe(true);
+	// no estimate control at all for a signed-out visitor
+	expect(snap.estimateButtons).toEqual([]);
 	expect(consoleFindings(shield)).toEqual([]);
 	report('served team', { cards, tips, servedReads: served.length, estimates: await estimateLabels(page) });
 });
@@ -1147,13 +1148,11 @@ test('9 the refresh interval repeats nothing inside the stale window', async ({ 
 });
 
 /**
- * The estimate field a **signed-out** visitor is given, and what its Save does (finding 1). `[MEASURED, NOT INTENDED]`:
- * `task-estimate.tsx:78-82` — "Without the right to edit it is plain text, so a field always means \"editable\"" — and
- * `…/user-team-card/task-estimate.tsx:71-73` turns `showEditAndSaveButton` into `Boolean(task)` because the card passes
- * `allowEmptyTask={false}` (`user-team-card/index.tsx:326`). `-probe-7.log` A2 (the pill's state before and after the
- * click), `-probe-8.log` B6 and `-probe-9.log` C4 (`PUT mock /api/tasks/<taskId>`, the card then reading `Estimate: 7h 30m`).
+ * The estimate a **signed-out** visitor reads (finding 1, fixed): plain text, as `task-estimate.tsx:78-82` says of a
+ * viewer without the right to edit, with no pill to open and no write. Before the fix the pill opened and its Save
+ * sent `PUT /api/tasks/<taskId>` (`-probe-8.log` B6, `-probe-9.log` C4).
  */
-test('10 the estimate pill a public visitor can open, and the PUT its Save sends', async ({
+test('10 a public visitor reads the estimate as text and can write nothing', async ({
 	anon,
 	fixture,
 	page,
@@ -1170,26 +1169,15 @@ test('10 the estimate pill a public visitor can open, and the PUT its Save sends
 	await servePublicTeam(page, () => ({ kind: 'team', body }));
 	await anon(teamPath(fixture));
 
-	const pill = page.getByRole('button', { name: `${T.ESTIMATE}: 1h 30m` }).first();
-	await expect(pill).toBeVisible({ timeout: 30_000 });
-	await expect(pill).toBeEnabled();
-	await expect(pill).toHaveAttribute('aria-expanded', 'false');
-
-	await pill.click({ timeout: 15_000 });
-	const hours = page.getByRole('textbox', { name: T.HOURS }).first();
-	await expect(hours).toBeVisible({ timeout: 15_000 });
-	await expect(page.getByRole('textbox', { name: T.MINUTES }).first()).toBeVisible({ timeout: 15_000 });
-	const save = page.getByRole('button', { name: T.SAVE, exact: true }).first();
-	await expect(save).toBeVisible({ timeout: 15_000 });
+	await expect(page.getByText('1h 30m', { exact: true }).filter({ visible: true }).first()).toBeVisible({
+		timeout: 30_000
+	});
+	await expect(page.getByRole('button', { name: `${T.ESTIMATE}: 1h 30m` })).toHaveCount(0);
+	await expect(page.getByRole('textbox', { name: T.HOURS })).toHaveCount(0);
+	expect(await estimateLabels(page)).toEqual([]);
 	expect(writes).toEqual([]);
-
-	await hours.fill('7', { timeout: 15_000 });
-	await save.click({ timeout: 15_000 });
-	await page.mouse.move(2, 2);
-	await expect.poll(() => writes.slice(), { timeout: 20_000 }).toEqual([`PUT /api/tasks/${task.id}`]);
-	await expect.poll(() => estimateLabels(page), { timeout: 20_000 }).toContain(`${T.ESTIMATE}: 7h 30m`);
 	expect(consoleFindings(shield)).toEqual([]);
-	report('estimate save', { writes, estimates: await estimateLabels(page) });
+	report('estimate read only', { writes, estimates: await estimateLabels(page) });
 });
 
 /**
