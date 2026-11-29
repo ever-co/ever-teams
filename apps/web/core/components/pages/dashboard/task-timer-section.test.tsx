@@ -85,3 +85,23 @@ describe('the home task block, where the timer stands', () => {
 		expect(screen.queryByText(REASON)).toBeNull();
 	});
 });
+
+/** A class that sets the block's layout by the window's width (`lg:flex-row`), not by the room the block has. */
+const WINDOW_WIDTH_CLASS =
+	/^(lg|xl|2xl):(flex-row|max-w-none|basis-0|-my-4|-mr-4|self-stretch|rounded|hairline|border|px-|py-)/;
+
+describe('the home task block, in the room the page leaves it', () => {
+	it('sets the task field beside the timer by its own room, which the docked Ever SI panel narrows', async () => {
+		await renderBlock(storeWith({ employeeTracking: true, running: true }));
+
+		const pane = (await screen.findByTestId('timer')).parentElement as HTMLElement;
+		const block = pane.parentElement as HTMLElement;
+		const field = screen.getByTestId('task-input');
+		const windowWidthClasses = [block, pane, field]
+			.flatMap((element) => Array.from(element.classList))
+			.filter((name) => WINDOW_WIDTH_CLASS.test(name));
+
+		expect(block.classList).toContain('@4xl/task-block:flex-row');
+		expect(windowWidthClasses).toEqual([]);
+	});
+});
