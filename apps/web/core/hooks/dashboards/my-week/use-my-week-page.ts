@@ -86,8 +86,14 @@ function isPeriodKey(value: string | null): value is MyWeekPeriodKey {
 	return keys.includes(value);
 }
 
-function shownKeyOf(shownPeriod: Period, pickedKey: MyWeekPeriodKey, weekStartsOn: WeekStart): MyWeekPeriodKey {
-	const matchingKey = presetOfPeriod(shownPeriod, MY_WEEK_PERIODS, weekStartsOn);
+/** The preset the shown period is, counted from today in the profile's zone, where the picked one was (#5725). */
+function shownKeyOf(
+	shownPeriod: Period,
+	pickedKey: MyWeekPeriodKey,
+	weekStartsOn: WeekStart,
+	today: Date
+): MyWeekPeriodKey {
+	const matchingKey = presetOfPeriod(shownPeriod, MY_WEEK_PERIODS, weekStartsOn, today);
 	if (isPeriodKey(matchingKey)) {
 		return matchingKey;
 	}
@@ -134,7 +140,7 @@ export function useMyWeekPage() {
 		() => shownPeriodOf(period, loadedPeriod, isPlaceholder),
 		[isPlaceholder, loadedPeriod, period]
 	);
-	const shownKey = shownKeyOf(shownPeriod, periodKey, weekStart);
+	const shownKey = shownKeyOf(shownPeriod, periodKey, weekStart, today);
 	const dataUpdatedAt = logsQuery.dataUpdatedAt;
 	const resultLogs = result?.logs;
 
