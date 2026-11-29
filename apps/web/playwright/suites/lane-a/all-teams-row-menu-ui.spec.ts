@@ -45,7 +45,9 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   team>`. Until the fix they wrote the ACTIVE team: `Remove` sent the active team's roster unchanged, so the member
  *   stayed in their own team, and `Make a manager` put the id in the active team's `managerIds`. The menu also reads
  *   the row team's roles (`useRowTeamMemberIdentity`): a manager of Beta is offered `Unmake a manager` on their Beta
- *   row, where the active team's roles offered `Make a manager` again.
+ *   row, where the active team's roles offered `Make a manager` again. A row of another team offers no `Assign task`
+ *   (`useRowTeamMemberMutations`): its list is the active team's tasks, and picking one put a member of Beta on an
+ *   Alpha task.
  * - Assigning or unassigning a task never moves the row: the task cell follows `member.activeTaskId` of the team
  *   answer (`user-team-active-task.tsx:17-25`), which no task write touches — the member you just assigned a task
  *   to still prints the empty cell, and the row you unassigned from still prints the task.
@@ -684,9 +686,11 @@ test('the row menu item by item: for a manager, their own row and another member
 	await expectPanelItems(page, memberRowItems);
 	await closeMenu(page);
 
-	/* The same menu on the other team's member row: the trigger is built per row (`user-card.tsx:83-85`). */
+	/* The other team's member row: the same member group, the trigger built per row (`user-card.tsx:83-85`), but no
+	   `Assign task`. Its list is the active team's tasks (`useRowTeamMemberMutations`), so the assignment group is
+	   empty and drops out with its separator. */
 	await openRowMenu(page, TEAM_BETA, BETA_NAME);
-	await expectPanelItems(page, memberRowItems);
+	await expectPanelItems(page, [EN.common.MAKE_A_MANAGER, EN.common.REMOVE, SEPARATOR, EN.common.plan.SEE_PLANS]);
 	await closeMenu(page);
 });
 

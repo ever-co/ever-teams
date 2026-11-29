@@ -9,7 +9,7 @@ import UserTeamActiveTaskTodayWorked from './user-team-today-worked';
 import {
 	useRowTeamMemberIdentity,
 	useMemberActiveTask,
-	useTeamMemberMutations,
+	useRowTeamMemberMutations,
 	useTeamMemberRoleActions,
 	useTaskQueries,
 	useTMCardTaskEdit
@@ -94,7 +94,8 @@ function UserActiveTaskMenu({ member }: { member: TOrganizationTeamEmployee }) {
 	// not the active one, and its menu acts on that team (`useTeamMemberRoleActions`).
 	const identity = useRowTeamMemberIdentity(member);
 	const memberTask = useMemberActiveTask(member);
-	const mutations = useTeamMemberMutations(member);
+	// The assign list is the active team's tasks: another team's row offers none (`useRowTeamMemberMutations`)
+	const mutations = useRowTeamMemberMutations(member);
 	const roleActions = useTeamMemberRoleActions(member);
 
 	const [activeTask, setActiveTask] = useState<TTask | null | undefined>(null);
