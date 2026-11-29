@@ -6,6 +6,7 @@ import {
 	eachDayOfInterval,
 	endOfWeek,
 	startOfDay,
+	startOfHour,
 	startOfWeek
 } from 'date-fns';
 import type { CalendarEntry } from '@/core/lib/utils/calendar-view';
@@ -175,21 +176,24 @@ export function diaryDayOf(timeSlots: ReadonlyArray<TTimeSlotsData>, day: Date, 
 		}
 	}
 	slots.sort((first, second) => first.start.getTime() - second.start.getTime());
+	// By the hour each slot was worked in: a profile's day of 25 hours shows one hour of the browser's clock twice,
+	// and each keeps its own row
 	const byHour = new Map<number, DiaryHour>();
 	let seconds = 0;
 	let shotCount = 0;
 	for (const slot of slots) {
+		const hourStart = startOfHour(slot.start).getTime();
 		const hour = slot.start.getHours();
 		const minutes = slot.start.getMinutes();
 		const positionIndex = Math.floor(minutes / SLOT_MINUTES);
-		const entry = byHour.get(hour) ?? {
+		const entry = byHour.get(hourStart) ?? {
 			hour,
 			seconds: 0,
 			positions: Array.from({ length: SLOTS_PER_HOUR }, () => null)
 		};
 		entry.positions[positionIndex] = slot;
 		entry.seconds += slot.seconds;
-		byHour.set(hour, entry);
+		byHour.set(hourStart, entry);
 		seconds += slot.seconds;
 		shotCount += slot.shots.length;
 	}

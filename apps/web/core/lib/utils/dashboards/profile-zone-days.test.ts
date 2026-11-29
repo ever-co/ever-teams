@@ -113,6 +113,17 @@ describe("a profile's zone puts each entry on its day there, whatever the browse
 		expect(diaryDayOf(slots, new Date(2026, 10, 21), TOKYO).slotCount).toBe(0);
 	});
 
+	it('Work diary: keeps both screenshots of an hour the clocks show twice on a 25-hour profile day', () => {
+		// Berlin's clocks go back on 25 October 2026, a day of 25 hours there, while New York's stay: this browser
+		// shows 18:10 at its start (24 October) and at its end (25 October)
+		const slots = [slotOf('first', '2026-10-24T22:10:00.000Z'), slotOf('second', '2026-10-25T22:10:00.000Z')];
+		const day = diaryDayOf(slots, new Date(2026, 9, 25), 'Europe/Berlin');
+		const shown = day.hours.flatMap((hour) => hour.positions.filter((slot) => slot !== null));
+		expect(day.slotCount).toBe(2);
+		expect(day.hours.map((hour) => hour.hour)).toEqual([18, 18]);
+		expect(shown.map((slot) => slot?.id)).toEqual(['first', 'second']);
+	});
+
 	it('Work diary: her Sunday is the day she tracked time on, and the one a member opens on', () => {
 		expect(trackedDayKeysOf(SUNDAY_LOGS, ME, TOKYO)).toEqual(new Set([SUNDAY]));
 		expect(localDayKeyOf(latestLogDayOf([MORNING], TOKYO) ?? new Date(0))).toBe(SUNDAY);
