@@ -1108,7 +1108,9 @@ test('8 a signed-in visitor who is not a member keeps the page and sees their ow
 	expect(snap.tablists).toEqual([]);
 	expect(snap.inviteShown).toBe(0);
 	expect(snap.draggable).toEqual([['false', true]]);
-	// whatever task the row landed on, its estimate is text: no control to open, so nothing to save (finding 8)
+	// whatever task the row landed on, its estimate is text: no control to open, so nothing to save (finding 8). This
+	// catches the old field only when the row landed on a task (`Estimate: 1h` / `Estimate: 10m`): an `Estimated -` row
+	// had no control before the fix either. The `readOnly` wiring itself is pinned by `task-estimate.test.tsx`.
 	expect(snap.estimateButtons).toEqual([]);
 	expect((await mock.calls('/api/invite')).length).toBeGreaterThan(0);
 	expect(consoleFindings(shield)).toEqual([]);
