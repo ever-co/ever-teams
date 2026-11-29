@@ -1,7 +1,9 @@
 /** @jest-environment <rootDir>/test/environments/jsdom-west-of-utc.ts */
 import { daysOfPeriod, type Period } from '@/core/lib/utils/dashboard-period';
 import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
+import { ETimesheetStatus } from '@/core/types/generics/enums/timesheet';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
+import { approvedDayKeysOf, dayBoundsOf, placementOf } from './timesheet-sheet-edit';
 import { timesheetExportRowsOf } from './timesheet-export';
 import { groupLogsByWorkDay, relativeDayOf, sheetDaysOf, weekSheetOf } from './timesheets';
 
@@ -66,6 +68,22 @@ describe("a profile's zone puts each entry on its day there, whatever the browse
 		expect(relativeDayOf(new Date(2026, 10, 22), NOW, TOKYO)).toBe('today');
 		expect(relativeDayOf(new Date(2026, 10, 21), NOW, TOKYO)).toBe('yesterday');
 		expect(relativeDayOf(new Date(2026, 10, 21), NOW)).toBe('today');
+	});
+
+	it("Timesheets: time typed in a Sunday cell lands at 09:00 on her Sunday, inside that day's bounds", () => {
+		const sunday = new Date(2026, 10, 22);
+		const bounds = dayBoundsOf(sunday, TOKYO);
+		expect(bounds.start.toISOString()).toBe('2026-11-21T15:00:00.000Z');
+		expect(bounds.end.toISOString()).toBe('2026-11-22T15:00:00.000Z');
+
+		const pieces = placementOf(60 * MINUTE, [bounds], sunday, TOKYO);
+		expect(pieces?.map((piece) => piece.start.toISOString())).toEqual(['2026-11-22T00:00:00.000Z']);
+	});
+
+	it('Timesheets: an approved Sunday locks the Sunday column', () => {
+		const timesheet = { status: ETimesheetStatus.APPROVED } as ITimeLog['timesheet'];
+		const approved = logOf('approved', MORNING_START, MORNING_END, { timesheet });
+		expect(approvedDayKeysOf([approved], TOKYO)).toEqual(new Set([SUNDAY]));
 	});
 
 	it("keeps the browser's days for a profile without a zone, as before", () => {

@@ -568,6 +568,7 @@ export function sheetEditingSourceOf(page: TimesheetsPageState): SheetEditingSou
 		tenantId: user?.tenantId,
 		organizationId: user?.employee?.organizationId,
 		userTimeZone: user?.timeZone,
+		dayZone: page.dayZone,
 		withEntryLabels: page.supportsEntryLabels
 	};
 }

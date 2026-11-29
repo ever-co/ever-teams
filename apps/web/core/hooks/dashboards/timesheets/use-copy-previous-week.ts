@@ -47,6 +47,8 @@ export interface CopyPreviousWeekInput {
 	logsScope: Omit<TimesheetPageLogsScope, 'isEnabled' | 'employeeIds'>;
 	/** Last week is read with each entry's own labels where the page reads them, so a copied row keeps them (#5368). */
 	withEntryLabels?: boolean;
+	/** The zone the sheet counts its days in (#5725): last week's cells are read by those days. */
+	dayZone?: string | null;
 	memberId: string | null;
 	days: ReadonlyArray<SheetDay>;
 	rows: ReadonlyArray<SheetRow>;
@@ -94,6 +96,7 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 	const [isReading, setIsReading] = useState(false);
 	const [pendingCopy, setPendingCopy] = useState<PendingCopy | null>(null);
 	const { sheetKey, period, logsScope, withEntryLabels = false, memberId, days, rows, draftRows } = input;
+	const { dayZone = null } = input;
 	const { dayLockOf, addRows, writes } = input;
 	const hasMember = Boolean(memberId);
 	const isAvailable = hasMember && isOneWeek(period);
@@ -133,7 +136,7 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 				return null;
 			}
 			const memberLogs = logs.filter((log) => memberIdOfLog(log) === memberId);
-			const previousSheet = weekSheetOf(memberLogs);
+			const previousSheet = weekSheetOf(memberLogs, dayZone);
 			return previousSheet.rows.map(previousRowOf);
 		} catch (error) {
 			const reasonKey = errorReasonKeyOf(error) as DottedLanguageObjectStringPaths;
@@ -142,7 +145,7 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 		} finally {
 			setIsReading(false);
 		}
-	}, [logsScope, memberId, period, queryClient, sheetKey, t, withEntryLabels]);
+	}, [dayZone, logsScope, memberId, period, queryClient, sheetKey, t, withEntryLabels]);
 
 	const copyRows = useCallback(async () => {
 		const previousRows = await readPreviousRows();

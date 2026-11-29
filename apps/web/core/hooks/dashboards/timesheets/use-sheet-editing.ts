@@ -6,6 +6,7 @@ import { useAtomValue } from 'jotai';
 import { useOrganizationProjectsQuery } from '@/core/hooks/organizations/projects/use-organization-projects-query';
 import { useMyRolePermissionsQuery } from '@/core/hooks/roles/use-my-role-permissions-query';
 import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
+import { dayKeyOfInstantIn } from '@/core/lib/utils/zoned-time';
 import type { Period } from '@/core/lib/utils/dashboard-period';
 import {
 	approvedDayKeysOf,
@@ -57,6 +58,8 @@ export interface SheetEditingSource {
 	organizationId: string | null | undefined;
 	/** The zone the page reads its logs in, as `timesheetPageLogsRequestOf` takes it. */
 	userTimeZone: string | null | undefined;
+	/** The zone the page counts its days in (#5725): the sheet's locks, today and new time follow it. */
+	dayZone?: string | null;
 	/**
 	 * The page reads each entry's own labels (#5368): the reads before a write ask them too, or a row keyed by its labels
 	 * would find none of its entries there, and time typed in it would be added on top of the time it shows.
@@ -124,7 +127,7 @@ export function useSheetEditing(source: SheetEditingSource, sheet: TimesheetShee
 	const { organizationProjects } = useOrganizationProjectsQuery();
 	const { myPermissions, isLoading: isLoadingPermissions } = useMyRolePermissionsQuery();
 	const { ownEmployeeId, hasOrganizationRole, period, periodLogs, hasPeriodLogs, isFiltered } = source;
-	const { tenantId, organizationId, userTimeZone, withEntryLabels = false } = source;
+	const { tenantId, organizationId, userTimeZone, withEntryLabels = false, dayZone = null } = source;
 
 	const memberId = sheet.member?.id ?? null;
 	const isOwnSheet = Boolean(memberId) && memberId === ownEmployeeId;
@@ -140,8 +143,8 @@ export function useSheetEditing(source: SheetEditingSource, sheet: TimesheetShee
 	const isLoading = !hasPeriodLogs || isLoadingPermissions;
 
 	const memberLogs = useMemo(() => logsOfMember(periodLogs, memberId), [memberId, periodLogs]);
-	const approvedDayKeys = useMemo(() => approvedDayKeysOf(memberLogs), [memberLogs]);
-	const todayKey = localDayKeyOf(new Date());
+	const approvedDayKeys = useMemo(() => approvedDayKeysOf(memberLogs, dayZone), [dayZone, memberLogs]);
+	const todayKey = dayKeyOfInstantIn(new Date(), dayZone);
 
 	const rules = useMemo<SheetEditRules>(
 		() => ({
@@ -210,7 +213,8 @@ export function useSheetEditing(source: SheetEditingSource, sheet: TimesheetShee
 		mayDeleteTime,
 		mayModifyTime,
 		readMemberLogs,
-		readSavedMemberLogs
+		readSavedMemberLogs,
+		dayZone
 	});
 	const sheetKey = sheetKeyOf(memberId, period);
 	const { rows: storedDraftRows, addRows, removeRow } = useSheetDraftRows(sheetKey);
@@ -254,6 +258,7 @@ export function useSheetEditing(source: SheetEditingSource, sheet: TimesheetShee
 		period,
 		logsScope,
 		withEntryLabels,
+		dayZone,
 		memberId,
 		days: sheet.days,
 		rows: sheet.sheet.rows,
