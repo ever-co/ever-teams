@@ -123,10 +123,13 @@ const mockUpdateActiveTask = jest.fn(async () => undefined);
 const mockUpdateTask = jest.fn();
 const mockSetActiveTask = jest.fn();
 const mockResolveBillable = jest.fn(async () => false);
+/** The bodies the heartbeats sent. */
+const mockHeartbeatBodies: unknown[] = [];
 /** The heartbeats sent, each answered with the status Gauzy has then. */
-const mockSyncTimer = jest.fn(async () => ({
-	data: { running: !!mockGauzy.lastLog?.isRunning, lastLog: mockGauzy.lastLog }
-}));
+const mockSyncTimer = jest.fn(async (heartbeat?: unknown) => {
+	mockHeartbeatBodies.push(heartbeat);
+	return { data: { running: !!mockGauzy.lastLog?.isRunning, lastLog: mockGauzy.lastLog } };
+});
 /** Gauzy's address verification status: `null` where the deployment verifies no address (its route answers 404). */
 const mockGetVerificationStatus = jest.fn();
 /** What the guard of the app shell says of the time a run went on without the app: still to be settled, or not. */
@@ -169,7 +172,7 @@ jest.mock('@/core/services/client/api/timers', () => ({
 			return mockStartTimer();
 		},
 		// The heartbeat, which a stop sends first too
-		syncTimer: () => mockSyncTimer()
+		syncTimer: (heartbeat: unknown) => mockSyncTimer(heartbeat)
 	}
 }));
 jest.mock('@/core/services/client/api/users/emails/email-verification.service', () => ({
@@ -1060,6 +1063,8 @@ describe('a run this tab started (#5695)', () => {
 	});
 
 	it('is remembered by the browser with the end the API gave it, its start, before any heartbeat', async () => {
+		// The tab closes before its first heartbeat lands
+		mockSyncTimer.mockImplementationOnce(() => new Promise(() => undefined));
 		const { pressStart } = renderTab();
 
 		const outcome = await pressStart();
@@ -1071,6 +1076,18 @@ describe('a run this tab started (#5695)', () => {
 			at: expect.any(Number),
 			stoppedAt: minutesAgo(0)
 		});
+	});
+
+	it('sends its first heartbeat as soon as the start lands, for that run, not a minute later', async () => {
+		mockSyncTimer.mockClear();
+		const { pressStart } = renderTab();
+
+		await pressStart();
+
+		expect(mockSyncTimer).toHaveBeenCalledTimes(1);
+		expect(mockSyncTimer).toHaveBeenCalledWith(
+			expect.objectContaining({ source: ETimeLogSource.TEAMS, timeLogId: 'log-new' })
+		);
 	});
 });
 
