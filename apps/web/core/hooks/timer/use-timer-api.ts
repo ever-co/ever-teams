@@ -853,6 +853,10 @@ export function useTimerApi({
 					!isEqual(timerStatus, res.data) &&
 					setTimerStatus(res.data);
 				onRequestLanded?.();
+				// The browser remembers the run it started, with the end the API gives it: until a heartbeat moves that end,
+				// the start is where the app last followed it, and a tab closed before then is treated as any closed tab
+				// (#5695). A run of a client that sends no heartbeat is never remembered here, so its age still proves nothing.
+				rememberHeartbeat(res.data?.lastLog);
 				// The labels this start sent are the running entry's now; one picked while it was on its way stays picked
 				store.set(timerLabelsState, (current) => current.filter((id) => !labelIdsToUse.includes(id)));
 				// Notes typed before this start are the notes of the entry it created, and of no entry found running later.

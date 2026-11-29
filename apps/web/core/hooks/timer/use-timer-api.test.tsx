@@ -1048,6 +1048,32 @@ describe('a heartbeat the API took', () => {
 	});
 });
 
+describe('a run this tab started (#5695)', () => {
+	beforeEach(() => {
+		mockGauzy.lastLog = null;
+		mockGauzy.isTrackingTime = false;
+		mockGauzy.statusReadFails = false;
+		mockGauzy.lastLogReadFails = false;
+		mockGauzy.statusReadHold = undefined;
+		mockUnfollowedTime.settled = null;
+		window.localStorage.clear();
+	});
+
+	it('is remembered by the browser with the end the API gave it, its start, before any heartbeat', async () => {
+		const { pressStart } = renderTab();
+
+		const outcome = await pressStart();
+
+		expect(outcome).toBe('started');
+		// A tab closed before the first heartbeat leaves a run the closed-tab rule then reads as followed up to its start
+		expect(JSON.parse(String(window.localStorage.getItem('ever-teams.timer.last-heartbeat')))).toEqual({
+			timeLogId: 'log-new',
+			at: expect.any(Number),
+			stoppedAt: minutesAgo(0)
+		});
+	});
+});
+
 describe('canRunTimer for an owner whose address is not verified (#5677)', () => {
 	beforeEach(() => {
 		mockGauzy.lastLog = null;

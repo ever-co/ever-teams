@@ -19,6 +19,7 @@ import {
 	dropUnfollowedTimeQuestion,
 	forgetHeartbeat,
 	inOneTabAtATime,
+	isRunEndSeenHere,
 	isUnfollowedTimeKept,
 	rememberHeartbeat,
 	rememberedHeartbeat,
@@ -110,6 +111,14 @@ function useStopAtLastHeartbeat() {
 
 type StopAtLastHeartbeat = ReturnType<typeof useStopAtLastHeartbeat>;
 
+/** Whether this browser saw the run with the end the API gives it: it sent that heartbeat, or started the run. */
+function isLastLogEndSeenHere(lastLog: ITimeLog | null | undefined): boolean {
+	if (!lastLog?.stoppedAt) {
+		return false;
+	}
+	return isRunEndSeenHere(lastLog, new Date(lastLog.stoppedAt).getTime(), rememberedHeartbeat());
+}
+
 /**
  * Stops a TEAMS timer that a closed tab left running, at its last heartbeat rather than now, so the time
  * after the tab closed is not credited. Resolves to true when the employee's last log was such a timer.
@@ -120,7 +129,8 @@ export function useStopStaleTeamsTimer() {
 	return useCallback(
 		async (employeeId: string) => {
 			const { lastLog, now } = await readLastLog(employeeId);
-			if (!isStaleTeamsTimer(lastLog, now)) return false;
+			const isEndSeenHere = isLastLogEndSeenHere(lastLog);
+			if (!isStaleTeamsTimer(lastLog, now, STALE_TIMER_THRESHOLD.value, isEndSeenHere)) return false;
 
 			await stopAtLastHeartbeat(lastLog, 'STALE_STOPPED_HINT');
 			return true;

@@ -99,6 +99,13 @@ describe('isStaleTeamsTimer', () => {
 		const desktopLog = { ...runningTeamsLog(heartbeat), source: ETimeLogSource.DESKTOP } as unknown as ITimeLog;
 		expect(isStaleTeamsTimer(desktopLog, heartbeat.getTime() + minutes(60), threshold)).toBe(false);
 	});
+
+	it('flags a run this browser started that had no heartbeat since, once older than the threshold (#5695)', () => {
+		const neverBeaten = runningTeamsLog(startedAt);
+
+		expect(isStaleTeamsTimer(neverBeaten, startedAt.getTime() + minutes(13), threshold, true)).toBe(true);
+		expect(isStaleTeamsTimer(neverBeaten, startedAt.getTime() + minutes(9), threshold, true)).toBe(false);
+	});
 });
 
 describe('canTrackTask', () => {
