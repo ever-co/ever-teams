@@ -29,6 +29,8 @@ import {
 } from '@/core/components/icons';
 import { TaskPropertyIcon } from '@/core/components/tasks/task-property-icon';
 import { CreateDailyPlanFormModal } from '@/core/components/features/daily-plan/create-daily-plan-form-modal';
+import { TaskDeleteFlow } from '@/core/components/tasks/delete/task-delete-flow';
+import { TaskDeleteMenuItem } from '@/core/components/tasks/delete/task-delete-menu-item';
 import { useTeamMemberMutations } from '@/core/hooks';
 import { useTaskMenuActions } from '@/core/hooks/tasks/use-task-menu-actions';
 import { usePlanTaskForDay } from '@/core/hooks/daily-plans/use-plan-task-for-day';
@@ -49,6 +51,7 @@ export function KanbanTaskMenu({ task, onRename }: Readonly<{ task: TTask; onRen
 	const t = useTranslations();
 	const [isOpen, setIsOpen] = useState(false);
 	const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
+	const [deleting, setDeleting] = useState<TTask | null>(null);
 	const { data: user } = useUserQuery();
 	const employeeId = user?.employee?.id ?? user?.employeeId ?? '';
 
@@ -72,6 +75,7 @@ export function KanbanTaskMenu({ task, onRename }: Readonly<{ task: TTask; onRen
 							employeeId={employeeId}
 							onRename={onRename}
 							onPlanSomeDay={() => setIsPlanModalOpen(true)}
+							onDelete={setDeleting}
 						/>
 					)}
 				</DropdownMenuContent>
@@ -86,6 +90,7 @@ export function KanbanTaskMenu({ task, onRename }: Readonly<{ task: TTask; onRen
 					chooseMember={true}
 				/>
 			)}
+			{deleting && <TaskDeleteFlow task={deleting} onClose={() => setDeleting(null)} />}
 		</>
 	);
 }
@@ -94,8 +99,15 @@ function KanbanTaskMenuItems({
 	task,
 	employeeId,
 	onRename,
-	onPlanSomeDay
-}: Readonly<{ task: TTask; employeeId: string; onRename: () => void; onPlanSomeDay: () => void }>) {
+	onPlanSomeDay,
+	onDelete
+}: Readonly<{
+	task: TTask;
+	employeeId: string;
+	onRename: () => void;
+	onPlanSomeDay: () => void;
+	onDelete: (task: TTask) => void;
+}>) {
 	const t = useTranslations();
 	const router = useRouter();
 	const { statuses, moveTask } = useKanbanBoardContext();
@@ -181,6 +193,7 @@ function KanbanTaskMenuItems({
 				<Copy />
 				{t('common.MAKE_A_COPY')}
 			</DropdownMenuItem>
+			<TaskDeleteMenuItem task={task} onDelete={onDelete} />
 		</>
 	);
 }

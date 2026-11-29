@@ -2,7 +2,8 @@
 
 import { useTranslations } from 'next-intl';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/core/components/common/tooltip';
-import { EVER_APP_ADD_URL } from '@/core/constants/config/ever-apps';
+import { EverStar } from '@/core/components/icons/ever-star';
+import { EVER_APP_ADD_URL, EVER_APPS, type EverApp } from '@/core/constants/config/ever-apps';
 import { useAppLauncher } from '@/core/hooks/common/use-app-launcher';
 import { useAppSwitcherPlacement } from '@/core/hooks/common/use-app-switcher-placement';
 import type { LauncherItem } from '@/core/lib/utils/app-launcher';
@@ -100,6 +101,36 @@ function AddAppTile({ href }: Readonly<{ href: string }>) {
 	);
 }
 
+/**
+ * The Ever mark turns at the head of the sidebar; with the rail drawn it moves here, to the rail's top, and the
+ * sidebar shows none (owner, 2026-11-28: one Ever figure, not two). Same gradient and pace as the sidebar's, on the
+ * tiles' 32 px box, and `motion-safe:` only. The mark stands for Ever Platform, whose tile the rail then leaves out
+ * (`railItems`).
+ */
+const RAIL_MARK_RECIPE = 'size-7 motion-safe:animate-[spin_9s_linear_infinite]';
+
+/** A same-tab link to Ever Platform, named by it; without a Platform link from the deployment, only the mark. */
+function EverMarkTile({ platform }: Readonly<{ platform: EverApp | undefined }>) {
+	const mark = <EverStar className={RAIL_MARK_RECIPE} />;
+	if (!platform?.url) {
+		return (
+			<span aria-hidden="true" className={RAIL_SLOT}>
+				{mark}
+			</span>
+		);
+	}
+	return (
+		<Tooltip>
+			<TooltipTrigger asChild delay={TOOLTIP_DELAY_MS}>
+				<a href={platform.url} aria-label={platform.name} className={cn(RAIL_SLOT, RAIL_LINK)}>
+					{mark}
+				</a>
+			</TooltipTrigger>
+			<RailTooltip label={platform.name} />
+		</Tooltip>
+	);
+}
+
 function RailTile({ item }: Readonly<{ item: LauncherItem }>) {
 	if (item.isCurrent) {
 		return <CurrentAppTile item={item} />;
@@ -127,6 +158,9 @@ export function AppRail() {
 			className={cn('hidden h-dvh shrink-0 flex-col overflow-y-auto pt-4 pb-2 md:flex', APP_RAIL_WIDTH_CLASS)}
 		>
 			<ul className="flex flex-col items-center gap-1">
+				<li className="mb-1 flex w-full justify-center">
+					<EverMarkTile platform={EVER_APPS.find((app) => app.id === 'platform')} />
+				</li>
 				{railItems.map((item) => (
 					<li key={item.key} className="relative flex w-full justify-center">
 						<RailTile item={item} />

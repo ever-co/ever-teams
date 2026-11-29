@@ -221,10 +221,7 @@ class TimeLogService extends APIService {
 		}
 	};
 
-	/**
-	 * The member's entries that overlap an interval. Saving manual time over them makes the API delete those
-	 * entries whole, so the dialogs ask this before they save.
-	 */
+	/** The member's existing entries that overlap the proposed interval. */
 	getTimeLogConflicts = async ({
 		employeeId,
 		startDate,

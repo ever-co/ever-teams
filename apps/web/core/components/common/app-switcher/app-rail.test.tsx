@@ -67,6 +67,22 @@ describe('the App Launcher rail', () => {
 		expect(rail.querySelector('[aria-current="page"]')?.textContent).toContain('Ever Teams');
 	});
 
+	it('starts with the turning Ever mark, a same-tab link to Ever Platform, whose tile is not repeated', () => {
+		const rail = renderRail();
+
+		const links = within(rail).getAllByRole('link');
+		const mark = within(rail).getByRole('link', { name: 'Ever Platform' });
+		expect(links[0]).toBe(mark);
+		expect(mark.getAttribute('href')).toBe('https://platform.example.com/');
+		expect(mark.hasAttribute('target')).toBe(false);
+		// The mark is the Ever star, turning only where motion is welcome, and no logo tile of Ever Platform.
+		const star = mark.querySelector('svg') as SVGElement;
+		expect(star.getAttribute('class')).toContain('motion-safe:animate-[spin_9s_linear_infinite]');
+		expect(mark.querySelector('img')).toBeNull();
+		expect(within(rail).getAllByRole('link', { name: 'Ever Platform' })).toHaveLength(1);
+		expect(rail.querySelector('img[src="/assets/ever-apps/platform.svg"]')).toBeNull();
+	});
+
 	it('ends with a "+" tile to Ever Platform\'s Add an app page, named by its tooltip text', () => {
 		const rail = renderRail();
 

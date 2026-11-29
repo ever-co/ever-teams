@@ -22,6 +22,7 @@ import { queryKeys } from '@/core/query/keys';
 import { useTranslations } from 'next-intl';
 import { useCacheInvalidation } from '../../common/use-cache-invalidation';
 import { storeLastOpenedTeamId } from '@/core/lib/auth/last-opened-team';
+import { noteTeamJustCreated } from '@/core/lib/auth/just-created-team';
 import { useSettings } from '../../users';
 import { toastMoment } from '@/core/components/common/toast-moment';
 import { UsersGroup } from '@/core/components/icons';
@@ -102,6 +103,8 @@ export function useCreateOrganizationTeam() {
 				const created = dt.find((t: TOrganizationTeam) => t.name === name);
 
 				if (created) {
+					// The cached team list predates it until the next read: the tab must not take that for a removal (#5686)
+					noteTeamJustCreated(created.id);
 					// 1. Update cookies first (no re-renders)
 					setActiveTeam(created);
 					// 2. Update team member status if needed (minimal re-render)

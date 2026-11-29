@@ -139,7 +139,7 @@ export function TaskDetailPageBand({ task }: Readonly<{ task: TTask }>) {
 			<span className="max-sm:hidden">
 				<TaskCopyLinkButton task={task} />
 			</span>
-			<TaskDetailActionsMenu task={task} />
+			<TaskDetailActionsMenu task={task} onDeleted={goBack} />
 		</div>
 	);
 }

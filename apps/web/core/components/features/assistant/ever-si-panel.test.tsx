@@ -150,10 +150,75 @@ describe('Ever SI panel', () => {
 	});
 
 	it('shows nothing while closed', () => {
-		renderPanel();
+		const store = createStore();
+		store.set(everSiPanelOpenAtom, false);
+		renderPanel(store);
 
 		expect(screen.queryByTestId('ever-si-body')).toBeNull();
 		expect(screen.queryByRole('separator')).toBeNull();
+	});
+
+	it('is open beside the page at the standard width before any choice, as after a first sign-in', () => {
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+		const store = renderPanel();
+
+		expect(screen.getByRole('complementary', { name: 'chatView.ASSISTANT' })).toBeTruthy();
+		expect(panelWidth()).toBe(`${EVER_SI_PANEL_WIDTH.default}px`);
+		// Open by default is not a choice: nothing is written until the person makes one.
+		expect(localStorage.getItem('ever-si-panel-open')).toBeNull();
+		expect(store.get(everSiPanelOpenAtom)).toBe(true);
+	});
+
+	it('waits for its button on the sidebar edge before any choice in a window narrower than 1280 px', () => {
+		const store = renderPanel();
+
+		expect(store.get(everSiPanelOpenAtom)).toBe(false);
+		expect(screen.queryByTestId('ever-si-body')).toBeNull();
+	});
+
+	it('waits for its row on a phone before any choice, where an open panel would cover the page', () => {
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+		mockSidebar.isMobile = true;
+
+		const store = renderPanel();
+
+		expect(store.get(everSiPanelOpenAtom)).toBe(false);
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it('follows the window before any choice: docked when wide, collapsed when narrowed, never a sheet by itself', () => {
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+		const store = renderPanel();
+		expect(screen.getByRole('complementary', { name: 'chatView.ASSISTANT' })).toBeTruthy();
+
+		// Narrowed to a phone's width: the default is closed there, so no sheet covers the page.
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+		mockSidebar.isMobile = true;
+		act(() => {
+			window.dispatchEvent(new Event('resize'));
+		});
+		expect(store.get(everSiPanelOpenAtom)).toBe(false);
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(screen.queryByTestId('ever-si-body')).toBeNull();
+
+		// Widened again: docked again, and still nothing stored as the person's choice.
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+		mockSidebar.isMobile = false;
+		act(() => {
+			window.dispatchEvent(new Event('resize'));
+		});
+		expect(screen.getByRole('complementary', { name: 'chatView.ASSISTANT' })).toBeTruthy();
+		expect(localStorage.getItem('ever-si-panel-open')).toBeNull();
+	});
+
+	it('keeps a remembered "closed" over the default', () => {
+		// A window wide enough to open by default, so the remembered choice is what keeps it closed.
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+		localStorage.setItem('ever-si-panel-open', 'false');
+		jest.isolateModules(() => {
+			const atoms = jest.requireActual<typeof import('./atoms/ever-si-panel.atom')>('./atoms/ever-si-panel.atom');
+			expect(createStore().get(atoms.everSiPanelOpenAtom)).toBe(false);
+		});
 	});
 
 	it('opens between the sidebar and the page at the remembered width, named Ever SI', () => {
@@ -438,8 +503,10 @@ describe("Ever SI's way back from the full page", () => {
 	it('leaves the panel closed under the full page for the visitors of a public team page', () => {
 		goTo('/en/assistant');
 
-		const store = renderPanel(createStore(), true);
+		renderPanel(createStore(), true);
 
-		expect(store.get(everSiPanelOpenAtom)).toBe(false);
+		// The visitor's browser keeps no choice of theirs: the full page writes nothing for them.
+		expect(localStorage.getItem('ever-si-panel-open')).toBeNull();
+		expect(screen.queryByTestId('ever-si-body')).toBeNull();
 	});
 });

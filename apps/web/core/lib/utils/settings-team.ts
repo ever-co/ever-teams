@@ -189,6 +189,23 @@ export function rosterWithout(roster: TeamRoster, employeeId: string): TeamRoste
 	return { memberIds, managerIds };
 }
 
+/**
+ * The team a member row belongs to. On All teams each row belongs to its own team, which need not be the active one;
+ * a member that names no team is a row of the active team. A team that is not loaded is no team: nothing is written
+ * to another one in its place.
+ */
+export function memberTeamOf(
+	member: TOrganizationTeamEmployee | undefined,
+	teams: readonly TOrganizationTeam[],
+	activeTeam: TOrganizationTeam | null
+): TOrganizationTeam | null {
+	const teamId = member?.organizationTeamId;
+	if (!teamId) {
+		return activeTeam;
+	}
+	return teams.find((team) => team.id === teamId) ?? null;
+}
+
 export function teamsWithRenamedMember(
 	teams: TOrganizationTeam[],
 	teamId: string,

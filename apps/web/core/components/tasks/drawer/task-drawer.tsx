@@ -71,7 +71,7 @@ function DrawerHeader({ task, onClose }: Readonly<{ task: TTask; onClose: () => 
 			<TaskFavoriteButton task={task} />
 			<TaskCopyLinkButton task={task} />
 			<OpenFullPageButton taskId={task.id} onClose={onClose} />
-			<TaskDetailActionsMenu task={task} />
+			<TaskDetailActionsMenu task={task} onDeleted={onClose} />
 			<span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
 			<CloseDrawerButton onClose={onClose} />
 		</header>
