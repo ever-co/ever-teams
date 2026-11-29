@@ -21,7 +21,8 @@ export async function POST(req: Request) {
 				installation_id,
 				setup_action
 			},
-			access_token
+			access_token,
+			{ keepsStatusOnError: true }
 		);
 
 		return $res(response);

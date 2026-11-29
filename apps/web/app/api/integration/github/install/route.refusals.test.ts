@@ -42,6 +42,14 @@ describe('POST /api/integration/github/install', () => {
 		expect(await response.json()).toEqual(FORBIDDEN);
 	});
 
+	it('keeps the status of a refusal whose body carries none', async () => {
+		mockInstall.mockResolvedValue({ data: { id: 'integration-1' } });
+
+		await POST(routeRequest(ROUTE, 'POST'));
+
+		expect(mockInstall).toHaveBeenCalledWith(expect.anything(), expect.anything(), { keepsStatusOnError: true });
+	});
+
 	it('answers 502 when the API gave no answer', async () => {
 		mockInstall.mockRejectedValue(new TypeError('fetch failed'));
 
