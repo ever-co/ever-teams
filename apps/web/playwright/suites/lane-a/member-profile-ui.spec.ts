@@ -181,7 +181,14 @@
  *    with the clock, so test 3 serves them at 09:10 and 14:20 — always two groups. Test 3.
  */
 import { expect, test, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN, mockRequests, signInAndVisit, type MockScenario, type StubRequest } from '../../helpers';
+import {
+	APP_ORIGIN,
+	browserDiffersFromUtc,
+	mockRequests,
+	signInAndVisit,
+	type MockScenario,
+	type StubRequest
+} from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 import type { Locator, Route } from '@playwright/test';
 
@@ -395,6 +402,9 @@ const statusOptions = async (page: Page) => {
 };
 
 const OWN = { scenario: { manager: true } satisfies MockScenario };
+const withTodaysPlan = () => ({
+	scenario: { ...OWN.scenario, planDate: new Intl.DateTimeFormat('en-CA').format(new Date()) }
+});
 
 // 1 — own profile: the band, the tabs, and every read the page sent.
 test('1 own profile: the band as printed, the tabs and which one is selected, and every read it sent', async ({
@@ -402,7 +412,7 @@ test('1 own profile: the band as printed, the tabs and which one is selected, an
 	fixture,
 	shield
 }) => {
-	const page = await app(`/profile/${fixture.ids.user}`, OWN);
+	const page = await app(`/profile/${fixture.ids.user}`, withTodaysPlan());
 
 	const band = flat(await page.locator('main').first().innerText());
 	console.log(`[profile] MEASURE band ${JSON.stringify(band)}`);
@@ -518,10 +528,13 @@ test('1 own profile: the band as printed, the tabs and which one is selected, an
 			await textsOf(page.getByRole('button', { name: /^(Keep UTC|Use )/ }))
 		)}`
 	);
-	await expect(page.getByRole('button', { name: 'Keep UTC' })).toHaveCount(1);
 	const browserZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
-	await expect(page.getByRole('button', { name: `Use ${browserZone}` })).toHaveCount(1);
-	await expect(await mainText(page)).toContain('Your profile uses UTC');
+	const noticeCount = (await browserDiffersFromUtc(page)) ? 1 : 0;
+	await expect(page.getByRole('button', { name: 'Keep UTC', exact: true })).toHaveCount(noticeCount);
+	await expect(page.getByRole('button', { name: `Use ${browserZone.replace(/_/g, ' ')}`, exact: true })).toHaveCount(
+		noticeCount
+	);
+	await expect(page.getByText(/^Your profile uses UTC/)).toHaveCount(noticeCount);
 	expect(consoleFindings(shield, [])).toEqual([]);
 	await expect(shield.pageErrors()).toEqual([]);
 });
@@ -884,7 +897,7 @@ test('5 Assigned and Unassigned: what each one lists, then the assign action and
 
 // 6 — Planned: the served plan's figures, then the tab with no plan at all.
 test('6 Planned: the served plan and its figures, then no plan at all', async ({ app, fixture }) => {
-	const page = await app(`/profile/${fixture.ids.user}`, OWN);
+	const page = await app(`/profile/${fixture.ids.user}`, withTodaysPlan());
 	await page
 		.getByRole('tab', { name: /^Planned/ })
 		.first()
@@ -1099,7 +1112,7 @@ test('8 The filter bar: a search and a status filter change the list and cause n
 
 // 9 — another member's profile as a manager, and one whose view is not shared.
 test('9 Another member as a manager, and one whose profile is not shared', async ({ app, fixture }) => {
-	const page = await app(`/profile/${fixture.ids.teammateUser}`, OWN);
+	const page = await app(`/profile/${fixture.ids.teammateUser}`, withTodaysPlan());
 	// `Stats <n>` is the month summary's `activeDays` (`page.tsx:155-157`), and that read is asynchronous with
 	// `retry:false`: reading the chips before it landed caught `Stats 0` where the served summary says 3. The band is
 	// waited for first, then the chips.
