@@ -160,6 +160,25 @@ describe('useTimerApi when the active task changes while a timer runs', () => {
 		expect(store.get(leftActiveTaskIdState)).toBeNull();
 	});
 
+	it("does not stop a TEAMS run when the active task becomes the run's own task (#5696)", async () => {
+		// This browser showed the task it had picked before the run started in another browser
+		const store = renderTimerOwner(task('task-b'), statusOn('task-a', true));
+
+		await settle(() => store.set(activeTeamTaskState, task('task-a')));
+
+		expect(mockStopTimer).not.toHaveBeenCalled();
+		expect(mockToastInfo).not.toHaveBeenCalled();
+	});
+
+	it("still stops it when the person switches from the run's task to another one after that", async () => {
+		const store = renderTimerOwner(task('task-b'), statusOn('task-a', true));
+		await settle(() => store.set(activeTeamTaskState, task('task-a')));
+
+		await settle(() => store.set(activeTeamTaskState, task('task-b')));
+
+		expect(mockStopTimer).toHaveBeenCalledTimes(1);
+	});
+
 	it('still stops it when another task is picked after the active task was emptied', async () => {
 		const store = renderTimerOwner(task('task-a'), statusOn('task-a', true));
 		await settle(() => store.set(activeTeamTaskState, null));
