@@ -29,10 +29,37 @@ export function setSignupTeamCookie(response: NextResponse, team: string, secure
 
 export const SIGNUP_TIME_ZONE_COOKIE = 'ever-teams-signup-time-zone';
 
-export function setSignupTimeZoneCookie(response: NextResponse, sentTimeZone: unknown, secure: boolean): void {
+interface KeptSignupZone {
+	email: string;
+	zone: string;
+}
+
+function emailKeyOf(email: string): string {
+	return email.trim().toLowerCase();
+}
+
+function parseKeptZone(kept: string | undefined): KeptSignupZone | undefined {
+	if (!kept) return undefined;
+	try {
+		const parsed = JSON.parse(kept);
+		if (typeof parsed?.email !== 'string' || typeof parsed?.zone !== 'string') return undefined;
+		return { email: parsed.email, zone: parsed.zone };
+	} catch {
+		return undefined;
+	}
+}
+
+/** The zone is kept with the e-mail of the sign-up it belongs to: another sign-up in this browser never gets it. */
+export function setSignupTimeZoneCookie(
+	response: NextResponse,
+	email: string,
+	sentTimeZone: unknown,
+	secure: boolean
+): void {
 	const zone = signupZoneNameOf(sentTimeZone);
 	if (!zone) return;
-	response.cookies.set(SIGNUP_TIME_ZONE_COOKIE, zone, {
+	const kept = JSON.stringify({ email: emailKeyOf(email), zone });
+	response.cookies.set(SIGNUP_TIME_ZONE_COOKIE, kept, {
 		httpOnly: true,
 		sameSite: 'lax',
 		secure,
@@ -41,9 +68,12 @@ export function setSignupTimeZoneCookie(response: NextResponse, sentTimeZone: un
 	});
 }
 
-export function readSignupTimeZone(req: Request): string | undefined {
-	const kept = requestCookies(req).get(SIGNUP_TIME_ZONE_COOKIE);
-	const zone = signupZoneNameOf(kept);
+export function readSignupTimeZone(req: Request, email: string): string | undefined {
+	const kept = parseKeptZone(requestCookies(req).get(SIGNUP_TIME_ZONE_COOKIE));
+	if (!kept) return undefined;
+	const isSameSignup = kept.email === emailKeyOf(email);
+	if (!isSameSignup) return undefined;
+	const zone = signupZoneNameOf(kept.zone);
 	if (!zone) return undefined;
 	return zone;
 }
@@ -66,6 +96,7 @@ export async function finishSignupWorkspace(input: {
 	userId?: string;
 	timezone?: string;
 }) {
+	const keptZone = readSignupTimeZone(input.req, input.email);
 	const result = await provisionEverIdWorkspace({
 		req: input.req,
 		response: input.response,
@@ -74,11 +105,13 @@ export async function finishSignupWorkspace(input: {
 		fallbackUserId: input.userId,
 		team: readSignupTeam(input.req),
 		timezone: input.timezone,
-		profileTimeZone: readSignupTimeZone(input.req)
+		profileTimeZone: keptZone
 	});
 	if (result === 'ok') {
 		input.response.cookies.delete(SIGNUP_TEAM_COOKIE);
-		input.response.cookies.delete(SIGNUP_TIME_ZONE_COOKIE);
+		if (keptZone) {
+			input.response.cookies.delete(SIGNUP_TIME_ZONE_COOKIE);
+		}
 	}
 	return result;
 }

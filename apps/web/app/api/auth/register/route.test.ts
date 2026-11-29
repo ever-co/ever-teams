@@ -647,7 +647,8 @@ describe('POST /api/auth/register — the time zone of the new profile (#5687)',
 		const res = await POST(post(berlinBody));
 
 		expect(res.status).toBe(201);
-		expect(res.headers.get('set-cookie')).toContain('ever-teams-signup-time-zone=Europe%2FBerlin');
+		const keptValue = res.headers.get('set-cookie')?.match(/ever-teams-signup-time-zone=([^;]+)/)?.[1] ?? '{}';
+		expect(JSON.parse(decodeURIComponent(keptValue))).toEqual({ email: 'e2e@example.com', zone: 'Europe/Berlin' });
 		expect(mockRequests.updateUserAvatarRequest).not.toHaveBeenCalled();
 	});
 
