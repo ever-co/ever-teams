@@ -14,6 +14,7 @@ import {
 } from '@/core/stores';
 import { queryKeys } from '@/core/query/keys';
 import { LAST_WORKSPACE_AND_TEAM } from '@/core/constants/config/constants';
+import { forgetTeamJustCreated, noteTeamJustCreated } from '@/core/lib/auth/just-created-team';
 
 let mockUserId = 'user-a';
 
@@ -443,5 +444,72 @@ describe('the team switch when the browser refuses its storage', () => {
 		expect(mockCookieModule.setActiveTeamIdCookie).toHaveBeenCalledWith('team-b');
 		expect(mockCookieModule.setOrganizationIdCookie).toHaveBeenCalledWith('organization-b');
 		expect(mockSyncTokenOrganization).toHaveBeenCalledWith('organization-b');
+	});
+});
+
+/**
+ * Kofi creates Juniper Hall from the team menu while on Cedar Room (#5686). The team list cached before the creation
+ * does not hold Juniper Hall yet; read then, it put Cedar Room back and saved it as his last team.
+ */
+describe('a team just created, missing from a list read before its creation', () => {
+	const CEDAR_ROOM = {
+		id: 'team-cedar',
+		name: 'Cedar Room',
+		organizationId: 'organization-a',
+		tenantId: 'tenant-a',
+		members: [],
+		projects: []
+	};
+
+	function renderShellOwner(activeTeamId: string) {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const store = createStore();
+		store.set(organizationTeamsState, []);
+		store.set(activeTeamIdState, activeTeamId);
+		const wrapper = ({ children }: PropsWithChildren) => (
+			<QueryClientProvider client={client}>
+				<Provider store={store}>{children}</Provider>
+			</QueryClientProvider>
+		);
+		const view = renderHook(
+			() =>
+				useOrganizationTeamsQuery({
+					scope: {
+						tenantId: 'tenant-a',
+						organizationId: 'organization-a',
+						userId: 'user-a',
+						accessToken: 'token-a'
+					}
+				}),
+			{ wrapper }
+		);
+		return { store, view };
+	}
+
+	beforeEach(() => {
+		jest.clearAllMocks();
+		mockUserId = 'user-a';
+		forgetTeamJustCreated();
+		mockGetOrganizationTeams.mockImplementation(async () => ({ data: { items: [CEDAR_ROOM], total: 1 } }));
+	});
+
+	afterEach(() => {
+		forgetTeamJustCreated();
+		mockGetOrganizationTeams.mockImplementation(async () => ({ data: { items: [], total: 0 } }));
+	});
+
+	it('keeps the new team active', async () => {
+		noteTeamJustCreated('team-juniper');
+		const { store, view } = renderShellOwner('team-juniper');
+
+		await waitFor(() => expect(view.result.current.teams).toHaveLength(1));
+
+		expect(store.get(activeTeamIdState)).toBe('team-juniper');
+	});
+
+	it('still moves to a listed team when the active one is gone and was not created here (#5120)', async () => {
+		const { store } = renderShellOwner('team-gone');
+
+		await waitFor(() => expect(store.get(activeTeamIdState)).toBe('team-cedar'));
 	});
 });

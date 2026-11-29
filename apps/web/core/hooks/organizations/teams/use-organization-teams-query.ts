@@ -21,6 +21,7 @@ import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import isEqual from 'lodash/isEqual';
 import { readLastOpenedTeamId, storeLastOpenedTeamId } from '@/core/lib/auth/last-opened-team';
+import { isTeamJustCreated } from '@/core/lib/auth/just-created-team';
 import { organizationTeamService } from '@/core/services/client/api/organizations/teams';
 import { useFirstLoad } from '../../common/use-first-load';
 import { useSyncRef } from '../../common/use-sync-ref';
@@ -346,6 +347,10 @@ export function useOrganizationTeamsQuery(options: UseOrganizationTeamsQueryOpti
 		// its timer (#5120). At startup, or once its team is gone, the cookie still picks the team.
 		const keepsOwnTeam = latestTeams.some((team) => team.id === activeTeamIdRef.current);
 		if (keepsOwnTeam) return;
+		// A team this tab just created is missing from a list read before its creation, not removed: the next read
+		// holds it. Falling back here put the previous team back and saved it as the last one (#5686)
+		const waitsForCreatedTeam = isTeamJustCreated(activeTeamIdRef.current);
+		if (waitsForCreatedTeam) return;
 		let selectedId = getActiveTeamIdCookie();
 		if (!selectedId) selectedId = readLastOpenedTeamId() || '';
 		if (!selectedId) selectedId = user?.lastTeamId || '';
