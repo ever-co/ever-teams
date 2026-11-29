@@ -3,7 +3,7 @@
  * and the Delete entry and flow, which say which task they act on. Used from `jest.mock` factories through
  * `jest.requireActual('@/test/doubles/task-menu-doubles')`.
  */
-import { createContext, useContext, type ReactNode } from 'react';
+import { cloneElement, createContext, isValidElement, useCallback, useContext, type ReactNode } from 'react';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
 
 const OpenMenu = createContext<() => void>(() => undefined);
@@ -16,7 +16,8 @@ function MenuDouble({
 	children,
 	onOpenChange
 }: Readonly<{ children?: ReactNode; onOpenChange?: (open: boolean) => void }>) {
-	return <OpenMenu.Provider value={() => onOpenChange?.(true)}>{children}</OpenMenu.Provider>;
+	const open = useCallback(() => onOpenChange?.(true), [onOpenChange]);
+	return <OpenMenu.Provider value={open}>{children}</OpenMenu.Provider>;
 }
 
 function TriggerDouble({
@@ -25,9 +26,10 @@ function TriggerDouble({
 	...props
 }: Readonly<{ children?: ReactNode; asChild?: boolean; 'aria-label'?: string; className?: string }>) {
 	const open = useContext(OpenMenu);
-	// With `asChild` the child is the button itself
-	if (asChild) {
-		return <div onClick={open}>{children}</div>;
+	// With `asChild` the child is the button itself: it opens the menu
+	const isOwnButton = asChild && isValidElement<{ onClick?: () => void }>(children);
+	if (isOwnButton) {
+		return cloneElement(children, { onClick: open });
 	}
 	return (
 		<button type="button" {...props} onClick={open}>
@@ -75,11 +77,11 @@ export const taskDeleteFlowDouble = {
 			onClose();
 		};
 		return (
-			<div role="dialog" aria-label={`deleting ${task.id}`}>
+			<dialog open aria-label={`deleting ${task.id}`}>
 				<button type="button" onClick={() => finishDelete()}>
 					done
 				</button>
-			</div>
+			</dialog>
 		);
 	}
 };
