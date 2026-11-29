@@ -1098,7 +1098,8 @@ const PLAN_EXPECTED_SECONDS = 8 * 3600;
  * `DRAG.FUTURE` copy instead of doing the move this file is measuring (`placementLimitOf` = now, since the mock's
  * organization names no `futureDateAllowed`, `timesheet-sheet-edit.ts:558-567`).
  */
-const dragDayOffset = () => Math.min(mondayOffset() + 6, -1);
+// Wednesday of the previous week and its left neighbour are always visible, past days.
+const dragDayOffset = () => mondayOffset() - 5;
 const weekStartOf = (date: Date) => {
 	const index = (date.getDay() + 6) % 7;
 	const day = new Date(date);
@@ -1200,10 +1201,13 @@ const emptyServedFor = (): ServedState => ({
 
 const SPLIT_TRACKED_ID = 'own-tracked';
 const SPLIT_SHORT_ID = 'own-short';
+const SLOT_MS = 10 * 60_000;
+const shortTrackedStart = (day: number) => new Date(Math.ceil(at(day, 9).getTime() / SLOT_MS) * SLOT_MS + 60_000);
 
 /** The entry the split runs on, a tracked entry of the same day, and (for the slot rule) an 8-minute tracked entry. */
 const splitServedFor = (fixture: FixtureIds): ServedState => {
 	const day = dragDayOffset();
+	const shortStart = shortTrackedStart(day);
 	return {
 		logs: [
 			logOf({
@@ -1240,15 +1244,15 @@ const splitServedFor = (fixture: FixtureIds): ServedState => {
 				project: { id: 'suite-project-2', name: 'Suite Second Project', color: '#f97316' },
 				fixture
 			}),
-			// 09:01–09:09 holds no whole 10-minute mark, the case `calendar-split.test.ts:130` pins
+			// Start a minute after a server slot. The next mark lies beyond this eight-minute entry.
 			logOf({
 				id: SPLIT_SHORT_ID,
 				employeeId: fixture.ids.employee,
 				userId: fixture.ids.user,
 				fullName: fixture.names.user,
 				offset: day,
-				startHour: 9,
-				startMinute: 1,
+				startHour: shortStart.getHours(),
+				startMinute: shortStart.getMinutes(),
 				seconds: 480,
 				status: 'PENDING',
 				isBillable: true,
@@ -1550,6 +1554,10 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		expect(api.reads(LOGS_PATH).length).toBe(readsLeaving);
 
 		/* `Today` names the week the run runs in, whatever day that run happens on */
+		await rangeGroupOf(page)
+			.getByRole('button', { name: PREVIOUS('week'), exact: true })
+			.click();
+		await expect(rangeHeadingOf(page).first()).toHaveText(previous);
 		await rangeGroupOf(page).getByRole('button', { name: C.TODAY, exact: true }).click({ timeout: 15_000 });
 		await expect(rangeHeadingOf(page).first()).toHaveText(current);
 		expect(await metaLineOf(page).textContent()).toContain(
@@ -2010,8 +2018,11 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		// reused the manual entry's probe instead of posting its own
 		expect(api.callsTo(SPLIT_PATH_OF(SPLIT_TRACKED_ID))).toHaveLength(1);
 		const splitAt = String(trackedSent?.body?.splitAt ?? '');
-		// the mark it landed on is a whole 10-minute mark of the entry's own day
-		expect([at(day, 14, 10).toISOString(), at(day, 14, 20).toISOString()]).toContain(splitAt);
+		const splitMs = Date.parse(splitAt);
+		const midpoint = trackedFrom.getTime() + 45 * 60_000;
+		const offsetInSlot = midpoint % SLOT_MS;
+		expect(splitMs % SLOT_MS).toBe(0);
+		expect(Math.abs(splitMs - midpoint)).toBe(Math.min(offsetInSlot, SLOT_MS - offsetInSlot));
 		expect(api.writes().filter((write) => write.method === 'PUT')).toEqual([]);
 		await expect
 			.poll(() => entryLabels(page), { timeout: 40_000 })
@@ -2129,8 +2140,8 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		await showWeekOf(page, day);
 
 		/* an 8-minute tracked entry holds no whole 10-minute mark, and the copy it is given says "too short" — finding 6, measured and untagged */
-		const shortFrom = at(day, 9, 1);
-		const shortTo = at(day, 9, 9);
+		const shortFrom = shortTrackedStart(day);
+		const shortTo = new Date(shortFrom.getTime() + 8 * 60_000);
 		await openSplitOn(page, 'Suite short task');
 		const refused = await textOf(dialogOf(page));
 		measure('no-slot split refused', refused);
@@ -2422,18 +2433,23 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 
 	test('13 · the day panel, the served plan on it, and the week grid opening a day', async ({ page, fixture }) => {
 		test.setTimeout(420_000);
-		// no served time anywhere: the run's own day then holds only the mock's fixture plan, on any weekday
+		const today = at(0, 12, 0);
 		await serveCalendarApi(page, emptyServedFor());
 		await signInAndVisit(page, fixture, PAGE_PATH, {
-			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+			scenario: {
+				extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION],
+				planDate: localDayKeyOf(today)
+			}
 		});
 		await expect(metaLineOf(page)).toBeVisible({ timeout: 60_000 });
 
 		/* the month cell for the run's own day: the mock's fixture plan covers it, no time does */
-		const today = at(0, 12, 0);
 		const dayPanel = page.locator('[data-slot=sheet-content]:visible');
 		await page.getByRole('button', { name: monthCellLabelOf(today, 0), exact: true }).click({ timeout: 15_000 });
 		await expect.poll(() => dayPanel.count(), { timeout: 40_000 }).toBe(1);
+		await expect(dayPanel.getByRole('region', { name: CAL.PLAN_TITLE, exact: true })).toContainText(
+			fixture.names.task
+		);
 		const panelText = await textOf(dayPanel);
 		measure('day panel', panelText);
 		expect(panelText).toContain(shortDayLabelOf(today));

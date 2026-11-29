@@ -417,14 +417,14 @@ const WEEKDAY_INDEX: Record<string, number> = {
 	Saturday: 6
 };
 /** The week `thisWeekOf` builds (`use-manual-time-edits-report.ts:59-61`): Monday 00:00 … Sunday 23:59:59.999 **in the profile zone**. */
-const weekOfZone = (zone: string, weeksFromNow = 0) => {
+const weekOfZone = (zone: string, weeksFromNow = 0, reference = new Date()) => {
 	const parts = new Intl.DateTimeFormat('en-US', {
 		timeZone: zone,
 		weekday: 'long',
 		year: 'numeric',
 		month: '2-digit',
 		day: '2-digit'
-	}).formatToParts(new Date());
+	}).formatToParts(reference);
 	const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value ?? '';
 	const today = new Date(`${part('year')}-${part('month')}-${part('day')}T12:00:00Z`);
 	const sinceMonday = (WEEKDAY_INDEX[part('weekday')] + 6) % 7;
@@ -2401,29 +2401,28 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		await expect(metaLine(page)).toHaveText(
 			`${periodTextOf(week.from, week.to, 'UTC')} · ${durationOf(26100)} · ${copy(T.MEMBER_COUNT, { count: 2 })}`
 		);
-		// `Next period` steps forward over every whole week between the served one and the opened one reach the week the
-		// entry was written in. There it is the only log of the period, on **today** at the placement hour
-		// (`PLACEMENT_START_HOUR`), in a day group of its own named Today.
+		// The report groups in UTC. The saved local morning can fall in a different UTC week from the current instant.
 		const periodGroup = page.getByRole('group', { name: PERIOD.LABEL, exact: true });
-		const thisWeek = weekOfZone('UTC');
-		for (let step = weeksForwardOf(week, thisWeek); step > 0; step -= 1) {
+		const savedAt = new Date(String(write?.body?.startedAt));
+		const savedWeek = weekOfZone('UTC', 0, savedAt);
+		for (let step = weeksForwardOf(week, savedWeek); step > 0; step -= 1) {
 			await periodGroup.getByRole('button', { name: PERIOD.NEXT, exact: true }).click({ timeout: 15_000 });
 		}
 		await expect
 			.poll(() => api.reads(LOGS_PATH).at(-1)?.params['startDate'], { timeout: 30_000 })
-			.toBe(thisWeek.from);
+			.toBe(savedWeek.from);
 		await expect(logRows(page)).toHaveCount(1, { timeout: 20_000 });
 		await expect(metaLine(page)).toHaveText(
-			`${periodTextOf(thisWeek.from, thisWeek.to, 'UTC')} · ${durationOf(5400)} · ${copy(T.MEMBER_COUNT, { count: 1 })}`
+			`${periodTextOf(savedWeek.from, savedWeek.to, 'UTC')} · ${durationOf(5400)} · ${copy(T.MEMBER_COUNT, { count: 1 })}`
 		);
-		const todayRow = table(page)
+		const savedRow = table(page)
 			.locator('[role=row]')
 			.filter({
-				has: page.getByRole('checkbox', { name: copy(T.SELECT_DAY, { day: dayLabelOf(new Date(), 'UTC') }) })
+				has: page.getByRole('checkbox', { name: copy(T.SELECT_DAY, { day: dayLabelOf(savedAt, 'UTC') }) })
 			});
-		await expect(todayRow).toHaveCount(1);
-		await expect(todayRow).toContainText(durationOf(5400));
-		report('today day row', await cellsOf(todayRow.first()));
+		await expect(savedRow).toHaveCount(1);
+		await expect(savedRow).toContainText(durationOf(5400));
+		report('saved day row', await cellsOf(savedRow.first()));
 	});
 
 	// ------------------------------------------------- 10b who is offered Add time at all
@@ -2676,7 +2675,11 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 				employeeIds: queryValuesOf(call.search, 'employeeIds')
 			}))
 		);
-		const savedRead = api.reads(LOGS_PATH).find((call) => call.params['timeZone'] === browserZone);
+		const savedRead = api.calls
+			.slice(callsBeforeWrite)
+			.find(
+				(call) => call.method === 'GET' && call.path === LOGS_PATH && call.params['timeZone'] === browserZone
+			);
 		report('sheet write-time read', savedRead?.params);
 		expect(savedRead, `no read named the browser zone ${browserZone}`).toBeTruthy();
 		expect(

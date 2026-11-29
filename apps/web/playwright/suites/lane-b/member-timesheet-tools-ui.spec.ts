@@ -22,7 +22,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * the store-backed `serveTimesheetApi`, the `Intl` date builders, the restated CORS, the copy-key reader and the
  * console helpers — is copied here, not imported, with three additions: `ServedWeeks` (two served weeks, because
  * `Copy last week` reads the week *behind* the shown one), `openedWeekOf` / `futureWeekOf` (the week the page opens
- * on, and the whole week after it), and `stepWeeksTo` — whole `Next / Previous period` steps in either direction,
+ * on, and a whole future week), and `stepWeeksTo` — whole `Next / Previous period` steps in either direction,
  * proved per view because a period step is not always followed by a read (finding 22).
  *
  * ## The eight things asked for, and the ten tests they became
@@ -71,7 +71,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * options the page uses. `openedWeekOf()` is the week the page opens on (`initialPeriodFor`,
  * `use-timesheets-page.ts:158-162`, named in the profile zone, and the mock profile is `timeZone: 'UTC'`,
  * `mock-gauzy-server.mjs:94`) — the one test 5 saves into, because `Add another period` places both intervals in the
- * member's own today. `futureWeekOf()` is the week *after* that, so all seven of its days are a day after today on a
+ * member's own today. `futureWeekOf()` is two weeks ahead, so all seven of its days are after today on a
  * Monday as on a Sunday: that is the week test 8 measures `LOCK_FUTURE` on, and its served `future-mon` log is what
  * keeps a row there to lock. The opened week's own future days are counted from the browser's today rather than
  * assumed (`afterToday.length`), because on a Sunday there are none. `Add row` is measured two whole weeks further
@@ -920,8 +920,8 @@ const servedWeeks = (): ServedWeeks => {
 };
 /** The week the page opens on: `initialPeriodFor` names it in the profile zone, and the mock profile is UTC. */
 const openedWeekOf = () => weekOfZone('UTC');
-/** The whole week after the opened one: every day of it is a day after today, on any weekday. */
-const futureWeekOf = () => shiftWeek(weekOfZone('UTC'), 1);
+/** Two UTC weeks ahead leaves the whole fixture in the future even when local Monday starts before UTC Monday. */
+const futureWeekOf = () => shiftWeek(openedWeekOf(), 2);
 
 /* Every served task title is named here once and used by `servedLogs` and by the assertions alike. */
 const GROUP_TASK_TITLE = 'Suite group task';
@@ -941,7 +941,7 @@ const servedLogs = (fixture: Fixture, weeks: ServedWeeks): ServedLog[] => {
 	const shown = dayKeysOf(weeks.shown);
 	const last = dayKeysOf(weeks.last);
 	const opened = dayKeysOf(weekOfZone('UTC'));
-	const future = dayKeysOf(shiftWeek(weekOfZone('UTC'), 1));
+	const future = dayKeysOf(futureWeekOf());
 	const logOf = (options: {
 		id: string;
 		employeeId: string;
@@ -2213,11 +2213,12 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		);
 
 		// the opened week: its days up to today keep their input, its days after today carry the future lock
-		await stepWeeksTo(page, api, weeks.shown, openedWeekOf(), provedOnSheet(sheet, browserZone));
-		const openedDays = dayKeysOf(openedWeekOf());
-		const todayKey = zoneDayKeyOf(new Date(), browserZone);
+		const opened = openedWeekOf();
+		await stepWeeksTo(page, api, weeks.shown, opened, provedOnSheet(sheet, browserZone));
+		const openedDays = dayKeysOf(opened);
+		const todayKey = zoneDayKeyOf(new Date(await page.evaluate(() => Date.now())), browserZone);
 		const afterToday = openedDays.filter((dayKey) => dayKey > todayKey);
-		report('the opened week', { fromKey: openedWeekOf().fromKey, todayKey, daysAfterToday: afterToday });
+		report('the opened week', { fromKey: opened.fromKey, todayKey, daysAfterToday: afterToday });
 		const openedLocks = lockedDayColumns(page, fixture.names.user, T.SHEET.EDIT.LOCK_FUTURE);
 		await expect(openedLocks).toHaveCount(afterToday.length, { timeout: 20_000 });
 		await expect(openedLocks.locator('input')).toHaveCount(0);
@@ -2229,14 +2230,14 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 				)
 			).toHaveCount(0);
 		}
-		// up to and including today the same row keeps its input, named by SHEET.EDIT.CELL_INPUT
+		// On a local Sunday evening the displayed UTC week may already start on Monday.
 		await expect(sheetCellInput(page, fixture.names.user, fixture.names.task, todayKey, browserZone)).toHaveCount(
-			1
+			openedDays.includes(todayKey) ? 1 : 0
 		);
 
-		// the whole week after the opened one: all seven of its days are after today, on any weekday
+		// all seven days of the future fixture carry the future lock
 		const future = futureWeekOf();
-		await stepWeeksTo(page, api, openedWeekOf(), future, provedOnSheet(sheet, browserZone));
+		await stepWeeksTo(page, api, opened, future, provedOnSheet(sheet, browserZone));
 		// one served log sits on that week's Monday, so the shape finding 12 measured repeats: the empty cells of
 		// the six other days carry `LOCK_FUTURE` on the cell, and Monday carries it on the entries button of the
 		// filled cell (`-measure-3.log`: 6 cells, and the seventh column was the button).

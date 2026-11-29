@@ -397,18 +397,21 @@ const dayText = (offsetDays: number) => dayTextOfKey(dayKey(offsetDays));
  */
 const december31Text = () => dayTextOfKey(`${new Date().getFullYear()}-12-31`);
 /**
- * `formatPeriod` for two days of the current year (`dashboard-period.ts:147-164`, no year because both days are in
- * the current year, `:149-151`): it calls `dayFormat.formatRange` (`:156`) with exactly the options
- * `yearFormatOptions` returns (`:159-164`). The separator is collapsed to single spaces on purpose: Node's ICU puts
+ * The browser omits the year when both dates are in the current year (`dashboard-period.ts:147-164`).
+ * The separator is collapsed to single spaces on purpose: Node's ICU puts
  * U+2009 THIN SPACE on each side of the U+2013 EN DASH, the browser puts U+0020 SPACE there, and the text this file
  * reads is the browser's — measured in `s3-lane-b-savedreports-probe-1.log` line 5 (`Beta fixed Nov 14 – 21`,
  * U+0020 U+2013 U+0020) against that run's line 67/68 diff (U+2009 U+2013 U+2009 on the Node side). The month and day
  * content stays what `formatRange` produces, so it is still locale- and zone-correct.
  */
-const periodRangeText = (fromOffset: number, toOffset: number) =>
-	new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' })
-		.formatRange(dayOf(fromOffset), dayOf(toOffset))
+const reportReferenceDate = new Date(2026, 2, 4, 12);
+const periodRangeText = (startDate: string, endDate: string) => {
+	const currentYear = String(reportReferenceDate.getFullYear());
+	const showYear = !startDate.startsWith(currentYear + '-') || !endDate.startsWith(currentYear + '-');
+	return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: showYear ? 'numeric' : undefined })
+		.formatRange(new Date(`${startDate}T12:00:00`), new Date(`${endDate}T12:00:00`))
 		.replace(/\s+/g, ' ');
+};
 /** `localDayKeyOf` (`core/lib/utils/dashboard-export.ts:90-95`): the day key of an instant, in the machine's own zone. */
 const localDayKeyOf = (date: Date) =>
 	`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -775,9 +778,9 @@ const listRead = (organizationId: string) => `GET ${REPORTS_ROUTE}?organizationI
 const consolePath = (path: string) => path.replace(/^\/api/, '');
 const NIL_CONSOLE_PATH = consolePath(NIL_REPORT_PATH);
 
-const bootServed = async (page: Page, fixture: BootstrapFixture, script: ServedScript) => {
+const bootServed = async (page: Page, fixture: BootstrapFixture, script: ServedScript, path = APP_REPORTS_PATH) => {
 	const served = await serveSavedReports(page, script);
-	await signInAndVisit(page, fixture, APP_REPORTS_PATH);
+	await signInAndVisit(page, fixture, path);
 	await expect(menuButton(page)).toBeVisible();
 	await expect(saveButton(page)).toBeVisible();
 	await expect(shareButton(page)).toBeVisible();
@@ -839,15 +842,17 @@ test('2 a served list over two pages: both reads, the rows in served order, what
 	page,
 	fixture
 }) => {
+	const fixedPeriod = { startDate: '2026-02-24', endDate: '2026-03-03' };
 	const served = await bootServed(page, fixture, {
 		pageSize: 2,
 		reports: [
 			reportOf('alpha', 'Alpha month', { periodRule: 'lastMonth' }),
-			reportOf('beta', 'Beta fixed', { periodRule: null, startDate: dayKey(-12), endDate: dayKey(-5) }),
+			reportOf('beta', 'Beta fixed', { periodRule: null, ...fixedPeriod }),
 			reportOf('gamma', 'Gamma week', { periodRule: 'thisWeek' })
 		]
 	});
 	await expect.poll(() => served.countOf('GET', REPORTS_ROUTE)).toBe(2);
+	await page.clock.setFixedTime(reportReferenceDate);
 	await openMenu(page);
 	const rows = (await page.getByRole('menuitem').allInnerTexts()).map(flat);
 	report('twoPages', { shapes: served.shapes(), rows, menuText: await menuText(page) });
@@ -857,7 +862,7 @@ test('2 a served list over two pages: both reads, the rows in served order, what
 	]);
 	expect(rows).toEqual([
 		`Alpha month ${C.LAST_MONTH}`,
-		`Beta fixed ${periodRangeText(-12, -5)}`,
+		`Beta fixed ${periodRangeText(fixedPeriod.startDate, fixedPeriod.endDate)}`,
 		`Gamma week ${C.THIS_WEEK}`
 	]);
 	for (const name of ['Alpha month', 'Beta fixed', 'Gamma week']) {
@@ -870,7 +875,8 @@ test('3 saving the current view: the name form, its two checks, then the POST bo
 	page,
 	fixture
 }) => {
-	const served = await bootServed(page, fixture, { reports: [] });
+	// Last month has distinct bounds even on Sundays, when Last 7 days and This week coincide.
+	const served = await bootServed(page, fixture, { reports: [] }, `${APP_REPORTS_PATH}?period=lastMonth`);
 	await openSavePopover(page);
 
 	const field = nameField(page);
@@ -923,7 +929,7 @@ test('3 saving the current view: the name form, its two checks, then the POST bo
 	});
 	// `savedReportInputOf` (`saved-report.ts:127-138`) plus the ids the hook adds (`use-saved-reports.ts:77-81`): no `kind`
 	expect(postBody).toEqual({
-		periodRule: 'last7Days',
+		periodRule: 'lastMonth',
 		startDate: null,
 		endDate: null,
 		timeZone,
@@ -935,11 +941,11 @@ test('3 saving the current view: the name form, its two checks, then the POST bo
 	});
 	// `onSuccess: readAgain` (`use-saved-reports.ts:77-81`, `:96-132`): the list is read again after the POST
 	await expect.poll(() => served.countOf('GET', REPORTS_ROUTE)).toBe(2);
-	await expect(page).toHaveURL(`${APP_ORIGIN}${APP_REPORTS_PATH}?period=last7Days&report=served-1`);
+	await expect(page).toHaveURL(`${APP_ORIGIN}${APP_REPORTS_PATH}?period=lastMonth&report=served-1`);
 	await openMenu(page);
 	report('menuAfterSave', { menu: await menuText(page) });
 	expect(await menuText(page)).toBe(
-		`${T.MENU} Probe saved view ${C.FILTER_LAST_7_DAYS} Probe saved view ${T.UPDATE} ${T.RENAME} ${T.DELETE}`
+		`${T.MENU} Probe saved view ${C.LAST_MONTH} Probe saved view ${T.UPDATE} ${T.RENAME} ${T.DELETE}`
 	);
 	await closeMenu(page);
 });
@@ -948,29 +954,36 @@ test('4 opening a saved report: the URL it writes, the period and grouping it ch
 	page,
 	fixture
 }) => {
-	const served = await bootServed(page, fixture, {
-		reports: [
-			reportOf('open-member', 'Open member view', {
-				periodRule: 'lastMonth',
-				grouping: 'member',
-				filters: {
-					teamIds: [],
-					employeeIds: [],
-					projectIds: [],
-					taskIds: [],
-					clientIds: [],
-					billableOnly: true
-				}
-			}),
-			reportOf('open-fixed', 'Open fixed view', {
-				periodRule: null,
-				startDate: dayKey(-12),
-				endDate: dayKey(-5),
-				grouping: 'project'
-			})
-		]
-	});
-	await expect(page).toHaveURL(`${APP_ORIGIN}${APP_REPORTS_PATH}?period=last7Days`);
+	const fixedPeriod = { startDate: '2025-12-29', endDate: '2026-01-05' };
+	const rangeText = periodRangeText(fixedPeriod.startDate, fixedPeriod.endDate);
+	const served = await bootServed(
+		page,
+		fixture,
+		{
+			reports: [
+				reportOf('open-member', 'Open member view', {
+					periodRule: 'lastMonth',
+					grouping: 'member',
+					filters: {
+						teamIds: [],
+						employeeIds: [],
+						projectIds: [],
+						taskIds: [],
+						clientIds: [],
+						billableOnly: true
+					}
+				}),
+				reportOf('open-fixed', 'Open fixed view', {
+					periodRule: null,
+					...fixedPeriod,
+					grouping: 'project'
+				})
+			]
+		},
+		`${APP_REPORTS_PATH}?period=last14Days`
+	);
+	await expect(page).toHaveURL(`${APP_ORIGIN}${APP_REPORTS_PATH}?period=last14Days`);
+	await page.clock.setFixedTime(reportReferenceDate);
 
 	await openMenu(page);
 	const rowTexts = (await page.getByRole('menuitem').allInnerTexts()).map(flat);
@@ -997,7 +1010,7 @@ test('4 opening a saved report: the URL it writes, the period and grouping it ch
 		billableLine: await page.getByText(EN.timeReports.filters.BILLABLE_ONLY, { exact: true }).count(),
 		shapes: served.shapes()
 	});
-	expect(rowTexts).toEqual([`Open member view ${C.LAST_MONTH}`, `Open fixed view ${periodRangeText(-12, -5)}`]);
+	expect(rowTexts).toEqual([`Open member view ${C.LAST_MONTH}`, `Open fixed view ${rangeText}`]);
 	expect(periodText).toContain(C.LAST_MONTH);
 	// no `Client` tab for this lane's fixture role (`core/lib/utils/dashboards/time-activity.ts:76-85`)
 	expect(tabs).toEqual([
@@ -1014,11 +1027,11 @@ test('4 opening a saved report: the URL it writes, the period and grouping it ch
 	await openMenu(page);
 	await reportRow(page, 'Open fixed view').click();
 	await expect(page).toHaveURL(
-		`${APP_ORIGIN}${APP_REPORTS_PATH}?from=${dayKey(-12)}&to=${dayKey(-5)}&groupBy=project&report=open-fixed`
+		`${APP_ORIGIN}${APP_REPORTS_PATH}?from=${fixedPeriod.startDate}&to=${fixedPeriod.endDate}&groupBy=project&report=open-fixed`
 	);
 	await closeMenu(page);
 	report('openedFixed', { periodText: flat(await periodGroup(page).innerText()), shapes: served.shapes() });
-	expect(flat(await periodGroup(page).innerText())).toContain(periodRangeText(-12, -5));
+	expect(flat(await periodGroup(page).innerText())).toContain(rangeText);
 });
 
 test('5 the action block belongs to the report the link names, and Update is off until the view differs', async ({
@@ -1028,12 +1041,12 @@ test('5 the action block belongs to the report the link names, and Update is off
 	const served = await bootServed(page, fixture, {
 		reports: [
 			reportOf('alpha', 'Alpha month', { periodRule: 'lastMonth' }),
-			reportOf('beta', 'Beta plain', { periodRule: 'last7Days', grouping: 'date' })
+			reportOf('beta', 'Beta plain', { periodRule: 'last14Days', grouping: 'date' })
 		]
 	});
 	await openMenu(page);
 	report('menuWithoutActive', { text: await menuText(page), items: await itemState(page, T.RENAME) });
-	expect(await menuText(page)).toBe(`${T.MENU} Alpha month ${C.LAST_MONTH} Beta plain ${C.FILTER_LAST_7_DAYS}`);
+	expect(await menuText(page)).toBe(`${T.MENU} Alpha month ${C.LAST_MONTH} Beta plain ${C.LAST_TWO_WEEKS}`);
 	expect(await menuItem(page, T.UPDATE).count()).toBe(0);
 	expect(await menuItem(page, T.RENAME).count()).toBe(0);
 	expect(await menuItem(page, T.DELETE).count()).toBe(0);
@@ -1107,7 +1120,7 @@ test('7 deleting: the question, a cancel that sends nothing, a confirm that send
 	shield
 }) => {
 	const served = await bootServed(page, fixture, {
-		reports: [reportOf('drop-me', 'Drop me'), reportOf('keep-me', 'Keep me')]
+		reports: [reportOf('drop-me', 'Drop me', { periodRule: 'last14Days' }), reportOf('keep-me', 'Keep me')]
 	});
 	await openReport(page, 'Drop me');
 	await openMenu(page);
@@ -1157,7 +1170,7 @@ test('7 deleting: the question, a cancel that sends nothing, a confirm that send
 	// rewrite is a React state update that lands *after* the mutation's re-read: measured `probe-5.log` R1 — at the
 	// instant the re-read answered the URL was still `…?period=last7Days&report=drop-me`, and 5 s later it was
 	// `…?period=last7Days`. So this is the web-first form, which waits for the URL, instead of reading it once.
-	await expect(page).toHaveURL(`${APP_ORIGIN}${APP_REPORTS_PATH}?period=last7Days`);
+	await expect(page).toHaveURL(`${APP_ORIGIN}${APP_REPORTS_PATH}?period=last14Days`);
 	report('urlAfterDelete', { url: page.url() });
 	await openMenu(page);
 	report('menuAfterDelete', {
