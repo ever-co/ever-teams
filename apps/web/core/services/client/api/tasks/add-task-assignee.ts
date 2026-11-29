@@ -1,6 +1,33 @@
+import { errorStatusOf } from '@/core/lib/utils/error-feedback';
 import type { TOrganizationTeamEmployee } from '@/core/types/schemas';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
 import { taskService } from './task.service';
+
+/** The session itself was refused: writing the whole list would be refused the same way. */
+const SESSION_REFUSED = 401;
+
+/**
+ * Adds one team member to a task's assignees. Through the platform's own call, two people adding the same task to
+ * their plans at the same time both stay assigned. A platform without that call (404), or one that does not let
+ * this person add that one through it, gets the whole member list written as before, which the right to edit a
+ * task may still allow.
+ */
+export async function addTaskAssignee(taskId: string, member: TOrganizationTeamEmployee): Promise<void> {
+	const employeeId = member.employeeId;
+	if (!employeeId) {
+		await addTaskAssigneeByMemberList(taskId, member);
+		return;
+	}
+	try {
+		await taskService.addTaskMember(taskId, employeeId);
+		return;
+	} catch (error) {
+		if (errorStatusOf(error) === SESSION_REFUSED) {
+			throw error;
+		}
+	}
+	await addTaskAssigneeByMemberList(taskId, member);
+}
 
 /**
  * Adds one team member to a task's assignees by writing the task's whole member list: PUT /tasks/:id replaces the

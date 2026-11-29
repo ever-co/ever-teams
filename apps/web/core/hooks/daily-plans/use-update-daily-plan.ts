@@ -6,7 +6,7 @@ import { useAtomValue } from 'jotai';
 import { useTranslations, type DottedLanguageObjectStringPaths } from 'next-intl';
 import { toast } from 'sonner';
 import { dailyPlanService } from '@/core/services/client/api';
-import { addTaskAssigneeByMemberList } from '@/core/services/client/api/tasks/add-task-assignee';
+import { addTaskAssignee } from '@/core/services/client/api/tasks/add-task-assignee';
 import {
 	IDailyPlanTasksUpdate,
 	IRemoveTaskFromManyPlansRequest
@@ -99,7 +99,8 @@ export function useUpdateDailyPlan({ handlesOwnError = false }: UseUpdateDailyPl
 						// Get employee object from activeTeam.members
 						const employee = activeTeam?.members?.find((m) => m.employeeId === requestEmployeeId);
 						if (employee && employee.employeeId) {
-							await addTaskAssigneeByMemberList(taskId, employee);
+							// One assignee added, the others left as they are: two plans taking the task at once keep both (#5771)
+							await addTaskAssignee(taskId, employee);
 						}
 					}
 				}
