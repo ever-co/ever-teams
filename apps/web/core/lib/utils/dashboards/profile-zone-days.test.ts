@@ -3,10 +3,12 @@ import { daysOfPeriod, type Period } from '@/core/lib/utils/dashboard-period';
 import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
 import { ETimesheetStatus } from '@/core/types/generics/enums/timesheet';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
+import type { TTimeSlotsData } from '@/core/types/schemas/timer/time-slot.schema';
 import { myWeekDaysOf, myWeekEntriesOf } from './my-week';
 import { approvedDayKeysOf, dayBoundsOf, placementOf } from './timesheet-sheet-edit';
 import { timesheetExportRowsOf } from './timesheet-export';
 import { groupLogsByWorkDay, relativeDayOf, sheetDaysOf, weekSheetOf } from './timesheets';
+import { diaryDayOf, latestLogDayOf, trackedDayKeysOf } from './work-diary';
 
 /**
  * Marta's profile is in Tokyo, her laptop in New York (this file's browser zone). On Sunday 22 November 2026, Tokyo
@@ -41,6 +43,10 @@ const MORNING_END = '2026-11-22T02:23:00.000Z';
 const MORNING = logOf('morning', MORNING_START, MORNING_END);
 const AFTERNOON = logOf('afternoon', '2026-11-22T07:03:00.000Z', '2026-11-22T07:09:00.000Z');
 const SUNDAY_LOGS = [MORNING, AFTERNOON];
+
+function slotOf(id: string, startedAt: string): TTimeSlotsData {
+	return { id, startedAt, duration: 600, overall: 50, screenshots: [] } as unknown as TTimeSlotsData;
+}
 
 describe("a profile's zone puts each entry on its day there, whatever the browser's zone (#5725)", () => {
 	it('runs in a New York browser, where her Tokyo Sunday starts on Saturday', () => {
@@ -95,6 +101,20 @@ describe("a profile's zone puts each entry on its day there, whatever the browse
 		const secondsByDay = Object.fromEntries(days.map((day) => [day.key, day.seconds]));
 		expect(secondsByDay[SUNDAY]).toBe(50 * MINUTE);
 		expect(secondsByDay[SATURDAY]).toBe(0);
+	});
+
+	it("Work diary: the day's screenshots are those of her Sunday, in the order they were taken", () => {
+		const slots = [slotOf('evening', '2026-11-22T01:40:00.000Z'), slotOf('night', '2026-11-22T07:00:00.000Z')];
+		const diary = diaryDayOf(slots, new Date(2026, 10, 22), TOKYO);
+		expect(diary.slotCount).toBe(2);
+		// The hours keep the browser's clock: 20:00 on its Saturday, then 2:00 on its Sunday
+		expect(diary.hours.map((hour) => hour.hour)).toEqual([20, 2]);
+		expect(diaryDayOf(slots, new Date(2026, 10, 21), TOKYO).slotCount).toBe(0);
+	});
+
+	it('Work diary: her Sunday is the day she tracked time on, and the one a member opens on', () => {
+		expect(trackedDayKeysOf(SUNDAY_LOGS, ME, TOKYO)).toEqual(new Set([SUNDAY]));
+		expect(localDayKeyOf(latestLogDayOf([MORNING], TOKYO) ?? new Date(0))).toBe(SUNDAY);
 	});
 
 	it("keeps the browser's days for a profile without a zone, as before", () => {
