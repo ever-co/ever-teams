@@ -695,15 +695,22 @@ test.describe('lane-c inbox', () => {
 	}) => {
 		const served = servedItems();
 		const harness = await serveInbox(page, { items: served });
+		const beforeOpen = new Date();
 		await openInbox(page, fixture);
 		await expect(rowButton(page, 'probe-mention')).toBeVisible({ timeout: 30_000 });
+		const now = new Date();
+		// The page reads its clock once, on mount (`inbox-page.tsx:213`), between these two reads: a run that crosses local
+		// midnight there cannot tell which day the page grouped by.
+		test.skip(
+			beforeOpen.toDateString() !== now.toDateString(),
+			'the run crossed local midnight while the page loaded'
+		);
 		await expect(page.getByRole('heading', { name: T.TITLE, exact: true })).toBeVisible();
 		await expect(badge(page)).toHaveText(unreadText(6));
 		await expect(page.getByRole('tab', { name: unreadTab(6), exact: true })).toBeVisible(); // "Unread 6" — measured aria name
 		// Rows per day group, from the served times (3 / 1 / 1 from 03:00 on; just after midnight "1-3 hours ago" is
 		// yesterday, and an empty group prints no section). The ages below are clock-free: they count hours, not days.
 		const listedIds = ['probe-mention', 'probe-message', 'probe-question', 'probe-assignment', 'probe-comment'];
-		const now = new Date();
 		const rowsPerGroup = { today: 0, yesterday: 0, earlier: 0 };
 		for (const item of served.filter((entry) => listedIds.includes(entry.id))) {
 			rowsPerGroup[dayGroupOf(new Date(item.createdAt), now)] += 1;
