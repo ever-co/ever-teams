@@ -13,9 +13,13 @@ jest.mock('@/core/lib/helpers/index', () => ({
 	setActiveTaskIdCookie: jest.fn()
 }));
 const mockDeleteTask = jest.fn();
+const mockDeleteEmployeeFromTasks = jest.fn();
 
 jest.mock('@/core/services/client/api', () => ({
-	taskService: { deleteTask: (...args: unknown[]) => mockDeleteTask(...args) }
+	taskService: {
+		deleteTask: (...args: unknown[]) => mockDeleteTask(...args),
+		deleteEmployeeFromTasks: (...args: unknown[]) => mockDeleteEmployeeFromTasks(...args)
+	}
 }));
 jest.mock('./use-invalidate-team-tasks', () => ({
 	useInvalidateTeamTasks: () => ({ invalidateTeamTasksData: jest.fn() })
@@ -47,6 +51,44 @@ describe('useDeleteTask.deleteTask', () => {
 		const [mutation] = queryClient.getMutationCache().getAll();
 		expect(mockDeleteTask).toHaveBeenCalledWith('task-a');
 		expect(mutation.meta?.handlesOwnError).toBe(true);
+	});
+});
+
+/** On All teams, a row's menu acts on that member's own team, which need not be the active one. */
+describe('useDeleteTask.deleteEmployeeFromTasks', () => {
+	function renderDeleteTask() {
+		const queryClient = new QueryClient();
+		const wrapper = ({ children }: PropsWithChildren) => (
+			<QueryClientProvider client={queryClient}>
+				<Provider store={createStore()}>{children}</Provider>
+			</QueryClientProvider>
+		);
+		return renderHook(() => useDeleteTask(), { wrapper });
+	}
+
+	beforeEach(() => {
+		mockDeleteEmployeeFromTasks.mockReset();
+		mockDeleteEmployeeFromTasks.mockResolvedValue({});
+	});
+
+	it('takes the person off the tasks of the team it is given', async () => {
+		const { result } = renderDeleteTask();
+
+		await act(async () => {
+			await result.current.deleteEmployeeFromTasks('employee-1', 'team-other');
+		});
+
+		expect(mockDeleteEmployeeFromTasks).toHaveBeenCalledWith('employee-1', 'team-other');
+	});
+
+	it('leaves the team to the service when it is given none', async () => {
+		const { result } = renderDeleteTask();
+
+		await act(async () => {
+			await result.current.deleteEmployeeFromTasks('employee-1');
+		});
+
+		expect(mockDeleteEmployeeFromTasks).toHaveBeenCalledWith('employee-1', undefined);
 	});
 });
 
