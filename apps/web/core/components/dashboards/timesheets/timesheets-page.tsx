@@ -404,6 +404,7 @@ export function TimesheetsPage({ params }: Readonly<{ params: Promise<{ memberId
 				ownEmployeeId={permissions.employeeId}
 				preferredEmployeeId={filteredMemberId}
 				teamId={page.activeTeam?.id ?? null}
+				dayZone={page.dayZone}
 				emptyContent={emptyMessage}
 			/>
 		);
