@@ -11,6 +11,7 @@ const mockToastError = jest.fn();
 const mockIsAvailable = jest.fn();
 let mockTrashOn = true;
 let mockActiveTask: { id: string } | null = null;
+let mockTracker: { kind: 'you' } | { kind: 'member'; name: string } | null = null;
 
 jest.mock('next-intl', () => ({
 	useTranslations: () => (key: string, values?: Record<string, string>) => {
@@ -27,7 +28,8 @@ jest.mock('sonner', () => ({
 		error: (...args: unknown[]) => mockToastError(...args)
 	}
 }));
-jest.mock('jotai', () => ({ useAtomValue: () => mockActiveTask }));
+jest.mock('jotai', () => ({ useStore: () => ({ get: () => mockActiveTask }) }));
+jest.mock('@/core/hooks/tasks/use-task-tracker', () => ({ useTaskTracker: () => mockTracker }));
 jest.mock('@/core/stores', () => ({ activeTeamTaskState: {} }));
 jest.mock('@/core/hooks/organizations/teams/use-delete-task', () => ({
 	useDeleteTask: () => ({ deleteTask: mockDeleteTask, unassignAuthActiveTask: mockUnassignAuthActiveTask })
@@ -80,6 +82,7 @@ describe('deleting a task from its menu', () => {
 		jest.clearAllMocks();
 		mockTrashOn = true;
 		mockActiveTask = null;
+		mockTracker = null;
 		mockIsAvailable.mockResolvedValue(true);
 		mockDeleteTask.mockResolvedValue({ affected: 1 });
 	});
@@ -164,6 +167,34 @@ describe('deleting a task from its menu', () => {
 		await waitFor(() => expect(onClose).toHaveBeenCalled());
 
 		expect(mockUnassignAuthActiveTask).toHaveBeenCalled();
+	});
+
+	it('reads the active task once the delete is through, not when it started', async () => {
+		mockActiveTask = { id: 'task-2' };
+		mockDeleteTask.mockImplementation(async () => {
+			mockActiveTask = { id: 'task-1' };
+			return { affected: 1 };
+		});
+		const { onClose } = renderFlow();
+
+		await waitFor(() => expect(onClose).toHaveBeenCalled());
+
+		expect(mockUnassignAuthActiveTask).toHaveBeenCalled();
+	});
+
+	it('refuses, naming her, when Marie started tracking it while the confirmation was up', async () => {
+		mockTrashOn = false;
+		const { rerender } = render(<TaskDeleteFlow task={TASK} onClose={jest.fn()} />);
+		await screen.findByRole('alertdialog');
+
+		mockTracker = { kind: 'member', name: 'Marie Laurent' };
+		rerender(<TaskDeleteFlow task={TASK} onClose={jest.fn()} />);
+		await act(async () => {
+			fireEvent.click(screen.getByText('taskTrash.DELETE_FOREVER'));
+		});
+
+		expect(mockDeleteTask).not.toHaveBeenCalled();
+		expect(mockToastError).toHaveBeenCalledWith('taskTrash.TRACKED_BY {"name":"Marie Laurent"}');
 	});
 
 	it('keeps the active task when another one was deleted', async () => {

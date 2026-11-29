@@ -3,15 +3,17 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { type DottedLanguageObjectStringPaths, useTranslations } from 'next-intl';
-import { useAtomValue } from 'jotai';
+import { useStore } from 'jotai';
 import { toast } from 'sonner';
 import { AlertDialogConfirmation } from '@/core/components/common/alert-dialog-confirmation';
 import { useDeleteTask } from '@/core/hooks/organizations/teams/use-delete-task';
+import { useTaskTracker } from '@/core/hooks/tasks/use-task-tracker';
 import { isTaskTrashEnabled } from '@/core/lib/utils/comments-trash-flags';
 import { errorReasonKeyOf } from '@/core/lib/utils/error-feedback';
 import { taskTrashService } from '@/core/services/client/api/tasks/task-trash.service';
 import { activeTeamTaskState } from '@/core/stores';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
+import { refusalOf } from './task-delete-refusal';
 
 const TRASH_PAGE = '/team/tasks/trash';
 
@@ -37,7 +39,8 @@ export function TaskDeleteFlow({
 	const t = useTranslations();
 	const router = useRouter();
 	const { deleteTask, unassignAuthActiveTask } = useDeleteTask();
-	const activeTeamTask = useAtomValue(activeTeamTaskState);
+	const store = useStore();
+	const tracker = useTaskTracker(task.id);
 	const [phase, setPhase] = useState<TPhase>('deciding');
 	const [isAsking, setIsAsking] = useState(false);
 	const hasStarted = useRef(false);
@@ -59,6 +62,12 @@ export function TaskDeleteFlow({
 	};
 
 	const runDelete = async (toTrash: boolean) => {
+		// Someone may have started a timer on it since the menu was opened, or while the confirmation was up
+		if (tracker) {
+			toast.error(refusalOf(t, tracker));
+			onClose();
+			return;
+		}
 		setPhase('deleting');
 		try {
 			await deleteTask(task);
@@ -67,7 +76,8 @@ export function TaskDeleteFlow({
 			onClose();
 			return;
 		}
-		const wasActiveTask = activeTeamTask?.id === task.id;
+		// The active task as it is now: the person may have switched to another one while the delete was on its way
+		const wasActiveTask = store.get(activeTeamTaskState)?.id === task.id;
 		if (wasActiveTask) {
 			unassignAuthActiveTask();
 		}
