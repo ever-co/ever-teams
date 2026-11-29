@@ -56,7 +56,7 @@ type NavItem = {
 
 /** The current page's row is marked by a short brand segment laid on the group's guide line. */
 const CURRENT_SUB_ITEM_MARK =
-	'relative before:pointer-events-none before:absolute before:inset-y-1.5 before:-left-[9px] before:w-0.5 before:rounded-full before:bg-primary';
+	'relative before:pointer-events-none before:absolute before:inset-y-1.5 before:-start-[9px] before:w-0.5 before:rounded-full before:bg-primary';
 
 const SUB_ROW_TRAILING = 'ms-auto flex shrink-0 items-center transition-opacity';
 
