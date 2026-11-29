@@ -45,6 +45,10 @@ export function ownLiveTaskId(isRunning: boolean, taskId: string | null) {
 /** The team's presence, plus the signed-in member's own run when the presence does not show it yet. */
 export function liveEntriesWithOwnOf(members: TTeamMembers, ownLiveTask: string | null, userId: string | undefined) {
 	const liveEntries = liveEntriesOf(members);
+	// Until the person is known, a member without employee data would match them
+	if (!userId) {
+		return liveEntries;
+	}
 	const ownMember = (members ?? []).find((member) => member.employee?.userId === userId);
 	const hasOwnEntry = liveEntries.some((entry) => entry.person.id === ownMember?.id);
 	const hasOwnTimer = Boolean(ownLiveTask) && Boolean(ownMember);
