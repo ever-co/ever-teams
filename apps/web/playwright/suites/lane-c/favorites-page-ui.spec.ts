@@ -44,8 +44,9 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *
  * ## Which layer is real and which is served
  *
- * **Real:** NextAuth and the shell (its own reads, `/api/user/me`, `/api/tasks/team`, the timer, the plans), the lane's
- * Docs-on flag (`E2E_DOCS=1`), and the mock's catch-all `pagination([])` for a path this file does not stub
+ * Each case sets its Docs and Chat flags in the browser before visiting Favorites.
+ * **Real:** NextAuth and the shell (its own reads, `/api/user/me`, `/api/tasks/team`, the timer, the plans)
+ * and the mock's catch-all `pagination([])` for a path this file does not stub
  * (`cypress/support/mock-gauzy-server.mjs:895-897`), which is why the Docs availability probe
  * `GET /api/plugins/docs/documents/count` answers 200 on this lane and Docs stays "available"
  * (`core/hooks/docs/use-docs-availability.ts:33-45`).
@@ -511,8 +512,11 @@ const serveEverything = async (page: Page, fixture: BootstrapFixture, refuse?: R
 		...(refuse ? { refuse } : {})
 	});
 
-/** Chat is off on this lane; a test that needs the Chat section switches it in its own browser only. */
-const turnChatOn = (page: Page) => overrideRuntimeEnv(page, { NEXT_PUBLIC_CHAT_ENABLED: 'true' });
+const setFavoriteFeatures = (page: Page, { docs, chat }: { docs: boolean; chat: boolean }) =>
+	overrideRuntimeEnv(page, {
+		NEXT_PUBLIC_DOCS_ENABLED: String(docs),
+		NEXT_PUBLIC_CHAT_ENABLED: String(chat)
+	});
 
 /** The `<section>` a heading belongs to, so a claim is about one list and not about the page. */
 const section = (page: Page, heading: string) =>
@@ -589,7 +593,7 @@ test.describe('favorites page UI (lane-c)', () => {
 		fixture,
 		shield
 	}) => {
-		await turnChatOn(page);
+		await setFavoriteFeatures(page, { docs: true, chat: true });
 		const served = await serveEverything(page, fixture);
 		const teamTaskNumber = servedTaskNumber(page, fixture.ids.task);
 		await signInAndVisit(page, fixture, '/favorites');
@@ -695,7 +699,7 @@ test.describe('favorites page UI (lane-c)', () => {
 	});
 
 	test('a row of each kind opens that item', async ({ page, fixture, shield }) => {
-		await turnChatOn(page);
+		await setFavoriteFeatures(page, { docs: true, chat: true });
 		await serveEverything(page, fixture);
 		await signInAndVisit(page, fixture, '/favorites');
 
@@ -728,7 +732,7 @@ test.describe('favorites page UI (lane-c)', () => {
 		// The stub holds every DELETE 4 s before answering (a delay in the stub, not a wait in the test), so the page can be
 		// read while the request is still open.
 		const served = await serveEverything(page, fixture, { deleteHoldMs: 4_000 });
-		await turnChatOn(page);
+		await setFavoriteFeatures(page, { docs: true, chat: true });
 		await signInAndVisit(page, fixture, '/favorites');
 		await waitUntilSettled(page);
 
@@ -770,7 +774,7 @@ test.describe('favorites page UI (lane-c)', () => {
 	});
 
 	test('a refused remove puts the row back and says it failed', async ({ page, fixture, shield }) => {
-		await turnChatOn(page);
+		await setFavoriteFeatures(page, { docs: true, chat: true });
 		const served = await serveEverything(page, fixture, {
 			deleteStatus: 404,
 			deleteMessage: 'Synthetic missing favorite'
@@ -822,7 +826,7 @@ test.describe('favorites page UI (lane-c)', () => {
 	});
 
 	test('two removes at once: both go out, the favourites are read again once', async ({ page, fixture, shield }) => {
-		await turnChatOn(page);
+		await setFavoriteFeatures(page, { docs: true, chat: true });
 		const served = await serveEverything(page, fixture, { deleteHoldMs: 4_000 });
 		await signInAndVisit(page, fixture, '/favorites');
 		await waitUntilSettled(page);
@@ -890,7 +894,7 @@ test.describe('favorites page UI (lane-c)', () => {
 		fixture,
 		shield
 	}) => {
-		await turnChatOn(page);
+		await setFavoriteFeatures(page, { docs: true, chat: true });
 		const served = await serveEverything(page, fixture);
 		await signInAndVisit(page, fixture, '/favorites');
 		await waitUntilSettled(page);
@@ -938,8 +942,7 @@ test.describe('favorites page UI (lane-c)', () => {
 	});
 
 	test('Docs off and chat off hide both kinds and their reads', async ({ page, fixture, shield }) => {
-		// The lane serves Docs on; this test switches it off in its own browser only (note 1) and leaves chat off.
-		await overrideRuntimeEnv(page, { NEXT_PUBLIC_DOCS_ENABLED: 'false' });
+		await setFavoriteFeatures(page, { docs: false, chat: false });
 		const served = await serveEverything(page, fixture);
 		await signInAndVisit(page, fixture, '/favorites');
 		await expect(page.getByText(unavailableCopy('task'), { exact: true })).toBeVisible({ timeout: 30_000 });
@@ -948,7 +951,6 @@ test.describe('favorites page UI (lane-c)', () => {
 			const raw = document.documentElement.getAttribute('data-ever-teams-runtime-env') ?? '{}';
 			return (JSON.parse(raw) as Record<string, string>).NEXT_PUBLIC_DOCS_ENABLED ?? null;
 		});
-		expect(payloadDocs, 'the lane still publishes Docs on; only this browser switched it off').toBe('true');
 
 		await expect.poll(() => sectionHeads(page)).toEqual([`${T.kinds.PROJECT}3`, `${T.kinds.TASK}2`, T.UNAVAILABLE]);
 		// A document favourite is listed nowhere when Docs is off (`use-favorite-entries.ts:159-167`, `:202`), and so is a
@@ -976,6 +978,7 @@ test.describe('favorites page UI (lane-c)', () => {
 		fixture,
 		shield
 	}) => {
+		await setFavoriteFeatures(page, { docs: true, chat: false });
 		const served = await serveEverything(page, fixture, { favoritesList: 500 });
 		await signInAndVisit(page, fixture, '/favorites');
 
@@ -1013,6 +1016,7 @@ test.describe('favorites page UI (lane-c)', () => {
 		fixture,
 		shield
 	}) => {
+		await setFavoriteFeatures(page, { docs: true, chat: false });
 		const served = await serveFavorites(page, {
 			favorites: [],
 			projects: servedProjects(fixture),
