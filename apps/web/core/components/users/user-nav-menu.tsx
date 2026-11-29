@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAtomValue } from 'jotai';
@@ -30,6 +30,7 @@ import { EntityTile } from '@/core/components/common/entity-tile';
 import { ETimerStatus } from '@/core/types/generics/enums/timer';
 import { useUserQuery } from '@/core/hooks/queries/user-user.query';
 import { cn } from '@/core/lib/helpers';
+import { topBarShowsItsControls, topBarShowsNoControlsYet, watchTopBarWidth } from '@/core/lib/utils/top-bar-controls';
 import { ThemeSwitch } from '@/core/components/common/theme-switch';
 import { MENU_ROW, MENU_ROW_DESTRUCTIVE, MENU_SEPARATOR, MENU_SURFACE } from '@/core/components/common/menu-recipes';
 import type { TOrganizationTeam } from '@/core/types/schemas/team/organization-team.schema';
@@ -43,6 +44,12 @@ const LANGUAGE_TRIGGER_CLASS_NAME =
 /** At rest a quiet row; open, the outlined raised look of the app's "..." buttons, so it reads as the menu's anchor. */
 const SIDEBAR_TRIGGER =
 	'group/account flex w-full items-center gap-2.5 rounded-lg hairline-border border-transparent p-1.5 text-left outline-none transition-[background-color,box-shadow] hover:bg-foreground/[0.045] focus-visible:ring-[3px] focus-visible:ring-ring/25 data-open:bg-card data-open:shadow-sm data-open:shadow-black/10 data-open:hairline-ring data-open:ring-foreground/10 dark:data-open:ring-foreground/15';
+
+/**
+ * The layer every floating surface of the app shares, where the one opened last shows on top: a dialog or a menu opened
+ * from this panel (Collaborate, the team switcher, the shortcuts) covers it instead of opening under it (#5691).
+ */
+const ACCOUNT_PANEL_LAYER = 'z-[1000]';
 
 const AVATAR_SIZE = {
 	sm: 'size-8 text-xs',
@@ -184,7 +191,10 @@ export function UserNavAvatar({ variant = 'header' }: Readonly<UserNavAvatarProp
 			<PopoverPanel
 				anchor={{ to: 'bottom end', gap: 8 }}
 				transition
-				className="z-[1060] w-[18rem] transition duration-100 ease-out focus:outline-none data-closed:scale-95 data-closed:opacity-0"
+				className={cn(
+					ACCOUNT_PANEL_LAYER,
+					'w-[18rem] transition duration-100 ease-out focus:outline-none data-closed:scale-95 data-closed:opacity-0'
+				)}
 			>
 				<UserNavMenu identity={identity} showsIdentity />
 			</PopoverPanel>
@@ -236,7 +246,8 @@ function SidebarUserNav({ identity }: Readonly<{ identity: AccountIdentity }>) {
 				anchor={anchor}
 				transition
 				className={cn(
-					'z-[1060] focus:outline-none',
+					ACCOUNT_PANEL_LAYER,
+					'focus:outline-none',
 					'transition duration-100 ease-out data-closed:scale-95 data-closed:opacity-0',
 					isMobile && 'absolute bottom-full left-0 mb-2 w-full',
 					!isMobile && 'w-[18rem]'
@@ -280,6 +291,13 @@ function UserNavMenu({ identity, showsIdentity }: Readonly<{ identity: AccountId
 	const name = user?.name || user?.firstName || user?.lastName || user?.username || '';
 	const isTeamDropdownAllowed = isTeamDropdownAllowedOn(pathname);
 	const showsTeamsDropdown = isTeamMember && isTeamDropdownAllowed;
+	// The controls the bar hides now, followed while the menu is open as the bar's width changes (#5691)
+	const barShowsItsControls = useSyncExternalStore(
+		watchTopBarWidth,
+		topBarShowsItsControls,
+		topBarShowsNoControlsYet
+	);
+	const carriesBarControls = !barShowsItsControls;
 
 	return (
 		<div className={cn(MENU_SURFACE, 'flex w-full flex-col')}>
@@ -362,12 +380,14 @@ function UserNavMenu({ identity, showsIdentity }: Readonly<{ identity: AccountId
 				</li>
 			</ul>
 
-			<ul className="flex flex-col items-center justify-start gap-2 md:hidden">
-				<MenuSeparator />
-				{!publicTeam && <Collaborate />}
-				{showsTeamsDropdown && <TeamsDropDown publicTeam={publicTeam || false} />}
-				<KeyboardShortcuts />
-			</ul>
+			{carriesBarControls && (
+				<ul className="flex flex-col items-center justify-start gap-2">
+					<MenuSeparator />
+					{!publicTeam && <Collaborate />}
+					{showsTeamsDropdown && <TeamsDropDown publicTeam={publicTeam || false} />}
+					<KeyboardShortcuts />
+				</ul>
+			)}
 
 			<MenuSeparator />
 

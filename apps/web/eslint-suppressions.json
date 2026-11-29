@@ -2574,11 +2574,6 @@
       "count": 1
     }
   },
-  "core/hooks/daily-plans/use-update-daily-plan.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "core/hooks/docs/use-docs-comments.ts": {
     "react-hooks/set-state-in-effect": {
       "count": 1

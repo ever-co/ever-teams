@@ -1,7 +1,7 @@
 import type { DottedLanguageObjectStringPaths } from 'next-intl';
 import { TRolePermission } from '@/core/types/schemas/role/role-permission-schema';
 
-export type TRolePermissionsByName = Readonly<Record<string, TRolePermission | undefined>>;
+type TRolePermissionsByName = Readonly<Record<string, TRolePermission | undefined>>;
 
 /** One switch of the role page, and the Gauzy permissions it saves. */
 export type TPermissionRow = Readonly<{

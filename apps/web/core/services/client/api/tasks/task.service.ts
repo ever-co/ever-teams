@@ -180,6 +180,17 @@ class TaskService extends APIService {
 	};
 
 	/**
+	 * Adds one assignee to a task through the platform's own call, which leaves the other assignees as they are: two
+	 * people adding themselves at the same time both stay. A platform without the call answers 404.
+	 */
+	addTaskMember = async (taskId: string, employeeId: string): Promise<void> => {
+		const query = qs.stringify({ organizationId: this.organizationId });
+		// The ids are encoded, so a value such as `../x` stays one path segment
+		const path = `/tasks/${encodeURIComponent(taskId)}/members/${encodeURIComponent(employeeId)}`;
+		await this.put(`${path}?${query}`);
+	};
+
+	/**
 	 * Deletes a task by its ID with validation
 	 *
 	 * @param {string} taskId - Task identifier

@@ -50,3 +50,18 @@ describe('GlobalHeader notice', () => {
 		expect(container.querySelector('[data-slot="header-notice"]')).toBeNull();
 	});
 });
+
+/** At 768 px with the sidebar open the bar is 520 px wide, and the breadcrumb lay under the controls (#5691). */
+describe('GlobalHeader, in a bar the open sidebar narrows', () => {
+	it('is measured by its own width', () => {
+		render(<GlobalHeader breadcrumb={<span>Kanban</span>} mainHeaderSlot={null} />);
+
+		expect(screen.getByRole('banner').className).toContain('@container/bar');
+	});
+
+	it('clips a breadcrumb short of room instead of drawing it under the controls', () => {
+		render(<GlobalHeader breadcrumb={<span>Kanban</span>} mainHeaderSlot={null} />);
+
+		expect(screen.getByText('Kanban').parentElement?.className).toContain('overflow-hidden');
+	});
+});
