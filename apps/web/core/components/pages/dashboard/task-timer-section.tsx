@@ -133,7 +133,7 @@ export const TRACKING_OFF_NOTICE_CLASS_NAME = 'max-w-72 py-2 lg:py-0';
  * card's top, bottom and right edges (cancelling the card padding), its corners inherited, a hairline on its left.
  */
 export const TIMER_PANE =
-	'flex w-full max-w-fit shrink-0 items-center rounded-xl bg-foreground/[0.025] px-2 lg:-my-4 lg:-mr-4 lg:self-stretch lg:rounded-l-none lg:rounded-r-[inherit] lg:hairline-l lg:border-border lg:px-4';
+	'flex w-full max-w-fit shrink-0 items-center rounded-xl bg-foreground/[0.025] px-2 lg:-my-4 lg:-me-4 lg:self-stretch lg:rounded-s-none lg:rounded-e-[inherit] lg:hairline-s lg:border-border lg:px-4';
 
 /** While the timer runs the pane takes the brand tint, so the state reads from across the page. */
 const TIMER_PANE_RUNNING = 'bg-primary/[0.05] lg:border-primary/20';
