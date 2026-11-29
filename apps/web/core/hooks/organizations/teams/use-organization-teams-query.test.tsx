@@ -461,11 +461,15 @@ describe('a team just created, missing from a list read before its creation', ()
 		projects: []
 	};
 
-	function renderShellOwner(activeTeamId: string) {
+	const JUNIPER_HALL = { ...CEDAR_ROOM, id: 'team-juniper', name: 'Juniper Hall' };
+
+	function renderShellOwner(activeTeamId: string, knownTeams: (typeof CEDAR_ROOM)[] = []) {
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 		const store = createStore();
-		store.set(organizationTeamsState, []);
+		store.set(organizationTeamsState, knownTeams);
 		store.set(activeTeamIdState, activeTeamId);
+		store.set(isTeamMemberState, true);
+		store.set(isTeamMemberJustDeletedState, false);
 		const wrapper = ({ children }: PropsWithChildren) => (
 			<QueryClientProvider client={client}>
 				<Provider store={store}>{children}</Provider>
@@ -505,6 +509,42 @@ describe('a team just created, missing from a list read before its creation', ()
 		await waitFor(() => expect(view.result.current.teams).toHaveLength(1));
 
 		expect(store.get(activeTeamIdState)).toBe('team-juniper');
+	});
+
+	it("keeps the new team's record, so the bar still names it, until a list holds it", async () => {
+		noteTeamJustCreated('team-juniper');
+		const { store } = renderShellOwner('team-juniper', [CEDAR_ROOM, JUNIPER_HALL]);
+
+		await waitFor(() => expect(mockGetOrganizationTeams).toHaveBeenCalled());
+		await act(async () => undefined);
+
+		expect(store.get(organizationTeamsState).map((team) => team.id)).toContain('team-juniper');
+		expect(store.get(activeTeamState)?.id).toBe('team-juniper');
+	});
+
+	it('keeps a first team active when the list read before it was empty', async () => {
+		mockGetOrganizationTeams.mockImplementation(async () => ({ data: { items: [], total: 0 } }));
+		noteTeamJustCreated('team-juniper');
+		const { store } = renderShellOwner('team-juniper', [JUNIPER_HALL]);
+
+		await waitFor(() => expect(mockGetOrganizationTeams).toHaveBeenCalled());
+		await act(async () => undefined);
+
+		expect(store.get(activeTeamIdState)).toBe('team-juniper');
+		expect(store.get(isTeamMemberState)).toBe(true);
+		expect(store.get(isTeamMemberJustDeletedState)).toBe(false);
+	});
+
+	it('keeps a team created while a reload read the list', async () => {
+		noteTeamJustCreated('team-juniper');
+		const { store, view } = renderShellOwner('team-juniper', [CEDAR_ROOM, JUNIPER_HALL]);
+
+		await act(async () => {
+			await view.result.current.loadTeamsData();
+		});
+
+		expect(store.get(activeTeamIdState)).toBe('team-juniper');
+		expect(store.get(isTeamMemberJustDeletedState)).toBe(false);
 	});
 
 	it('still moves to a listed team when the active one is gone and was not created here (#5120)', async () => {

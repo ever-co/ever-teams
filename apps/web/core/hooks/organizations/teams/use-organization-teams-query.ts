@@ -21,7 +21,7 @@ import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import isEqual from 'lodash/isEqual';
 import { readLastOpenedTeamId, storeLastOpenedTeamId } from '@/core/lib/auth/last-opened-team';
-import { isTeamJustCreated } from '@/core/lib/auth/just-created-team';
+import { createdTeamMissingFrom, isTeamJustCreated } from '@/core/lib/auth/just-created-team';
 import { organizationTeamService } from '@/core/services/client/api/organizations/teams';
 import { useFirstLoad } from '../../common/use-first-load';
 import { useSyncRef } from '../../common/use-sync-ref';
@@ -277,9 +277,15 @@ export function useOrganizationTeamsQuery(options: UseOrganizationTeamsQueryOpti
 			lastProcessedTeamsSignatureRef.current = latestSignature;
 
 			const currentTeams = teamsRef.current;
+			// A team this tab just created keeps its record while a list read before its creation leaves it out (#5686)
+			const createdTeam = createdTeamMissingFrom(latestTeams, currentTeams, activeTeamIdRef.current);
+			let listedTeams = latestTeams;
+			if (createdTeam) {
+				listedTeams = [...latestTeams, createdTeam];
+			}
 
 			// Merge teams intelligently to preserve members
-			const mergedTeams = latestTeams.map((latestTeam) => {
+			const mergedTeams = listedTeams.map((latestTeam) => {
 				const existingTeam = currentTeams.find((t) => t.id === latestTeam.id);
 
 				if (!existingTeam) {
@@ -313,7 +319,7 @@ export function useOrganizationTeamsQuery(options: UseOrganizationTeamsQueryOpti
 			setTeams(teamsChanged ? mergedTeams : currentTeams);
 			followChangedDefaultProject(currentTeams, mergedTeams, activeTeamIdRef.current);
 
-			if (latestTeams.length === 0) {
+			if (listedTeams.length === 0) {
 				setIsTeamMember(false);
 				setIsTeamMemberJustDeleted(true);
 			} else {
@@ -338,6 +344,11 @@ export function useOrganizationTeamsQuery(options: UseOrganizationTeamsQueryOpti
 	useEffect(() => {
 		if (!canHydrateSharedState || !enabled || !organizationTeamsQuery.data?.data?.items || !listCurrent()) return;
 		const latestTeams = organizationTeamsQuery.data.data.items;
+		// A team this tab just created is missing from a list read before its creation, not removed: the next read
+		// holds it. Falling back here put the previous team back and saved it as the last one (#5686); an empty list
+		// read before a first team cleared it.
+		const waitsForCreatedTeam = isTeamJustCreated(activeTeamIdRef.current);
+		if (waitsForCreatedTeam) return;
 		if (!latestTeams.length) {
 			setActiveTeamId('');
 			return;
@@ -347,10 +358,6 @@ export function useOrganizationTeamsQuery(options: UseOrganizationTeamsQueryOpti
 		// its timer (#5120). At startup, or once its team is gone, the cookie still picks the team.
 		const keepsOwnTeam = latestTeams.some((team) => team.id === activeTeamIdRef.current);
 		if (keepsOwnTeam) return;
-		// A team this tab just created is missing from a list read before its creation, not removed: the next read
-		// holds it. Falling back here put the previous team back and saved it as the last one (#5686)
-		const waitsForCreatedTeam = isTeamJustCreated(activeTeamIdRef.current);
-		if (waitsForCreatedTeam) return;
 		let selectedId = getActiveTeamIdCookie();
 		if (!selectedId) selectedId = readLastOpenedTeamId() || '';
 		if (!selectedId) selectedId = user?.lastTeamId || '';
@@ -429,8 +436,11 @@ export function useOrganizationTeamsQuery(options: UseOrganizationTeamsQueryOpti
 			});
 
 			const latestTeams = teamsResult.data?.items || [];
+			// A team this tab created while the list was read is missing from it, not removed (#5686)
+			const waitsForCreatedTeam = isTeamJustCreated(activeTeamIdRef.current);
+			const hasNoTeam = latestTeams.length === 0;
 
-			if (latestTeams.length === 0) {
+			if (hasNoTeam && !waitsForCreatedTeam) {
 				setIsTeamMember(false);
 				setIsTeamMemberJustDeleted(true);
 			}
@@ -451,7 +461,9 @@ export function useOrganizationTeamsQuery(options: UseOrganizationTeamsQueryOpti
 			const storedTeam = latestTeams.find((team) => team.id === storedTeamId);
 			const selectedTeamExists = (id: string) => latestTeams.some((team) => team.id === id);
 
-			if (!latestTeams.length) {
+			if (waitsForCreatedTeam) {
+				// Kept as created, with its detail read below
+			} else if (!latestTeams.length) {
 				teamId = '';
 			} else if (isPickedAndListed) {
 				// Kept as picked, with its detail read below

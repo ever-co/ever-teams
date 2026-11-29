@@ -21,6 +21,26 @@ export function isTeamJustCreated(teamId: string | null | undefined, now: number
 	return isSameTeam && isRecent;
 }
 
+/**
+ * The record of the active team when this tab just created it and a list read before its creation leaves it out:
+ * the list holds it from the next read, so the record stays until then.
+ */
+export function createdTeamMissingFrom<T extends { id: string }>(
+	listedTeams: readonly T[],
+	knownTeams: readonly T[],
+	activeTeamId: string | null | undefined,
+	now: number = Date.now()
+): T | null {
+	if (!isTeamJustCreated(activeTeamId, now)) {
+		return null;
+	}
+	const isListed = listedTeams.some((team) => team.id === activeTeamId);
+	if (isListed) {
+		return null;
+	}
+	return knownTeams.find((team) => team.id === activeTeamId) ?? null;
+}
+
 /** For tests: no team was created in this tab. */
 export function forgetTeamJustCreated(): void {
 	justCreated = null;
