@@ -23,9 +23,9 @@ type RenderAboveTasks = (close: () => void) => ReactNode;
  * its left edge, under the task field and Estimate, instead of pushing them to the right (#5702). A column narrower
  * than the chips wraps them, so none runs past the block's edge.
  */
-export const ESTIMATE_ROW_CLASS_NAME = 'flex flex-row flex-wrap gap-3 items-center justify-between ml-2 lg:gap-4';
+const ESTIMATE_ROW_CLASS_NAME = 'flex flex-row flex-wrap gap-3 items-center justify-between ml-2 lg:gap-4';
 
-export const TASK_CHIPS_CLASS_NAME = 'hidden flex-wrap gap-2 md:flex md:items-center';
+const TASK_CHIPS_CLASS_NAME = 'hidden flex-wrap gap-2 md:flex md:items-center';
 
 export function AuthUserTaskInput({ className }: IClassName) {
 	const t = useTranslations();
