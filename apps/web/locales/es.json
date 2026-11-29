@@ -7507,8 +7507,9 @@
 		"ABOUT_LINK": "Acerca de {appName}"
 	},
 	"timeOverlap": {
-		"TITLE": "Esto elimina {duration} de tiempo registrado",
-		"DESCRIPTION": "{count, plural, one {Se solapa con # entrada ya registrada. Al guardar se elimina esa entrada por completo, no solo el tiempo que comparten.} other {Se solapa con # entradas ya registradas. Al guardar se eliminan esas entradas por completo, no solo el tiempo que comparten.}}",
+		"TITLE": "Tiempo registrado que se solapa: {duration}",
+		"DESCRIPTION": "{count, plural, one {Se solapa con # entrada ya registrada.} other {Se solapa con # entradas ya registradas.}} Al guardar, normalmente se elimina el tiempo que se solapa. Las entradas pueden borrarse si quedan totalmente cubiertas o si les queda muy poco tiempo registrado.",
+		"ENTRY_OVERLAPPING": "{when} · {duration} de solapamiento",
 		"ENTRY_REMOVED": "{when} · se eliminan {duration}",
 		"RUNNING_SINCE": "En curso desde {start}",
 		"NO_TASK": "Sin tarea",

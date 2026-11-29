@@ -7507,8 +7507,9 @@
 		"ABOUT_LINK": "Über {appName}"
 	},
 	"timeOverlap": {
-		"TITLE": "Dadurch werden {duration} erfasste Zeit entfernt",
-		"DESCRIPTION": "{count, plural, one {Die Zeit überschneidet sich mit # bereits erfassten Eintrag. Beim Speichern wird dieser Eintrag vollständig entfernt, nicht nur die gemeinsame Zeit.} other {Die Zeit überschneidet sich mit # bereits erfassten Einträgen. Beim Speichern werden diese Einträge vollständig entfernt, nicht nur die gemeinsame Zeit.}}",
+		"TITLE": "Überschneidende erfasste Zeit: {duration}",
+		"DESCRIPTION": "{count, plural, one {Die Zeit überschneidet sich mit # bereits erfasstem Eintrag.} other {Die Zeit überschneidet sich mit # bereits erfassten Einträgen.}} Beim Speichern wird normalerweise die überschneidende Zeit entfernt. Einträge können gelöscht werden, wenn sie vollständig im neuen Zeitraum liegen oder zu wenig erfasste Zeit übrig bleibt.",
+		"ENTRY_OVERLAPPING": "{when} · {duration} Überschneidung",
 		"ENTRY_REMOVED": "{when} · {duration} werden entfernt",
 		"RUNNING_SINCE": "Läuft seit {start}",
 		"NO_TASK": "Keine Aufgabe",

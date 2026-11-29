@@ -7507,8 +7507,9 @@
 		"ABOUT_LINK": "Sobre o {appName}"
 	},
 	"timeOverlap": {
-		"TITLE": "Isto remove {duration} de tempo registado",
-		"DESCRIPTION": "{count, plural, one {Sobrepõe-se a # entrada já registada. Ao guardar, essa entrada é removida por inteiro, não apenas o tempo em comum.} other {Sobrepõe-se a # entradas já registadas. Ao guardar, essas entradas são removidas por inteiro, não apenas o tempo em comum.}}",
+		"TITLE": "Tempo registado sobreposto: {duration}",
+		"DESCRIPTION": "{count, plural, one {Sobrepõe-se a # entrada já registada.} other {Sobrepõe-se a # entradas já registadas.}} Ao guardar, normalmente é removido o tempo sobreposto. As entradas podem ser eliminadas se estiverem totalmente abrangidas pelo novo período ou se restar demasiado pouco tempo registado.",
+		"ENTRY_OVERLAPPING": "{when} · {duration} de sobreposição",
 		"ENTRY_REMOVED": "{when} · {duration} removidos",
 		"RUNNING_SINCE": "Em curso desde {start}",
 		"NO_TASK": "Sem tarefa",

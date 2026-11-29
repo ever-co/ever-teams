@@ -7507,8 +7507,9 @@
 		"ABOUT_LINK": "Over {appName}"
 	},
 	"timeOverlap": {
-		"TITLE": "Dit verwijdert {duration} geregistreerde tijd",
-		"DESCRIPTION": "{count, plural, one {De tijd overlapt # al geregistreerde invoer. Bij opslaan wordt die invoer volledig verwijderd, niet alleen de gedeelde tijd.} other {De tijd overlapt # al geregistreerde invoeren. Bij opslaan worden die invoeren volledig verwijderd, niet alleen de gedeelde tijd.}}",
+		"TITLE": "Overlappende geregistreerde tijd: {duration}",
+		"DESCRIPTION": "{count, plural, one {De tijd overlapt # bestaande tijdregistratie.} other {De tijd overlapt # bestaande tijdregistraties.}} Bij het opslaan wordt meestal de overlappende tijd verwijderd. Registraties kunnen worden gewist als ze volledig binnen de nieuwe periode vallen of als er te weinig geregistreerde tijd overblijft.",
+		"ENTRY_OVERLAPPING": "{when} · {duration} overlap",
 		"ENTRY_REMOVED": "{when} · {duration} wordt verwijderd",
 		"RUNNING_SINCE": "Loopt sinds {start}",
 		"NO_TASK": "Geen taak",
