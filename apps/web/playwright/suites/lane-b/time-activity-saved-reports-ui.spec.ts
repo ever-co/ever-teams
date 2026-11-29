@@ -404,7 +404,7 @@ const december31Text = () => dayTextOfKey(`${new Date().getFullYear()}-12-31`);
  * U+0020 U+2013 U+0020) against that run's line 67/68 diff (U+2009 U+2013 U+2009 on the Node side). The month and day
  * content stays what `formatRange` produces, so it is still locale- and zone-correct.
  */
-const reportReferenceDate = new Date(2026, 2, 4, 12);
+const reportReferenceDate = new Date(2024, 2, 4, 12);
 const periodRangeText = (startDate: string, endDate: string) => {
 	const currentYear = String(reportReferenceDate.getFullYear());
 	const showYear = !startDate.startsWith(currentYear + '-') || !endDate.startsWith(currentYear + '-');
@@ -842,7 +842,7 @@ test('2 a served list over two pages: both reads, the rows in served order, what
 	page,
 	fixture
 }) => {
-	const fixedPeriod = { startDate: '2026-02-24', endDate: '2026-03-03' };
+	const fixedPeriod = { startDate: '2024-02-24', endDate: '2024-03-03' };
 	const served = await bootServed(page, fixture, {
 		pageSize: 2,
 		reports: [
@@ -954,7 +954,7 @@ test('4 opening a saved report: the URL it writes, the period and grouping it ch
 	page,
 	fixture
 }) => {
-	const fixedPeriod = { startDate: '2025-12-29', endDate: '2026-01-05' };
+	const fixedPeriod = { startDate: '2023-12-29', endDate: '2024-01-05' };
 	const rangeText = periodRangeText(fixedPeriod.startDate, fixedPeriod.endDate);
 	const served = await bootServed(
 		page,

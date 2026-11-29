@@ -6,7 +6,7 @@ import type { Locator } from '@playwright/test';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { mockReset, signInAndVisit } from '../../helpers';
-import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
+import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
 /**
  * What a signed-in reader **does to one time entry** on Reports › the timesheet of a member
  * (`/reports/timesheet/<memberId>`, `app/[locale]/(main)/reports/timesheet/[memberId]/page.tsx` →
@@ -69,9 +69,9 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * day is a `dayKeysOf(week)` step (`setUTCDate` on the week's own Monday), never a millisecond offset, and every
  * label, cell name, header, group span and period string is rebuilt from those served values with the same `Intl`
  * options the page uses. `openedWeekOf()` is the week the page opens on (`initialPeriodFor`,
- * `use-timesheets-page.ts:158-162`, named in the profile zone, and the mock profile is `timeZone: 'UTC'`,
+ * `use-timesheets-page.ts:158-162`, named in the browser zone; the mock profile is `timeZone: 'UTC'`,
  * `mock-gauzy-server.mjs:94`) — the one test 5 saves into, because `Add another period` places both intervals in the
- * member's own today. `futureWeekOf()` is two weeks ahead, so all seven of its days are after today on a
+ * member's own today. `futureWeekOf()` is the next browser week, so all seven of its days are after today on a
  * Monday as on a Sunday: that is the week test 8 measures `LOCK_FUTURE` on, and its served `future-mon` log is what
  * keeps a row there to lock. The opened week's own future days are counted from the browser's today rather than
  * assumed (`afterToday.length`), because on a Sunday there are none. `Add row` is measured two whole weeks further
@@ -500,7 +500,7 @@ const WEEKDAY_INDEX: Record<string, number> = {
 	Friday: 5,
 	Saturday: 6
 };
-/** The week `thisWeekOf` builds (`use-manual-time-edits-report.ts:59-61`): Monday 00:00 … Sunday 23:59:59.999 **in the profile zone**. */
+/** Choose the Monday from the reference date in the requested zone. The mock UTC profile supplies the query bounds. */
 const weekOfZone = (zone: string, weeksFromNow = 0) => {
 	const parts = new Intl.DateTimeFormat('en-US', {
 		timeZone: zone,
@@ -531,6 +531,8 @@ function weekOfMonday(monday: Date) {
 	};
 }
 type ServedWeek = ReturnType<typeof weekOfZone>;
+/** The picker opens on the browser's calendar week, even when the UTC profile is on a different day. */
+const openedWeekOf = (offset = 0) => weekOfZone(LANE_TIME_ZONE, offset);
 /** `week` moved by whole weeks, named by the same zone: `setUTCDate` on its own Monday, never a millisecond step. */
 const shiftWeek = (week: ServedWeek, weeks: number) => {
 	const monday = new Date(`${week.fromKey}T12:00:00Z`);
@@ -549,7 +551,7 @@ const weeksForwardOf = (from: ServedWeek, to: ServedWeek) => {
 	return steps;
 };
 /** Whole `Previous period` steps from the week the page opens on to `week` (a positive count: `week` is in the past). */
-const weeksBackOf = (week: ServedWeek) => weeksForwardOf(week, weekOfZone('UTC'));
+const weeksBackOf = (week: ServedWeek) => weeksForwardOf(week, openedWeekOf());
 /**
  * The week the served logs live in: **a whole week before** the one the page opens on (`initialPeriodFor`,
  * `use-timesheets-page.ts:158-162`), one step further back whenever that week is the one a month ends inside. Every
@@ -561,8 +563,8 @@ const weeksBackOf = (week: ServedWeek) => weeksForwardOf(week, weekOfZone('UTC')
  * inside one whole week only, so one extra step is always enough.
  */
 const servedWeek = () => {
-	const oneBack = weekOfZone('UTC', -1);
-	return oneBack.fromKey.slice(0, 7) === oneBack.toKey.slice(0, 7) ? oneBack : weekOfZone('UTC', -2);
+	const oneBack = openedWeekOf(-1);
+	return oneBack.fromKey.slice(0, 7) === oneBack.toKey.slice(0, 7) ? oneBack : openedWeekOf(-2);
 };
 /** The seven calendar days of `week`, oldest first, as the `YYYY-MM-DD` keys its own zone names them by. */
 const dayKeysOf = (week: ServedWeek) =>
@@ -918,10 +920,8 @@ const servedWeeks = (): ServedWeeks => {
 	const shown = servedWeek();
 	return { shown, last: shiftWeek(shown, -1) };
 };
-/** The week the page opens on: `initialPeriodFor` names it in the profile zone, and the mock profile is UTC. */
-const openedWeekOf = () => weekOfZone('UTC');
-/** Two UTC weeks ahead leaves the whole fixture in the future even when local Monday starts before UTC Monday. */
-const futureWeekOf = () => shiftWeek(openedWeekOf(), 2);
+/** The following browser week is entirely in the future for the day-lock check. */
+const futureWeekOf = () => openedWeekOf(1);
 
 /* Every served task title is named here once and used by `servedLogs` and by the assertions alike. */
 const GROUP_TASK_TITLE = 'Suite group task';
@@ -940,7 +940,7 @@ const servedLogs = (fixture: Fixture, weeks: ServedWeeks): ServedLog[] => {
 	const project = { id: fixture.ids.project, name: PROJECT_NAME, color: '#22c55e' };
 	const shown = dayKeysOf(weeks.shown);
 	const last = dayKeysOf(weeks.last);
-	const opened = dayKeysOf(weekOfZone('UTC'));
+	const opened = dayKeysOf(openedWeekOf());
 	const future = dayKeysOf(futureWeekOf());
 	const logOf = (options: {
 		id: string;
@@ -2230,9 +2230,9 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 				)
 			).toHaveCount(0);
 		}
-		// On a local Sunday evening the displayed UTC week may already start on Monday.
+		// The picker opens on the browser week, and today's cell remains editable.
 		await expect(sheetCellInput(page, fixture.names.user, fixture.names.task, todayKey, browserZone)).toHaveCount(
-			openedDays.includes(todayKey) ? 1 : 0
+			1
 		);
 
 		// all seven days of the future fixture carry the future lock

@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import type { Locator } from '@playwright/test';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
-import { mockReset, signInAndVisit } from '../../helpers';
-import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
+import { browserDiffersFromUtc, mockReset, signInAndVisit } from '../../helpers';
+import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
 
 /**
  * What a signed-in manager sees on **Reports › the timesheet of a member** (`/reports/timesheet/<memberId>`,
@@ -416,7 +416,7 @@ const WEEKDAY_INDEX: Record<string, number> = {
 	Friday: 5,
 	Saturday: 6
 };
-/** The week `thisWeekOf` builds (`use-manual-time-edits-report.ts:59-61`): Monday 00:00 … Sunday 23:59:59.999 **in the profile zone**. */
+/** Choose the Monday from the reference date in the requested zone. The mock UTC profile supplies the query bounds. */
 const weekOfZone = (zone: string, weeksFromNow = 0, reference = new Date()) => {
 	const parts = new Intl.DateTimeFormat('en-US', {
 		timeZone: zone,
@@ -447,6 +447,8 @@ function weekOfMonday(monday: Date) {
 	};
 }
 type ServedWeek = ReturnType<typeof weekOfZone>;
+/** The picker opens on the browser's calendar week, even when the UTC profile is on a different day. */
+const openedWeekOf = (offset = 0) => weekOfZone(LANE_TIME_ZONE, offset);
 /** `week` moved by whole weeks, named by the same zone: `setUTCDate` on its own Monday, never a millisecond step. */
 const shiftWeek = (week: ServedWeek, weeks: number) => {
 	const monday = new Date(`${week.fromKey}T12:00:00Z`);
@@ -465,7 +467,7 @@ const weeksForwardOf = (from: ServedWeek, to: ServedWeek) => {
 	return steps;
 };
 /** Whole `Previous period` steps from the week the page opens on to `week` (a positive count: `week` is in the past). */
-const weeksBackOf = (week: ServedWeek) => weeksForwardOf(week, weekOfZone('UTC'));
+const weeksBackOf = (week: ServedWeek) => weeksForwardOf(week, openedWeekOf());
 /**
  * The week the served logs live in: **a whole week before** the one the page opens on (`initialPeriodFor`,
  * `use-timesheets-page.ts:158-162`), one step further back whenever that week is the one a month ends inside. Every
@@ -477,8 +479,8 @@ const weeksBackOf = (week: ServedWeek) => weeksForwardOf(week, weekOfZone('UTC')
  * inside one whole week only, so one extra step is always enough.
  */
 const servedWeek = () => {
-	const oneBack = weekOfZone('UTC', -1);
-	return oneBack.fromKey.slice(0, 7) === oneBack.toKey.slice(0, 7) ? oneBack : weekOfZone('UTC', -2);
+	const oneBack = openedWeekOf(-1);
+	return oneBack.fromKey.slice(0, 7) === oneBack.toKey.slice(0, 7) ? oneBack : openedWeekOf(-2);
 };
 /** The seven calendar days of `week`, oldest first, as the `YYYY-MM-DD` keys its own zone names them by. */
 const dayKeysOf = (week: ServedWeek) =>
@@ -1133,11 +1135,14 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		report('read params', pageRead.params);
 		report('profile zone from the read', profileZone);
 		report('browser zone', browserZone);
-		const week = weekOfZone(profileZone);
-		expect(pageRead.params['startDate'], "the read does not start at the profile zone's Monday midnight").toBe(
+		expect(profileZone).toBe('UTC');
+		const week = weekOfZone(browserZone);
+		expect(pageRead.params['startDate'], "the read starts on the browser's Monday at midnight in UTC").toBe(
 			week.from
 		);
-		expect(pageRead.params['endDate'], "the read does not end at the profile zone's Sunday midnight").toBe(week.to);
+		expect(pageRead.params['endDate'], "the read ends on the browser's Sunday at the end of the UTC day").toBe(
+			week.to
+		);
 		expect(pageRead.params['organizationId']).toBe(fixture.ids.organizationA);
 		expect(pageRead.params['tenantId']).toBe(fixture.ids.tenantA);
 		expect(pageRead.params['activityLevel[start]']).toBe('0');
@@ -1188,13 +1193,14 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		// come from the read and from the browser. `timeZoneNotice.TITLE`, `use-profile-zone-notice`.
 		const notices = await textsOf(page.locator('output'));
 		report('output notices', notices);
-		const zoneNotice = page
-			.locator('output')
-			.filter({ hasText: EN.timeZoneNotice.TITLE.split('{')[0] })
-			.filter({ hasText: profileZone })
-			.filter({ hasText: browserZone });
-		await expect(zoneNotice).toHaveCount(1);
-		await expect(zoneNotice.first()).toContainText(EN.timeZoneNotice.DESCRIPTION.split('{')[0]);
+		const zoneNotice = page.locator('output').filter({ hasText: EN.timeZoneNotice.TITLE.split('{')[0] });
+		if (await browserDiffersFromUtc(page)) {
+			await expect(zoneNotice).toContainText(profileZone);
+			await expect(zoneNotice).toContainText(browserZone.replace(/_/g, ' '));
+			await expect(zoneNotice).toContainText(EN.timeZoneNotice.DESCRIPTION.split('{')[0]);
+		} else {
+			await expect(zoneNotice).toHaveCount(0);
+		}
 		const emptyTexts = await textsOf(bodyRegion(page).locator('h2, p, span'));
 		report('empty texts', emptyTexts);
 		await expect(bodyRegion(page)).toContainText(copy(T.EMPTY_TITLE, { period: periodText }));
@@ -1603,7 +1609,7 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		// `Next period` steps back over the served week and the week the page opened on, and one past the opened week —
 		// the week no preset names. The count is the whole weeks between the two, so it does not matter how far back the
 		// served week had to sit.
-		const next = weekOfZone('UTC', 1);
+		const next = openedWeekOf(1);
 		for (let step = weeksForwardOf(previous, next); step > 0; step -= 1) {
 			await nextButton.click();
 		}
@@ -1644,7 +1650,7 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		// (`-0c.log` snapshot `button "This week"`) where the next week showed the period text.
 		const readsBeforeBack = api.reads(LOGS_PATH).length;
 		await periodGroup.getByRole('button', { name: PERIOD.PREVIOUS, exact: true }).click();
-		const shownWeek = weekOfZone('UTC');
+		const shownWeek = openedWeekOf();
 		const backText = periodTextOf(shownWeek.from, shownWeek.to, 'UTC');
 		await expect(metaLine(page)).toContainText(backText);
 		await expect(
@@ -2782,7 +2788,7 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 				(label) => `${label}${MISSING_VALUE}${MISSING_VALUE}`
 			)
 		);
-		const openedWeek = weekOfZone('UTC');
+		const openedWeek = openedWeekOf();
 		await expect(metaLine(page)).toHaveText(periodTextOf(openedWeek.from, openedWeek.to, 'UTC'));
 		await expect(exportButton(page)).toBeDisabled();
 		const readsBeforeRetry = api.reads(LOGS_PATH).length;
