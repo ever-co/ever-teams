@@ -3483,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "返回团队",
 		"PUBLIC_TEAM": "公开团队",
+		"LOAD_ERROR_TITLE": "无法加载团队",
+		"LOAD_ERROR_MESSAGE": "请检查网络连接，然后重试。",
 		"PRIVATE_TEAM": "私密团队",
 		"creation": {
 			"NEW": "创建新团队"
