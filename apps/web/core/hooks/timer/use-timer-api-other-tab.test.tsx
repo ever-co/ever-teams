@@ -502,4 +502,25 @@ describe('the run another browser of the person started', () => {
 		expect(store.get(activeTeamTaskState)?.id).toBe('task-b');
 		expect(mockStopTimer).not.toHaveBeenCalled();
 	});
+
+	it("follows a run of this team that took the place of another team's run on the same task", async () => {
+		const { store } = renderBrowserThatPickedTaskB();
+		await act(async () => {
+			store.set(timerStatusState, {
+				running: true,
+				lastLog: { id: 'log-a', taskId: 'task-a', organizationTeamId: 'team-y', source: ETimeLogSource.TEAMS }
+			} as never);
+		});
+
+		// Between two status reads, that run was stopped and another one started on task A in this team
+		await act(async () => {
+			store.set(timerStatusState, {
+				running: true,
+				lastLog: { id: 'log-a2', taskId: 'task-a', organizationTeamId: 'team-x', source: ETimeLogSource.TEAMS }
+			} as never);
+		});
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-a');
+		expect(mockStopTimer).not.toHaveBeenCalled();
+	});
 });

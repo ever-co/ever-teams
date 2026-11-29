@@ -342,12 +342,23 @@ export function useTeamTasksState() {
 	// The run's task reaches this tab with the timer status, often after the task list: the active task follows it then
 	const runTaskId = useAtomValue(timerTaskIdState);
 	const keepsTaskPickedDuringRun = useAtomValue(keepsTaskPickedDuringRunState);
+	// Another run on the same task, as one of another team replaced by one of this team, is followed too
+	const runLogId = useAtomValue(runningLogIdState);
 	useEffect(() => {
 		if (isUpdatingActiveTask) {
 			return;
 		}
 		followRunTask(store, tasks, activeTeam?.id, authUserRef.current?.id);
-	}, [runTaskId, keepsTaskPickedDuringRun, tasks, activeTeam?.id, isUpdatingActiveTask, store, authUserRef]);
+	}, [
+		runTaskId,
+		runLogId,
+		keepsTaskPickedDuringRun,
+		tasks,
+		activeTeam?.id,
+		isUpdatingActiveTask,
+		store,
+		authUserRef
+	]);
 
 	// Get the active task from cookie and put on global store
 	useConditionalUpdateEffect(
