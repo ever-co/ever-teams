@@ -118,8 +118,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   page's own fill of a missing zone.
  * - The shell: `core/components/layouts/default-layout/time-zone-notice.tsx:22-49,85-110` with
  *   `core/hooks/settings/use-time-zone-notice.ts:98-155` and `core/lib/utils/time-zone-notice.ts:84-113`; the switcher
- *   `core/components/common/app-switcher/app-switcher-menu.tsx:69-80` (`aria-label = switchers.SWITCH_APP`) and
- *   `app-rail.tsx:86-98` (`<nav aria-label={switchers.EVER_APPS}>`, one link per app named `switchers.APP_OPENS_IN_NEW_TAB`).
+ *   `core/components/common/app-switcher/app-switcher-menu.tsx` (the trigger's `aria-label = switchers.APP_LAUNCHER`) and
+ *   `app-rail.tsx` `AppRail` (`<nav aria-label={switchers.APP_LAUNCHER}>`, one same-tab link per linked app, named by it).
  * - The API verbs: `core/services/client/api/users/user.service.ts:147-153` `updateUserAvatar` = **`PUT /user/<id>`** +
  *   `noteProfileSaved()` + `validateApiResponse(userSchema, …)`; `freshReadParam()` `:106-113` adds its parameter only in
  *   proxy mode, so on this lane the read is `GET /api/user/me?relations[0]=role&relations[1]=tenant&includeEmployee=true`
@@ -211,8 +211,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - **The App switcher section is absent as the lane serves the page** — no section, no tiles (`probe-1.log`), because the
  *   lane sets no `NEXT_PUBLIC_EVER_APP_LINKS`, so `HAS_EVER_APP_SWITCHER` is false (`preferences-settings-page.tsx:30-39`).
  *   Test 3 reaches it with `overrideRuntimeEnv` pointing one app at the mock origin, which keeps `shield.externalCalls()`
- *   empty; the rail link's `switchers.OPENS_IN_NEW_TAB` wording is in its `aria-label` (`app-rail.tsx:86-98`), not in its
- *   text — filtering on text found 0.
+ *   empty; the rail's tile for that app is the one rail link whose address is the mock's (every app opens in the same tab
+ *   since the App Launcher change, so no link says "new tab" any more).
  * - Console: every test that writes the profile sees one line that no test armed, `Encountered a script tag while
  *   rendering React component. Scripts inside React components are never executed when rendering on the client. Consider
  *   using template tag instead (…Element/template).` — `probe-5.log` and `probe-6.log` printed it whole, once each,
@@ -847,10 +847,11 @@ test.describe('Settings › Personal › Preferences', () => {
 		await expect(switcherGroup(page)).toHaveCount(1);
 		await expect(switcherGroup(page).locator('label')).toHaveCount(3);
 
-		const switcherButton = page.getByRole('button', { name: EN.switchers.SWITCH_APP });
-		const railNav = page.getByRole('navigation', { name: EN.switchers.EVER_APPS });
-		// the wording sits in the link's `aria-label` (`app-rail.tsx:86-98`), not in its text
-		const railLink = page.getByRole('link', { name: asPattern(EN.switchers.OPENS_IN_NEW_TAB) });
+		const switcherButton = page.getByRole('button', { name: EN.switchers.APP_LAUNCHER });
+		const railNav = page.getByRole('navigation', { name: EN.switchers.APP_LAUNCHER });
+		// the Gauzy tile is the rail's one link to this lane's mock: every app opens in the same tab, so no link says
+		// "new tab" any more (`OtherAppTile` in `app-rail.tsx`), and the Ever mark and "+ Add" point at Ever Platform
+		const railLink = railNav.locator(`a[href^="${MOCK_ORIGIN}"]`);
 		const seen: Record<string, unknown> = {};
 
 		const pickPlacement = async (label: string, value: string) => {
@@ -864,7 +865,7 @@ test.describe('Settings › Personal › Preferences', () => {
 		// with nothing stored the switcher sits in the sidebar, and there is no left rail yet
 		expect(await storageValue(page, 'app-switcher-placement')).toBeNull();
 		await expect(switcherButton).toHaveCount(1);
-		await expect(page.locator('header').getByRole('button', { name: EN.switchers.SWITCH_APP })).toHaveCount(0);
+		await expect(page.locator('header').getByRole('button', { name: EN.switchers.APP_LAUNCHER })).toHaveCount(0);
 		await expect(railNav).toHaveCount(0);
 
 		await pickPlacement(T.APP_SWITCHER_RAIL, 'rail');
@@ -879,20 +880,20 @@ test.describe('Settings › Personal › Preferences', () => {
 
 		await pickPlacement(T.APP_SWITCHER_HEADER, 'header');
 		seen.header = {
-			inHeader: await page.locator('header').getByRole('button', { name: EN.switchers.SWITCH_APP }).count(),
+			inHeader: await page.locator('header').getByRole('button', { name: EN.switchers.APP_LAUNCHER }).count(),
 			railNav: await railNav.count()
 		};
-		await expect(page.locator('header').getByRole('button', { name: EN.switchers.SWITCH_APP })).toHaveCount(1);
+		await expect(page.locator('header').getByRole('button', { name: EN.switchers.APP_LAUNCHER })).toHaveCount(1);
 		await expect(railNav).toHaveCount(0);
 
 		await pickPlacement(T.APP_SWITCHER_SIDEBAR, 'sidebar');
 		seen.sidebar = {
 			buttons: await switcherButton.count(),
-			inHeader: await page.locator('header').getByRole('button', { name: EN.switchers.SWITCH_APP }).count(),
+			inHeader: await page.locator('header').getByRole('button', { name: EN.switchers.APP_LAUNCHER }).count(),
 			railNav: await railNav.count()
 		};
 		await expect(switcherButton).toHaveCount(1);
-		await expect(page.locator('header').getByRole('button', { name: EN.switchers.SWITCH_APP })).toHaveCount(0);
+		await expect(page.locator('header').getByRole('button', { name: EN.switchers.APP_LAUNCHER })).toHaveCount(0);
 		await expect(railNav).toHaveCount(0);
 
 		await page.reload({ waitUntil: 'domcontentloaded' });
