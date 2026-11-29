@@ -1197,17 +1197,20 @@ test('a recent entry starts the timer and stops it again: the start body, the sh
 	expect(consoleFindings(shield), 'a start and a stop log nothing').toEqual([]);
 });
 
-test('a refused week read: the error notice, the page without its body, and Try again sending the read again', async ({
+test('a refused week read: the error notice, the empty body recovers its summary when Try again reads the same week', async ({
 	page,
 	fixture,
 	shield
 }) => {
 	const week = localWeek(0);
+	const logs = weekLogs(fixture, week);
+	const rates = ratesFor(fixture);
+	const refusals: Record<string, number> = { [LOGS_PATH]: 500 };
 	const served = await serveMyWeek(page, {
-		logs: weekLogs(fixture, week),
+		logs,
 		billable: [],
-		rates: ratesFor(fixture),
-		refusals: { [LOGS_PATH]: 500 }
+		rates,
+		refusals
 	});
 	await signInAndVisit(page, fixture, PAGE);
 
@@ -1224,11 +1227,30 @@ test('a refused week read: the error notice, the page without its body, and Try 
 	await expect.poll(() => served.weekReads().length, { timeout: 30_000 }).toBeGreaterThan(0);
 	const tryAgain = page.getByRole('button', { name: EN.pages.unauthorized.TRY_AGAIN, exact: true });
 	await expect(tryAgain).toBeVisible();
-	// a failing query is retried by itself, so this proves only that another read followed the click
-	const beforeTheClick = served.weekReads().length;
-	await tryAgain.click({ timeout: 15_000 });
-	await expect.poll(() => served.weekReads().length, { timeout: 30_000 }).toBeGreaterThan(beforeTheClick);
-	await expect(page.getByText(EN.dashboard.states.ERROR_TITLE, { exact: true })).toBeVisible();
+	const range = widenedOf(week);
+	expect(served.weekReads().at(-1)?.params).toMatchObject(range);
+	delete refusals[LOGS_PATH];
+	await Promise.all([
+		page.waitForResponse(
+			(response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					response.status() === 200 &&
+					url.pathname === LOGS_PATH &&
+					url.searchParams.get('employeeIds[0]') === fixture.ids.employee &&
+					url.searchParams.get('startDate') === range.startDate &&
+					url.searchParams.get('endDate') === range.endDate &&
+					!url.searchParams.has('billableOnly')
+				);
+			},
+			{ timeout: 30_000 }
+		),
+		tryAgain.click({ timeout: 15_000 })
+	]);
+	const plan = planOf(fixture, logs, rates);
+	await expect(summaryOf(page)).toContainText(durationOf(plan.secondsOf(plan.within(week))));
+	await expect(page.getByText(EN.dashboard.states.ERROR_TITLE, { exact: true })).toHaveCount(0);
 
 	expect(
 		consoleFindings(shield, [armedHttpError('GET', '/timesheet/time-log', 500)]),

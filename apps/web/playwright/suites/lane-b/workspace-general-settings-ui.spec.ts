@@ -1664,25 +1664,29 @@ test.describe('Settings Workspace General', () => {
 		const input = rateInput(page);
 		await expect(input).toBeVisible();
 		await input.fill('60');
+		const readCount = () => served.calls().filter((call) => call.method === 'GET' && call.path === path).length;
+		const readsBeforeSave = readCount();
+		const writesBeforeSave = served.writes().length;
+		const events: string[] = [];
+		page.on('response', (response) => {
+			if (new URL(response.url()).pathname === path && response.request().method() === 'PUT' && response.ok()) {
+				events.push('PUT response');
+			}
+		});
+		page.on('request', (request) => {
+			if (new URL(request.url()).pathname === path && request.method() === 'GET') events.push('GET request');
+		});
 		await page.getByRole('button', { name: msg('common.SAVE'), exact: true }).click({ timeout: 15_000 });
 		await expect(page.getByRole('button', { name: msg('common.SAVE'), exact: true })).toBeDisabled();
-		// Every organization save reads the organization again before it writes (`organization.service.ts:31-37`). The
-		// 1.5 s below shows that second read had not started yet: the save chain has not let it go
-		// (`use-workspace-settings.ts:159-166`).
-		const readsBeforeRelease = served.calls().filter((call) => call.method === 'GET' && call.path === path).length;
-		const writesBeforeRelease = served.writes().length;
-		await page.waitForTimeout(1_500);
-		report('14 held', { reads: readsBeforeRelease, writes: writesBeforeRelease });
-		expect(served.writes().length, 'the second save had not been sent while the first was unanswered').toBe(
-			writesBeforeRelease
-		);
-		expect(
-			served.calls().filter((call) => call.method === 'GET' && call.path === path).length,
-			'not even the read ahead of the second save had started'
-		).toBe(readsBeforeRelease);
+		expect(readCount()).toBe(readsBeforeSave);
+		expect(served.writes()).toHaveLength(writesBeforeSave);
 
 		served.releaseOrganizationPuts();
 		const secondWrite = await waitForNthWrite(served, 'PUT', path, 2);
+		expect(events.slice(0, 2), 'the next save reads only after the first PUT answers').toEqual([
+			'PUT response',
+			'GET request'
+		]);
 		const writes = served.writes().filter((call) => call.path === path);
 		report('14 both saves', { bodies: writes.map((call) => call.body) });
 		expect(
@@ -1807,6 +1811,17 @@ test.describe('Settings Workspace General', () => {
 		await page.getByRole('button', { name: msg('common.SAVE'), exact: true }).click({ timeout: 15_000 });
 
 		const tenantWrite = await waitForWrite(served, 'PUT', '/api/tenant');
+		await expectSaveToast(
+			page,
+			msg('settings.workspace.NAME_MAYBE_UNFINISHED'),
+			msg('settings.workspace.NAME_SAVE_AGAIN')
+		);
+		// Both names may hold: the page re-reads both, and the row stays open on the name that was typed, with its own
+		// sentence under it (`inline-text-row.tsx:84-93`, `use-workspace-settings.ts:201-207`).
+		report('15b names', { organization: served.storedOrganization().name, tenant: served.storedTenantName() });
+		const field = identity.getByLabel(msg('settings.workspace.NAME_LABEL'), { exact: true });
+		await expect(field).toHaveValue(newName);
+		await expect(identity.getByRole('alert')).toHaveText(msg('settings.common.SAVE_FAILED'));
 		const writes = served.writes();
 		report('15b half rename writes', {
 			writes: writes.map((call) => ({ path: call.path, body: call.body })),
@@ -1819,18 +1834,6 @@ test.describe('Settings Workspace General', () => {
 		expect(served.storedOrganization().name, 'the organization may keep the new name, and the page says so').toBe(
 			newName
 		);
-
-		await expectSaveToast(
-			page,
-			msg('settings.workspace.NAME_MAYBE_UNFINISHED'),
-			msg('settings.workspace.NAME_SAVE_AGAIN')
-		);
-		// Both names may hold: the page re-reads both, and the row stays open on the name that was typed, with its own
-		// sentence under it (`inline-text-row.tsx:84-93`, `use-workspace-settings.ts:201-207`).
-		report('15b names', { organization: served.storedOrganization().name, tenant: served.storedTenantName() });
-		const field = identity.getByLabel(msg('settings.workspace.NAME_LABEL'), { exact: true });
-		await expect(field).toHaveValue(newName);
-		await expect(identity.getByRole('alert')).toHaveText(msg('settings.common.SAVE_FAILED'));
 		// Saving the same name again is what the toast asks for; the served tenant never took it, so this time the row
 		// prints the workspace's old name again.
 		await page.getByRole('button', { name: msg('common.SAVE'), exact: true }).click({ timeout: 15_000 });
