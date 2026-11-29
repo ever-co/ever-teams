@@ -2421,11 +2421,15 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		await expect(metaLine(page)).toHaveText(
 			`${periodTextOf(savedWeek.from, savedWeek.to, 'UTC')} · ${durationOf(5400)} · ${copy(T.MEMBER_COUNT, { count: 1 })}`
 		);
+		const savedDayLabel = copy(T.DAY_LABEL, {
+			day: C.TODAY,
+			date: formatWith({ month: 'short', day: 'numeric', timeZone: LANE_TIME_ZONE }).format(savedAt)
+		});
 		const savedRow = table(page)
 			.locator('[role=row]')
 			.filter({
 				has: page.getByRole('checkbox', {
-					name: copy(T.SELECT_DAY, { day: dayLabelOf(savedAt, LANE_TIME_ZONE) })
+					name: copy(T.SELECT_DAY, { day: savedDayLabel })
 				})
 			});
 		await expect(savedRow).toHaveCount(1);
