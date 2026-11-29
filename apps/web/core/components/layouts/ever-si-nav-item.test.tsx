@@ -67,8 +67,10 @@ describe('Ever SI sidebar row', () => {
 	beforeEach(() => {
 		localStorage.clear();
 		mockNavigation.pathname = '/en/dashboard';
-		// The row is the phone's way into Ever SI; on desktop the button on the sidebar's edge is.
+		// The row is the phone's way into Ever SI; on desktop the button on the sidebar's edge is. A phone's window:
+		// there Ever SI waits for the row, where a desktop screen shows it open before any choice.
 		mockSidebar.isMobile = true;
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
 		mockSidebar.setOpenMobile.mockClear();
 	});
 

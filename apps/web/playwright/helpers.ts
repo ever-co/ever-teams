@@ -414,19 +414,43 @@ export async function waitForShellReady(page: Page, timeout = 45_000): Promise<v
 }
 
 /**
+ * How a visit finds Ever SI.
+ *
+ * - `'closed'` (the default) is a person who has closed it, the state every page spec was written in: the page has
+ *   the whole canvas, and the panel adds no landmark or heading of its own.
+ * - `'first-visit'` keeps the storage empty, so the panel follows its own default (docked from 1280 px, see
+ *   `core/components/features/assistant/atoms/ever-si-panel.atom.ts`). Only the specs about that default ask for it
+ *   (`suites/mock/ever-si-dock.spec.ts`).
+ *
+ * The lanes run at 1280 × 720, where a docked panel leaves a page of about 640 px.
+ */
+export type EverSiStart = 'closed' | 'first-visit';
+
+/** The key `everSiPanelOpenAtom` remembers the person's choice under (`JSON`, so `'false'` is "closed"). */
+const EVER_SI_CHOICE_KEY = 'ever-si-panel-open';
+
+/**
  * Clears browser storage in place, navigates, and waits for the shell — the Playwright `hardVisit`.
  *
  * `requireShell: false` is for a route that has no authenticated shell to wait for (a sign-in page, a
  * page the app answers 404 for): there is no mark there, and waiting 45 s for one only hides what the
- * route actually did.
+ * route actually did. `everSi` is {@link EverSiStart}.
  */
-export async function hardVisit(page: Page, path: string, options: { requireShell?: boolean } = {}): Promise<void> {
+export async function hardVisit(
+	page: Page,
+	path: string,
+	options: { requireShell?: boolean; everSi?: EverSiStart } = {}
+): Promise<void> {
 	await page.goto(APP_ORIGIN, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
-	await page.evaluate(() => {
-		window.localStorage.clear();
-		window.sessionStorage.clear();
-		window.performance.clearMarks();
-	});
+	await page.evaluate(
+		({ choiceKey, closeEverSi }) => {
+			window.localStorage.clear();
+			window.sessionStorage.clear();
+			window.performance.clearMarks();
+			if (closeEverSi) window.localStorage.setItem(choiceKey, 'false');
+		},
+		{ choiceKey: EVER_SI_CHOICE_KEY, closeEverSi: options.everSi !== 'first-visit' }
+	);
 	await page.goto(`${APP_ORIGIN}${path}`, { waitUntil: 'domcontentloaded' });
 	if (options.requireShell !== false) await waitForShellReady(page);
 }
@@ -440,13 +464,19 @@ export async function signInAndVisit(
 	page: Page,
 	fixture: BootstrapFixture,
 	path: string,
-	options: { scope?: 'A' | 'B'; stubSession?: boolean; scenario?: MockScenario; requireShell?: boolean } = {}
+	options: {
+		scope?: 'A' | 'B';
+		stubSession?: boolean;
+		scenario?: MockScenario;
+		requireShell?: boolean;
+		everSi?: EverSiStart;
+	} = {}
 ): Promise<Page> {
 	// The scenario has to be set before the page loads, or the answer it changes has already been given.
 	if (options.scenario) await mockScenario(options.scenario);
 	await signInWithFixture(page.context(), fixture, options.scope ?? 'A');
 	if (options.stubSession !== false) await stubNextAuthSession(page);
-	await hardVisit(page, path, { requireShell: options.requireShell });
+	await hardVisit(page, path, { requireShell: options.requireShell, everSi: options.everSi });
 	return page;
 }
 

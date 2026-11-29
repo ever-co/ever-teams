@@ -15,6 +15,7 @@ import {
 	unstubNextAuthSession,
 	waitForShellReady,
 	type BootstrapFixture,
+	type EverSiStart,
 	type MockScenario,
 	type StubRequest
 } from './helpers';
@@ -67,7 +68,14 @@ export type MockControl = {
 
 export type AppFactory = (
 	path: string,
-	options?: { scope?: 'A' | 'B'; stubSession?: boolean; scenario?: MockScenario; requireShell?: boolean }
+	options?: {
+		scope?: 'A' | 'B';
+		stubSession?: boolean;
+		scenario?: MockScenario;
+		requireShell?: boolean;
+		/** Ever SI starts closed unless a spec about its first-visit default asks otherwise (`EverSiStart`). */
+		everSi?: EverSiStart;
+	}
 ) => Promise<Page>;
 
 export type AnonFactory = (path: string, options?: { stubSession?: boolean; scenario?: MockScenario }) => Promise<Page>;
@@ -157,7 +165,7 @@ export const test = base.extend<{
 			// A stub an earlier call put on this page goes first, so `stubSession: false` really means no stub.
 			await unstubNextAuthSession(page);
 			if (options.stubSession !== false) await stubNextAuthSession(page);
-			await hardVisit(page, path, { requireShell: options.requireShell });
+			await hardVisit(page, path, { requireShell: options.requireShell, everSi: options.everSi });
 			return page;
 		};
 		await use(app);

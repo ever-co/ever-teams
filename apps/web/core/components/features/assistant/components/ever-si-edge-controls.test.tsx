@@ -33,6 +33,13 @@ function renderWithStore(ui: ReactNode, store = createStore()) {
 	return store;
 }
 
+/** The person collapsed Ever SI: without a choice it starts open in a wide window, and the button waits. */
+function collapsedStore() {
+	const store = createStore();
+	store.set(everSiPanelOpenAtom, false);
+	return store;
+}
+
 function openButton() {
 	return screen.queryByRole('button', { name: 'chatView.OPEN_ASSISTANT' });
 }
@@ -42,10 +49,12 @@ describe("Ever SI's button on the sidebar's edge", () => {
 		localStorage.clear();
 		mockNavigation.pathname = '/en/dashboard';
 		mockSidebar.isMobile = false;
+		// A desktop window narrower than 1280 px, where Ever SI does not open by itself.
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
 	});
 
 	it('shows while Ever SI is collapsed, named for what it does', () => {
-		renderWithStore(<EverSiOpenButton />);
+		renderWithStore(<EverSiOpenButton />, collapsedStore());
 
 		const button = openButton() as HTMLElement;
 		expect(button.id).toBe('ever-si-open-button');
@@ -64,7 +73,7 @@ describe("Ever SI's button on the sidebar's edge", () => {
 			return frames.length;
 		});
 
-		const store = renderWithStore(<EverSiOpenButton />);
+		const store = renderWithStore(<EverSiOpenButton />, collapsedStore());
 		fireEvent.click(openButton() as HTMLElement);
 
 		expect(store.get(everSiPanelOpenAtom)).toBe(true);
@@ -87,10 +96,24 @@ describe("Ever SI's button on the sidebar's edge", () => {
 		expect(openButton()).toBeNull();
 	});
 
+	it('is not shown before any choice in a wide window, where Ever SI starts open beside the page', () => {
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+		renderWithStore(<EverSiOpenButton />);
+
+		expect(openButton()).toBeNull();
+	});
+
+	it('shows before any choice in a narrower desktop window, where the page keeps the room', () => {
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
+		renderWithStore(<EverSiOpenButton />);
+
+		expect(openButton()).not.toBeNull();
+	});
+
 	it('is not shown on the full page, where the page is Ever SI', () => {
 		mockNavigation.pathname = '/en/assistant';
 
-		renderWithStore(<EverSiOpenButton />);
+		renderWithStore(<EverSiOpenButton />, collapsedStore());
 
 		expect(openButton()).toBeNull();
 	});
@@ -98,13 +121,13 @@ describe("Ever SI's button on the sidebar's edge", () => {
 	it('is not shown on phones, whose menu keeps the Ever SI row', () => {
 		mockSidebar.isMobile = true;
 
-		renderWithStore(<EverSiOpenButton />);
+		renderWithStore(<EverSiOpenButton />, collapsedStore());
 
 		expect(openButton()).toBeNull();
 	});
 
 	it('is not shown to the visitors of a public team page', () => {
-		renderWithStore(<EverSiOpenButton publicTeam />);
+		renderWithStore(<EverSiOpenButton publicTeam />, collapsedStore());
 
 		expect(openButton()).toBeNull();
 	});
