@@ -1,7 +1,7 @@
 import { ETimerStatus } from '@/core/types/generics/enums/timer';
 import type { TOrganizationTeamEmployee } from '@/core/types/schemas';
 import { liveEntriesWithOwnOf } from './live-task-entries';
-import { canDeleteTasks, trackerOfTask } from './task-delete';
+import { canDeleteTasks, ownRunTaskIdOf, trackerOfTask } from './task-delete';
 
 function member(
 	id: string,
@@ -20,6 +20,17 @@ function member(
 		employee: { userId, fullName, isTrackingTime: Boolean(tracking), user: { name: fullName } }
 	} as unknown as TOrganizationTeamEmployee;
 }
+
+describe('the task of your own run', () => {
+	it('is the task its time log names, else the active task', () => {
+		expect(ownRunTaskIdOf(true, 'task-logged', 'task-active')).toBe('task-logged');
+		expect(ownRunTaskIdOf(true, undefined, 'task-active')).toBe('task-active');
+	});
+
+	it('is none while the timer is stopped', () => {
+		expect(ownRunTaskIdOf(false, 'task-logged', 'task-active')).toBeNull();
+	});
+});
 
 describe('who may delete a task', () => {
 	it.each([['ORG_TASK_EDIT'], ['ORG_TASK_DELETE'], ['ALL_ORG_EDIT']])('anyone holding %s', (permission) => {
@@ -47,6 +58,17 @@ describe('who is tracking time on the task', () => {
 		const entries = liveEntriesWithOwnOf([marie, paul], 'task-2', 'user-paul');
 
 		expect(trackerOfTask('task-2', entries, 'member-paul')).toEqual({ kind: 'you' });
+	});
+
+	it('is you when your own timer runs on it, though the presence still shows you on another task', () => {
+		const paulOnOldTask = member('member-paul', 'user-paul', 'Paul Okafor', { taskId: 'task-1' });
+		const entries = liveEntriesWithOwnOf([paulOnOldTask], null, 'user-paul');
+
+		expect(trackerOfTask('task-2', entries, 'member-paul', 'task-2')).toEqual({ kind: 'you' });
+	});
+
+	it('is you when your own timer runs on a task of another team, which no presence shows', () => {
+		expect(trackerOfTask('task-other-team', [], undefined, 'task-other-team')).toEqual({ kind: 'you' });
 	});
 
 	it('is nobody when nobody tracks that task', () => {

@@ -11,14 +11,34 @@ export function canDeleteTasks(myPermissions: readonly string[]): boolean {
 export type TTaskTracker = Readonly<{ kind: 'you' }> | Readonly<{ kind: 'member'; name: string }>;
 
 /**
- * Who is tracking time on the task right now, the signed-in member first. A task someone tracks is not deleted: the
- * running timer would be left on a task that is gone.
+ * The task the signed-in person's own timer runs on, of any team. The run's time log names it; the active task stands
+ * in while the log does not.
+ */
+export function ownRunTaskIdOf(
+	isRunning: boolean,
+	loggedTaskId: string | null | undefined,
+	activeTaskId: string | null | undefined
+): string | null {
+	if (!isRunning) {
+		return null;
+	}
+	return loggedTaskId ?? activeTaskId ?? null;
+}
+
+/**
+ * Who is tracking time on the task right now: the signed-in person's own run first, then the team's presence. A task
+ * someone tracks is not deleted: the running timer would be left on a task that is gone.
  */
 export function trackerOfTask(
 	taskId: string,
 	liveEntries: readonly LiveEntry[],
-	ownMemberId: string | undefined
+	ownMemberId: string | undefined,
+	ownRunTaskId: string | null = null
 ): TTaskTracker | null {
+	// The own run is known before the presence catches up with it, and holds for a task of another team too
+	if (ownRunTaskId === taskId) {
+		return { kind: 'you' };
+	}
 	const onTask = liveEntries.filter((entry) => entry.taskId === taskId);
 	if (onTask.length === 0) {
 		return null;
