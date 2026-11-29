@@ -785,6 +785,19 @@ async function sectionText(page: Page, heading: string) {
 const stripCells = (page: Page) => page.locator(`${CONTENT} [role="listitem"]`);
 const sectionsTablist = (page: Page) => page.getByRole('tablist', { name: DETAIL.SECTIONS, exact: true });
 const sectionTabs = (page: Page) => sectionsTablist(page).getByRole('tab');
+/**
+ * Whether the app under test shows Docs, read off the runtime env of the page it served (`docs-enabled.ts`): a lane
+ * started without `E2E_DOCS=1` has it off (`test-servers.ts` sharedEnv), and then the page has no Docs tab.
+ */
+const docsShown = (page: Page) =>
+	page.evaluate(() => {
+		try {
+			const raw = document.documentElement.getAttribute('data-ever-teams-runtime-env') ?? '{}';
+			return (JSON.parse(raw) as Record<string, string>).NEXT_PUBLIC_DOCS_ENABLED === 'true';
+		} catch {
+			return false;
+		}
+	});
 const layoutTablist = (page: Page) => page.getByRole('tablist', { name: TEAM_TASKS.LAYOUT, exact: true });
 const headerRow = (page: Page) => page.locator('h1').locator('xpath=..');
 const breadcrumbNav = (page: Page) => page.getByRole('navigation', { name: 'breadcrumb', exact: true });
@@ -958,10 +971,10 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		await serveProject(page, ids, fixture.names, { tasks: servedTasks(fixture) });
 		await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
 		await settle(page);
+		const docs = await docsShown(page);
+		const tabs = [DETAIL.TAB_OVERVIEW, `${C.TASKS}3`, `${C.PEOPLE}2`, ...(docs ? [DOCS.TITLE] : [])];
 
-		await expect
-			.poll(() => tabLabels(sectionTabs(page)), { timeout: 20_000 })
-			.toEqual([DETAIL.TAB_OVERVIEW, `${C.TASKS}3`, `${C.PEOPLE}2`, DOCS.TITLE]);
+		await expect.poll(() => tabLabels(sectionTabs(page)), { timeout: 20_000 }).toEqual(tabs);
 		// Trash is a flag this lane never sets (`comments-trash-flags.ts:23-24`, `test-servers.ts` sharedEnv).
 		await expect(sectionsTablist(page).getByRole('tab', { name: EN.taskTrash.TAB, exact: true })).toHaveCount(0);
 		const overview = sectionTabs(page).first();
@@ -970,7 +983,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		for (const tab of [
 			{ param: 'tasks', label: `${C.TASKS}3` },
 			{ param: 'people', label: `${C.PEOPLE}2` },
-			{ param: 'docs', label: DOCS.TITLE }
+			...(docs ? [{ param: 'docs', label: DOCS.TITLE }] : [])
 		]) {
 			const tabButton = sectionTabs(page).filter({ hasText: tab.label }).first();
 			await tabButton.click({ timeout: 15_000 });
@@ -990,9 +1003,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 			});
 			await settle(page);
 			await expect(overview).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 });
-			await expect
-				.poll(() => tabLabels(sectionTabs(page)), { timeout: 20_000 })
-				.toEqual([DETAIL.TAB_OVERVIEW, `${C.TASKS}3`, `${C.PEOPLE}2`, DOCS.TITLE]);
+			await expect.poll(() => tabLabels(sectionTabs(page)), { timeout: 20_000 }).toEqual(tabs);
 			expect(new URL(page.url()).searchParams.get('tab')).toBe(unknown);
 		}
 	});
@@ -1542,7 +1553,12 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		// The sections are still there, with the counts the served project carries (1 member, no tasks).
 		await expect
 			.poll(() => tabLabels(sectionTabs(page)), { timeout: 20_000 })
-			.toEqual([DETAIL.TAB_OVERVIEW, `${C.TASKS}0`, `${C.PEOPLE}1`, DOCS.TITLE]);
+			.toEqual([
+				DETAIL.TAB_OVERVIEW,
+				`${C.TASKS}0`,
+				`${C.PEOPLE}1`,
+				...((await docsShown(page)) ? [DOCS.TITLE] : [])
+			]);
 	});
 
 	// ------------- 10. the Docs tab: the linked pages, detaching one, attaching one, and New page
@@ -1581,6 +1597,10 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 
 		await signInAndVisit(page, fixture, `${PROJECTS_PATHNAME(ids.project)}?tab=docs`);
 		await settle(page);
+		test.skip(
+			!(await docsShown(page)),
+			'this app runs with Docs off, so the page has no Docs tab: start the lane with E2E_DOCS=1 (test-servers.ts sharedEnv)'
+		);
 
 		await expect
 			.poll(() => innerTexts(pageRows(page)), { timeout: 20_000 })

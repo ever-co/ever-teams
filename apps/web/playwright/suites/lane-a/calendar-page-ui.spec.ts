@@ -1120,9 +1120,12 @@ const monthGridStartOffset = () => {
 	return dayOffsetOf(weekStartOf(firstOfMonth)) - 1;
 };
 const monthGridEndOffset = () => monthGridStartOffset() + 43;
-/** How many `Previous week` steps bring a served day into the shown week. */
+/**
+ * How many `Previous week` steps bring a served day into the shown week: whole weeks between the two Mondays (1 for
+ * yesterday on a Monday, 0 when yesterday is in this week); rounding absorbs a DST hour.
+ */
 const weeksBackTo = (offset: number) =>
-	Math.round((weekStartOf(at(0, 12, 0)).getTime() - weekStartOf(at(offset, 12, 0)).getTime()) / 86_400_000);
+	Math.round((weekStartOf(at(0, 12, 0)).getTime() - weekStartOf(at(offset, 12, 0)).getTime()) / (7 * 86_400_000));
 const showWeekOf = async (page: Page, offset: number) => {
 	await weekView(page);
 	for (let step = 0; step < weeksBackTo(offset); step += 1) {

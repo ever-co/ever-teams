@@ -146,6 +146,25 @@ const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
 /** A served time relative to now; nothing here pins a date (`inbox-page.tsx:213` groups by the render's `now`). */
 const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
 const hoursAhead = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+/**
+ * A served time on a known local day, for the cases that count the day groups (`groupInboxEntriesByDay` buckets by
+ * calendar day): `rank` steps back from now on today, never before midnight (a step is an hour, or a sixth of the
+ * time since midnight just after it), or `rank` hours before noon on an earlier day. `hoursAgo(1)` at 00:30 is
+ * yesterday, and `hoursAgo(25)` two days back.
+ */
+const servedOnDay = (daysBack: number, rank: number) => {
+	const now = new Date();
+	if (daysBack === 0) {
+		const midnight = new Date(now);
+		midnight.setHours(0, 0, 0, 0);
+		const step = Math.min(3_600_000, (now.getTime() - midnight.getTime()) / 6);
+		return new Date(now.getTime() - rank * step).toISOString();
+	}
+	const day = new Date(now);
+	day.setDate(day.getDate() - daysBack);
+	day.setHours(12 - rank, 0, 0, 0);
+	return day.toISOString();
+};
 
 /**
  * `snoozeUntil` (`core/lib/utils/inbox-entry.ts:440-459`) recomputed in Node — the same machine and zone the browser
@@ -519,14 +538,14 @@ const servedItems = (): ServedItem[] => [
 	notice('probe-mention', {
 		type: 'Mention',
 		title: 'Ana Mentioned you in "Probe mention subject"',
-		createdAt: hoursAgo(1)
+		createdAt: servedOnDay(0, 1)
 	}),
 	notice('probe-message', {
 		type: 'Message',
 		title: 'Dana sent you a message in #general: Probe message text', // lowercase ' sent ' is the platform's list word (`notification-inbox.ts:65`); capital 'Sent' printed 'Someone' (measured)
 		entity: 'ChatMessage',
 		entityId: 'probe-chat-1',
-		createdAt: hoursAgo(2)
+		createdAt: servedOnDay(0, 2)
 	}),
 	notice('probe-question', {
 		kind: 'QUESTION',
@@ -538,31 +557,31 @@ const servedItems = (): ServedItem[] => [
 			{ id: 'yes', label: 'Yes', recommended: true },
 			{ id: 'no', label: 'No' }
 		],
-		createdAt: hoursAgo(3)
+		createdAt: servedOnDay(0, 3)
 	}),
 	notice('probe-broadcast', {
 		type: 'Broadcast',
 		title: 'Eve published an announcement "Probe announcement"',
 		recipient: { isRead: false, snoozedUntil: hoursAhead(5) },
-		createdAt: hoursAgo(4)
+		createdAt: servedOnDay(0, 4)
 	}),
 	notice('probe-assignment', {
 		type: 'Assignment',
 		title: 'Ben Assigned you "Probe task title"',
-		createdAt: hoursAgo(25)
+		createdAt: servedOnDay(1, 0)
 	}),
 	notice('probe-comment', {
 		type: 'Comment',
 		title: 'Cleo Commented on "Probe comment subject"',
 		entity: 'Comment',
 		entityId: 'probe-comment-1',
-		createdAt: hoursAgo(50)
+		createdAt: servedOnDay(2, 0)
 	}),
 	notice('probe-payment', {
 		type: 'Payment',
 		title: 'A payment was recorded for you',
 		recipient: { isRead: true, isArchived: true },
-		createdAt: hoursAgo(50)
+		createdAt: servedOnDay(2, 1)
 	})
 ];
 
