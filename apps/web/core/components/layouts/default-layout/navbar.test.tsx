@@ -32,7 +32,9 @@ jest.mock('@/core/components/optimized-components/teams', () => ({
 jest.mock('@/core/components/notifications/inbox/notification-bell', () => ({ NotificationBell: () => null }));
 jest.mock('@/core/components/whats-new/whats-new-button', () => ({ WhatsNewButton: () => null }));
 jest.mock('./header/command-palette-trigger', () => ({ CommandPaletteTrigger: () => null }));
-jest.mock('../../common/keyboard-shortcuts', () => ({ KeyboardShortcuts: () => null }));
+jest.mock('../../common/keyboard-shortcuts', () => ({
+	KeyboardShortcuts: () => <div data-testid="keyboard-shortcuts" />
+}));
 jest.mock('@/core/components/common/skeleton/min-timer-skeleton', () => ({ MinTimerSkeleton: () => null }));
 jest.mock('@/core/components/common/skeleton/modal-skeleton', () => ({ ModalSkeleton: () => null }));
 jest.mock('@/core/components/common/skeleton/user-nav-avatar-skeleton', () => ({ UserNavAvatarSkeleton: () => null }));
@@ -75,5 +77,20 @@ describe('Navbar, for a member whose tracking is off', () => {
 		render(<Navbar showTimer={false} />);
 
 		expect(screen.queryByTestId('tracking-off')).toBeNull();
+	});
+});
+
+/**
+ * Selma works in a 768 px window with the sidebar open (#5691): the bar is 520 px wide, and the controls shown from
+ * a 768 px window ran over the breadcrumb and out of the window.
+ */
+describe('Navbar, in a bar the open sidebar narrows', () => {
+	it("shows its secondary controls by the bar's own width, not the window's", () => {
+		render(<Navbar showTimer />);
+
+		const group = screen.getByTestId('keyboard-shortcuts').parentElement;
+
+		expect(group?.className).toContain('@4xl/bar:flex');
+		expect(group?.className).not.toContain('md:flex');
 	});
 });

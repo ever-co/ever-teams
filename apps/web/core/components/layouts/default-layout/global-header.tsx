@@ -42,10 +42,12 @@ const GlobalHeader = forwardRef<HTMLDivElement, GlobalHeaderProps>(function Glob
 
 	return (
 		<div ref={ref} className="relative z-40 flex w-full shrink-0 flex-col bg-background">
-			<header className="flex h-11 min-h-11 w-full shrink-0 items-center gap-3 hairline-b border-border px-4">
+			{/* `@container/bar`: the bar shows its controls by its own width, which the open sidebar narrows (#5691) */}
+			<header className="@container/bar flex h-11 min-h-11 w-full shrink-0 items-center gap-3 hairline-b border-border px-4">
 				<div className="flex min-w-0 flex-1 items-center gap-2">
 					<MainSidebarTrigger />
-					{breadcrumb && <div className="min-w-0 flex-1">{breadcrumb}</div>}
+					{/* Clipped, never drawn under the controls when the bar is short of room */}
+					{breadcrumb && <div className="min-w-0 flex-1 overflow-hidden">{breadcrumb}</div>}
 				</div>
 				<Navbar
 					className="flex shrink-0 items-center"

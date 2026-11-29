@@ -131,7 +131,8 @@ export function Navbar({
 
 			{!isPublicTeam && <NotificationBell />}
 
-			<div className="hidden items-center gap-2 md:flex">
+			{/* From a 56rem bar up. Below it the account menu carries them (user-nav-menu), so none is out of reach */}
+			<div className="hidden items-center gap-2 @4xl/bar:flex">
 				{!isPublicTeam && (
 					<Suspense fallback={<CollaborateSkeleton />}>
 						<LazyCollaborate />

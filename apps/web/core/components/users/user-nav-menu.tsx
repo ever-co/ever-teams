@@ -362,7 +362,9 @@ function UserNavMenu({ identity, showsIdentity }: Readonly<{ identity: AccountId
 				</li>
 			</ul>
 
-			<ul className="flex flex-col items-center justify-start gap-2 md:hidden">
+			{/* Wherever the top bar may be under 56rem, which holds them from there: a 71rem window less the open
+			    15rem sidebar. Both may show them a little above that; never neither (#5691) */}
+			<ul className="flex flex-col items-center justify-start gap-2 min-[71rem]:hidden">
 				<MenuSeparator />
 				{!publicTeam && <Collaborate />}
 				{showsTeamsDropdown && <TeamsDropDown publicTeam={publicTeam || false} />}
