@@ -14,6 +14,7 @@ import {
 	teamTasksState,
 	timerStatusState
 } from '@/core/stores';
+import { ETimeLogSource } from '@/core/types/generics/enums/timer';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
 
 let mockCookieTaskId = 'task-a';
@@ -29,7 +30,9 @@ jest.mock('./use-organization-teams-employee', () => ({
 	useUpdateEmployeeActiveTask: () => ({ updateOrganizationTeamEmployeeActiveTask: jest.fn() })
 }));
 jest.mock('./use-update-task', () => ({ useUpdateTask: () => ({ updateTask: jest.fn() }) }));
-jest.mock('../../queries/user-user.query', () => ({ useUserQuery: () => ({ data: { id: 'user-a' } }) }));
+jest.mock('../../queries/user-user.query', () => ({
+	useUserQuery: () => ({ data: { id: 'user-a', employee: { id: 'employee-a' } } })
+}));
 
 import { useTeamTasksState } from './use-team-tasks-state';
 
@@ -303,5 +306,84 @@ describe('useTeamTasksState while the timer runs on a task outside the loaded li
 		});
 
 		expect(store.get(activeTeamTaskState)?.id).toBe('task-planned');
+	});
+});
+
+describe('useTeamTasksState while a run goes on in another app of the person (#5696)', () => {
+	const listedTask = (id: string) =>
+		({
+			id,
+			organizationId: 'org-a',
+			teams: [{ id: 'team-a' }],
+			members: [{ userId: 'user-a' }]
+		}) as unknown as TTask;
+
+	// A run of the desktop timer: picking another task in the web app does not stop it
+	const runOn = (taskId: string, logId: string) =>
+		({ running: true, lastLog: { id: logId, taskId, source: ETimeLogSource.DESKTOP } }) as never;
+
+	/** This tab had picked task B; the timer status says a run goes on on task A. */
+	function renderWhileRunGoesOn(status: never) {
+		mockCookieTaskId = 'task-b';
+		const store = createStore();
+		store.set(organizationTeamsState, [
+			{
+				id: 'team-a',
+				name: 'Team A',
+				tenantId: 'tenant-a',
+				members: [{ id: 'member-a', employeeId: 'employee-a', employee: { userId: 'user-a' } }]
+			}
+		] as never);
+		store.set(activeTeamIdState, 'team-a');
+		store.set(teamTasksState, [listedTask('task-a'), listedTask('task-b')]);
+		store.set(teamTasksCompleteState, true);
+		store.set(activeTeamTaskState, listedTask('task-b'));
+		store.set(timerStatusState, status);
+		const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+		const { result } = renderHook(() => useTeamTasksState(), { wrapper });
+		return { store, result };
+	}
+
+	beforeEach(() => {
+		jest.clearAllMocks();
+	});
+
+	it("shows the run's task over the task this tab picked before the run", () => {
+		const { store } = renderWhileRunGoesOn(runOn('task-a', 'log-1'));
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-a');
+	});
+
+	it('keeps a task the person picks in this tab while that run goes on', async () => {
+		const { store, result } = renderWhileRunGoesOn(runOn('task-a', 'log-1'));
+
+		await act(async () => {
+			await result.current.setActiveTask(listedTask('task-b'));
+		});
+		act(() => {
+			store.set(teamTasksState, [listedTask('task-a'), listedTask('task-b')]);
+		});
+		act(() => {
+			// The next status read of the same run
+			store.set(timerStatusState, runOn('task-a', 'log-1'));
+		});
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-b');
+	});
+
+	it('follows the task of the next run again, once that run ended', async () => {
+		const { store, result } = renderWhileRunGoesOn(runOn('task-a', 'log-1'));
+		await act(async () => {
+			await result.current.setActiveTask(listedTask('task-b'));
+		});
+
+		act(() => {
+			store.set(timerStatusState, { running: false } as never);
+		});
+		act(() => {
+			store.set(timerStatusState, runOn('task-a', 'log-2'));
+		});
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-a');
 	});
 });
