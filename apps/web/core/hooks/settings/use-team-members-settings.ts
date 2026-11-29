@@ -240,6 +240,7 @@ export function useTeamMembersSettings() {
 	const [roleOverrides, setRoleOverrides] = useState<Overrides<TeamRole>>({});
 	// The same roles, read by a change while the state of an earlier one has not rendered yet
 	const chosenRolesRef = useRef<Overrides<TeamRole>>({});
+	// The team writes of this page, role changes and removals, one after another
 	const roleWritesRef = useRef<Promise<void>>(Promise.resolve());
 	const [trackingOverrides, setTrackingOverrides] = useState<Overrides<boolean>>({});
 	const [workspaceRoleOverrides, setWorkspaceRoleOverrides] = useState<Overrides<string>>({});
@@ -456,17 +457,28 @@ export function useTeamMembersSettings() {
 				// As before: the team update below still removes the member, and Gauzy unassigns their tasks itself
 				logErrorInDev('Unassigning the removed member from the team tasks failed:', error);
 			}
-			const team = getActiveTeam();
-			if (!team) {
-				throw new Error('No active team');
-			}
-			const roster = rosterWithout(teamRosterOf(team.members ?? [], isTeamManagerMember), employeeId);
-			try {
-				await editOrganizationTeam({ ...team, ...roster });
-			} catch (error) {
-				showFailure('settings.members.REMOVE_FAILED', { name }, error);
-				throw error;
-			}
+			// Behind the role writes still unanswered, with the roles chosen on this page: sent at once from the team as
+			// read, the removal carried a member whose role change was in flight with their old role, and the server
+			// dropped that change while the row still printed the new one
+			const write = roleWritesRef.current.then(async () => {
+				const team = getActiveTeam();
+				if (!team) {
+					throw new Error('No active team');
+				}
+				const roster = rosterWithout(
+					rosterWithChosenRoles(team.members ?? [], chosenRolesRef.current),
+					employeeId
+				);
+				try {
+					await editOrganizationTeam({ ...team, ...roster });
+				} catch (error) {
+					showFailure('settings.members.REMOVE_FAILED', { name }, error);
+					throw error;
+				}
+			});
+			// A refused removal does not hold up the next write; the caller still gets the refusal
+			roleWritesRef.current = write.catch(() => undefined);
+			return write;
 		},
 		[deleteEmployeeFromTasks, editOrganizationTeam, findMember, getActiveTeam, showFailure]
 	);

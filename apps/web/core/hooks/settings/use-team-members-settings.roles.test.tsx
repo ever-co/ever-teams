@@ -73,28 +73,28 @@ function renderMembers() {
  * as read before the first, so it sent Nadia as a plain member: the server dropped her change while her row said
  * "Manager".
  */
+function holdFirstWrite() {
+	let answer: (refusal?: Error) => void = () => undefined;
+	mockEditOrganizationTeam.mockImplementationOnce(
+		() =>
+			new Promise<void>((resolve, reject) => {
+				answer = (refusal?: Error) => {
+					if (refusal) {
+						reject(refusal);
+						return;
+					}
+					resolve();
+				};
+			})
+	);
+	mockEditOrganizationTeam.mockResolvedValueOnce(undefined);
+	return (refusal?: Error) => answer(refusal);
+}
+
 describe('two role changes, the second made before the first is answered', () => {
 	beforeEach(() => {
 		mockEditOrganizationTeam.mockReset();
 	});
-
-	function holdFirstWrite() {
-		let answer: (refusal?: Error) => void = () => undefined;
-		mockEditOrganizationTeam.mockImplementationOnce(
-			() =>
-				new Promise<void>((resolve, reject) => {
-					answer = (refusal?: Error) => {
-						if (refusal) {
-							reject(refusal);
-							return;
-						}
-						resolve();
-					};
-				})
-		);
-		mockEditOrganizationTeam.mockResolvedValueOnce(undefined);
-		return (refusal?: Error) => answer(refusal);
-	}
 
 	it('sends the second once the first is answered, with the first change in it', async () => {
 		const answerFirst = holdFirstWrite();
@@ -154,6 +154,57 @@ describe('two role changes, the second made before the first is answered', () =>
 
 		const second = mockEditOrganizationTeam.mock.calls[1][0];
 		expect(second.managerIds).toEqual(['employee-lena', 'employee-omar']);
+	});
+});
+
+/**
+ * Lena makes Nadia a manager, then removes Omar before that answer comes back. The removal was sent at once, built
+ * from the team as read: it carried Nadia as a plain member, and the server dropped her change.
+ */
+describe('a removal made while a role change is unanswered', () => {
+	beforeEach(() => {
+		mockEditOrganizationTeam.mockReset();
+	});
+
+	it('is sent once the role change is answered, with that change in it', async () => {
+		const answerFirst = holdFirstWrite();
+		const { result } = renderMembers();
+
+		let removal: Promise<void> = Promise.resolve();
+		act(() => {
+			void result.current.changeRole('row-nadia', 'manager');
+			removal = result.current.removeMember('row-omar');
+		});
+		await waitFor(() => expect(mockEditOrganizationTeam).toHaveBeenCalledTimes(1));
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(mockEditOrganizationTeam).toHaveBeenCalledTimes(1);
+
+		await act(async () => {
+			answerFirst();
+			await removal;
+		});
+
+		const sent = mockEditOrganizationTeam.mock.calls[1][0];
+		expect(sent.memberIds).toEqual(['employee-lena', 'employee-nadia']);
+		expect(sent.managerIds).toEqual(['employee-lena', 'employee-nadia']);
+	});
+
+	it('does not hold up the next change when it is refused', async () => {
+		mockEditOrganizationTeam.mockRejectedValueOnce(new Error('Forbidden'));
+		mockEditOrganizationTeam.mockResolvedValueOnce(undefined);
+		const { result } = renderMembers();
+
+		await act(async () => {
+			await expect(result.current.removeMember('row-omar')).rejects.toThrow('Forbidden');
+		});
+		await act(async () => {
+			await result.current.changeRole('row-nadia', 'manager');
+		});
+
+		expect(mockEditOrganizationTeam).toHaveBeenCalledTimes(2);
+		expect(mockEditOrganizationTeam.mock.calls[1][0].managerIds).toEqual(['employee-lena', 'employee-nadia']);
 	});
 });
 
