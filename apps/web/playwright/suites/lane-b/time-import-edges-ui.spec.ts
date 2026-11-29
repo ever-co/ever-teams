@@ -681,6 +681,7 @@ async function serveTimeImportEdges(
 				if (held) {
 					await held.promise;
 				}
+				if (url.searchParams.get('organizationId') !== organizationId) return respond(call, 200, []);
 				const employeeId = url.searchParams.get('employeeId');
 				const start = Date.parse(url.searchParams.get('startDate') ?? '');
 				const end = Date.parse(url.searchParams.get('endDate') ?? '');
@@ -1103,7 +1104,7 @@ test.describe('time import edges ui', () => {
 			])
 		);
 		for (const lookup of addLookups) {
-			expect(lookup).toMatchObject(dayWindow);
+			expect(lookup).toMatchObject({ ...dayWindow, organizationId: fixture.ids.organizationA });
 		}
 
 		// and the import of the whole file completes
@@ -1266,7 +1267,14 @@ test.describe('time import edges ui', () => {
 		// the preview's read plus a re-check read for the viewer and the two members Gauzy created — none for the row
 		// that stayed left out
 		expect(served.lookups().length).toBe(4);
-		expect(new Set(served.lookups().map((lookup) => lookup.employeeId))).toEqual(
+		const addCall = served.calls.findIndex((call) => call.path === PLACEHOLDER_BULK && call.method === 'POST');
+		const addLookups = served.lookups(addCall + 1);
+		expect(addLookups).toHaveLength(3);
+		const dayWindow = dayWindowOf(day);
+		for (const lookup of addLookups) {
+			expect(lookup).toMatchObject({ ...dayWindow, organizationId: fixture.ids.organizationA });
+		}
+		expect(new Set(addLookups.map((lookup) => lookup.employeeId))).toEqual(
 			new Set([
 				fixture.ids.employee,
 				'e0000000-0000-4000-8000-000000000001',
@@ -1555,6 +1563,7 @@ test.describe('time import edges ui', () => {
 
 		const confirmStart = served.calls.length;
 		const release = served.holdNextConflictRead();
+		const rowChecks = rows.map(() => served.holdNextConflictRead());
 		try {
 			await importButton.click();
 			// the re-check read was recorded and is still unanswered
@@ -1577,8 +1586,19 @@ test.describe('time import edges ui', () => {
 				posts: served.posts.length
 			});
 			expect(served.posts.length).toBe(0);
+			release();
+			for (const [index, releaseRow] of rowChecks.entries()) {
+				// One preview, one confirmation, then a separate conflict read for each row.
+				await expect.poll(() => served.conflictReads(), { timeout: 30_000 }).toBe(index + 3);
+				expect(served.openCalls(CONFLICT_ROUTE)).toHaveLength(1);
+				expect(served.posts.map((post) => post.body.description)).toEqual(
+					rows.slice(0, index).map((row) => row.notes)
+				);
+				releaseRow();
+			}
 		} finally {
 			release();
+			for (const releaseRow of rowChecks) releaseRow();
 		}
 
 		await expect(
