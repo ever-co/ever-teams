@@ -3483,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "Torna al Team",
 		"PUBLIC_TEAM": "Team pubblico",
+		"LOAD_ERROR_TITLE": "Impossibile caricare il team",
+		"LOAD_ERROR_MESSAGE": "Controlla la connessione e riprova.",
 		"PRIVATE_TEAM": "Team privato",
 		"creation": {
 			"NEW": "Crea un nuovo team"

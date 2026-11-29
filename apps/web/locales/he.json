@@ -3483,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "חזור לצוות",
 		"PUBLIC_TEAM": "צוות פומבי",
+		"LOAD_ERROR_TITLE": "לא ניתן היה לטעון את הצוות",
+		"LOAD_ERROR_MESSAGE": "בדקו את החיבור ונסו שוב.",
 		"PRIVATE_TEAM": "צוות פרטי",
 		"creation": {
 			"NEW": "צור צוות חדש"

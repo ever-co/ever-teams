@@ -3483,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "Voltar para a Equipe",
 		"PUBLIC_TEAM": "Equipe Pública",
+		"LOAD_ERROR_TITLE": "Não foi possível carregar a equipe",
+		"LOAD_ERROR_MESSAGE": "Verifique a sua ligação e tente novamente.",
 		"PRIVATE_TEAM": "Equipe Privada",
 		"creation": {
 			"NEW": "Criar nova equipe"

@@ -3483,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "Powrót do Zespołu",
 		"PUBLIC_TEAM": "Publiczny Zespół",
+		"LOAD_ERROR_TITLE": "Nie udało się wczytać zespołu",
+		"LOAD_ERROR_MESSAGE": "Sprawdź połączenie i spróbuj ponownie.",
 		"PRIVATE_TEAM": "Prywatny Zespół",
 		"creation": {
 			"NEW": "Utwórz nowy zespół"
