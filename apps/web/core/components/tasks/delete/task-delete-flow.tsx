@@ -46,6 +46,12 @@ export function TaskDeleteFlow({
 	const hasStarted = useRef(false);
 	// Set at once: the click that confirms also closes the dialog, before the state of this render changes
 	const isDeletingRef = useRef(false);
+	// The latest render's answer: the trash path deletes after awaiting the trash check, from the render that began it
+	const trackerRef = useRef(tracker);
+
+	useEffect(() => {
+		trackerRef.current = tracker;
+	});
 	const title = task.title ?? '';
 
 	const showFailure = (error: unknown) => {
@@ -65,8 +71,9 @@ export function TaskDeleteFlow({
 
 	const runDelete = async (toTrash: boolean) => {
 		// Someone may have started a timer on it since the menu was opened, or while the confirmation was up
-		if (tracker) {
-			toast.error(refusalOf(t, tracker));
+		const trackerNow = trackerRef.current;
+		if (trackerNow) {
+			toast.error(refusalOf(t, trackerNow));
 			onClose();
 			return;
 		}

@@ -227,6 +227,28 @@ describe('deleting a task from its menu', () => {
 		expect(mockToastError).toHaveBeenCalledWith('taskTrash.TRACKED_BY {"name":"Marie Laurent"}');
 	});
 
+	it('refuses, naming her, when Marie started tracking it while the trash check was on its way', async () => {
+		let answerTrashCheck: (available: boolean) => void = () => undefined;
+		mockIsAvailable.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					answerTrashCheck = resolve;
+				})
+		);
+		const onClose = jest.fn();
+		const { rerender } = render(<TaskDeleteFlow task={TASK} onClose={onClose} />);
+
+		mockTracker = { kind: 'member', name: 'Marie Laurent' };
+		rerender(<TaskDeleteFlow task={TASK} onClose={onClose} />);
+		await act(async () => {
+			answerTrashCheck(true);
+		});
+
+		expect(mockDeleteTask).not.toHaveBeenCalled();
+		expect(mockToastError).toHaveBeenCalledWith('taskTrash.TRACKED_BY {"name":"Marie Laurent"}');
+		expect(onClose).toHaveBeenCalled();
+	});
+
 	it('keeps the active task when another one was deleted', async () => {
 		mockActiveTask = { id: 'task-2' };
 		const { onClose } = renderFlow();
