@@ -6837,7 +6837,7 @@
 		"RESERVED": "Il browser tiene quella combinazione per sé.",
 		"SINGLE_KEY_ONLY": "Un tasto dell'elenco attività è un solo tasto, non una sequenza.",
 		"NO_MOD_KEY": "Un tasto dell'elenco attività non può usare ⌘ o Ctrl.",
-		"LIST_KEY": "L'elenco attività tiene ↑, ↓, Enter, O ed Esc per sé.",
+		"LIST_KEY": "L'elenco attività tiene ↑, ↓, Enter, O, Esc e ⌘/Ctrl+A per sé.",
 		"CONFLICT": "Già usato da {commands}.",
 		"SAVED": "Scorciatoia salvata.",
 		"SAVE_FAILED": "Impossibile salvare la scorciatoia.",
@@ -6894,7 +6894,8 @@
 			"taskProject": "Cambia il progetto",
 			"taskAssignee": "Cambia gli assegnatari",
 			"sidebarToggle": "Mostra o nascondi la barra laterale",
-			"taskSearchFocus": "Cerca nell'elenco"
+			"taskSearchFocus": "Cerca nell'elenco",
+			"listSelectAll": "Seleziona tutte le attività"
 		},
 		"CHAT_SINGLE_KEY": "Un tasto della chat è un solo tasto, non una sequenza.",
 		"CHAT_TAKEN": "La chat usa già quel tasto (formattazione, invio, spostamento o scorrimento).",

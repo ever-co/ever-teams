@@ -6837,7 +6837,7 @@
 		"RESERVED": "Le navigateur garde cette combinaison pour lui.",
 		"SINGLE_KEY_ONLY": "Une touche de la liste des tâches est une seule touche, pas une séquence.",
 		"NO_MOD_KEY": "Une touche de la liste des tâches ne peut pas utiliser ⌘ ni Ctrl.",
-		"LIST_KEY": "La liste des tâches garde ↑, ↓, Enter, O et Esc pour elle.",
+		"LIST_KEY": "La liste des tâches garde ↑, ↓, Enter, O, Esc et ⌘/Ctrl+A pour elle.",
 		"CONFLICT": "Déjà utilisé par {commands}.",
 		"SAVED": "Raccourci enregistré.",
 		"SAVE_FAILED": "Le raccourci n'a pas pu être enregistré.",
@@ -6894,7 +6894,8 @@
 			"taskProject": "Changer le projet",
 			"taskAssignee": "Changer les personnes assignées",
 			"sidebarToggle": "Afficher ou masquer la barre latérale",
-			"taskSearchFocus": "Rechercher dans la liste"
+			"taskSearchFocus": "Rechercher dans la liste",
+			"listSelectAll": "Sélectionner toutes les tâches"
 		},
 		"CHAT_SINGLE_KEY": "Une touche du chat est une seule touche, pas une séquence.",
 		"CHAT_TAKEN": "Le chat utilise déjà cette touche (mise en forme, envoi, déplacement ou défilement).",

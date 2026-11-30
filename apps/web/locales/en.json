@@ -6837,7 +6837,7 @@
 		"RESERVED": "The browser keeps that combination for itself.",
 		"SINGLE_KEY_ONLY": "A task list key is one key, not a sequence.",
 		"NO_MOD_KEY": "A task list key cannot use ⌘ or Ctrl.",
-		"LIST_KEY": "The task list keeps ↑, ↓, Enter, O and Esc for itself.",
+		"LIST_KEY": "The task list keeps ↑, ↓, Enter, O, Esc and ⌘/Ctrl+A for itself.",
 		"CONFLICT": "Already used by {commands}.",
 		"SAVED": "Shortcut saved.",
 		"SAVE_FAILED": "The shortcut could not be saved.",
@@ -6894,7 +6894,8 @@
 			"taskProject": "Change the project",
 			"taskAssignee": "Change the assignees",
 			"sidebarToggle": "Show or hide the sidebar",
-			"taskSearchFocus": "Search in the list"
+			"taskSearchFocus": "Search in the list",
+			"listSelectAll": "Select every task"
 		},
 		"CHAT_SINGLE_KEY": "A chat key is one key, not a sequence.",
 		"CHAT_TAKEN": "The chat already uses that key (formatting, sending, moving or scrolling).",

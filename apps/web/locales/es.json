@@ -6837,7 +6837,7 @@
 		"RESERVED": "El navegador reserva esa combinación.",
 		"SINGLE_KEY_ONLY": "Una tecla de la lista de tareas es una sola tecla, no una secuencia.",
 		"NO_MOD_KEY": "Una tecla de la lista de tareas no puede usar ⌘ ni Ctrl.",
-		"LIST_KEY": "La lista de tareas reserva ↑, ↓, Enter, O y Esc para sí.",
+		"LIST_KEY": "La lista de tareas reserva ↑, ↓, Enter, O, Esc y ⌘/Ctrl+A para sí.",
 		"CONFLICT": "Ya lo usa {commands}.",
 		"SAVED": "Atajo guardado.",
 		"SAVE_FAILED": "No se pudo guardar el atajo.",
@@ -6894,7 +6894,8 @@
 			"taskProject": "Cambiar el proyecto",
 			"taskAssignee": "Cambiar los asignados",
 			"sidebarToggle": "Mostrar u ocultar la barra lateral",
-			"taskSearchFocus": "Buscar en la lista"
+			"taskSearchFocus": "Buscar en la lista",
+			"listSelectAll": "Seleccionar todas las tareas"
 		},
 		"CHAT_SINGLE_KEY": "Una tecla del chat es una sola tecla, no una secuencia.",
 		"CHAT_TAKEN": "El chat ya usa esa tecla (formato, envío, movimiento o desplazamiento).",
