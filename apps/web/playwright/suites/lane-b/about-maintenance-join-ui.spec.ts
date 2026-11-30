@@ -604,7 +604,7 @@ test.describe('lane-b · /about as the browser renders it', () => {
 		expect(consoleFindings(shield), 'the held version read reported a console error').toEqual([]);
 	});
 
-	test('with the branding overridden to the mock origin: the list as printed, a javascript:/malformed/credential address left out, and nothing when the operator set none', async ({
+	test('shows the configured app, company and privacy links in Learn more', async ({
 		page,
 		context,
 		fixture,
@@ -647,26 +647,38 @@ test.describe('lane-b · /about as the browser renders it', () => {
 				}
 			]); // the javascript: TERMS link is left out (probe-run-4.log Q5)
 
-		// Malformed and credential-carrying addresses are refused (about-info.test.ts:58-67); the other two turned off.
-		await overrideRuntimeEnv(page, {
-			APP_LINK: 'https://[bad',
-			COMPANY_LINK: 'http://user:secret@127.0.0.1:3996/private',
-			TERMS_LINK: '',
-			PRIVACY_POLICY_LINK: ''
-		});
-		await page.reload({ waitUntil: 'domcontentloaded' });
-		await expect(page.locator('section[aria-labelledby="about-version-details"]')).toBeVisible({ timeout: 60_000 });
-		await expect(page.locator('section[aria-labelledby="about-learn-more"]')).toHaveCount(0);
-
-		// Nothing set by the operator: no aside at all (about-info.test.ts:23-32).
-		await overrideRuntimeEnv(page, { APP_LINK: '', COMPANY_LINK: '', TERMS_LINK: '', PRIVACY_POLICY_LINK: '' });
-		await page.reload({ waitUntil: 'domcontentloaded' });
-		await expect(page.locator('section[aria-labelledby="about-version-details"]')).toBeVisible({ timeout: 60_000 });
-		await expect(page.locator('section[aria-labelledby="about-learn-more"]')).toHaveCount(0);
-
 		expectAllowedHosts(traffic, 'the branding override never left the lane');
 		expect(consoleFindings(shield), 'the branding override states reported a console error').toEqual([]);
 	});
+
+	for (const { scenario, appLink, companyLink } of [
+		{
+			scenario: 'invalid app and company links',
+			appLink: 'https://[bad',
+			companyLink: 'http://user:secret@127.0.0.1:3996/private'
+		},
+		{ scenario: 'no configured links', appLink: '', companyLink: '' }
+	]) {
+		test(`omits Learn more with ${scenario}`, async ({ page, context, fixture, shield }) => {
+			const traffic = await guardHosts(context);
+			await overrideRuntimeEnv(page, {
+				APP_LINK: appLink,
+				COMPANY_LINK: companyLink,
+				TERMS_LINK: '',
+				PRIVACY_POLICY_LINK: ''
+			});
+			await serveVersion(page);
+			await openSignedIn(page, context, fixture);
+			await hardVisit(page, '/about');
+
+			await expect(page.locator('section[aria-labelledby="about-version-details"]')).toContainText(
+				`v${VERSION_BODY.version}`
+			);
+			await expect(page.locator('section[aria-labelledby="about-learn-more"]')).toHaveCount(0);
+			expectAllowedHosts(traffic, scenario);
+			expect(consoleFindings(shield), scenario).toEqual([]);
+		});
+	}
 });
 
 test.describe('lane-b · /about copy buttons (clipboard permissions for this test only)', () => {
@@ -698,6 +710,10 @@ test.describe('lane-b · /about copy buttons (clipboard permissions for this tes
 			`${T.TIME_ZONE}: ${timeZone}`
 		].join('\n');
 
+		await expect(page.locator('section[aria-labelledby="about-version-details"]')).toContainText(
+			`v${VERSION_BODY.version}`,
+			{ timeout: 30_000 }
+		);
 		await page.getByRole('button', { name: T.COPY_DETAILS }).click({ timeout: 15_000 });
 		await expect(page.getByText(T.COPIED)).toBeVisible({ timeout: 15_000 });
 		// `formatAboutDetails` joins rows with '\n' (about-info.ts:107); Chromium on Windows hands the system

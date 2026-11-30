@@ -1612,17 +1612,31 @@ test('9 · an id that is not this task: the mock as it is (9a), an armed 404 (9b
 	const ids = fixture.ids;
 	await page.setViewportSize({ width: 1280, height: 900 });
 
-	const notFoundPanel = async (label: string, path: string, script: ServedScript) => {
+	const notFoundPanel = async (label: string, taskId: string, script: ServedScript, expectedStatus: number) => {
 		const served = await serveTaskDetail(page, ids, script);
-		const response = await signInAndLoad(page, fixture, path);
-		const status = response?.status();
+		const [taskRead] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === `/api/tasks/${taskId}`
+				);
+			}),
+			signInAndLoad(page, fixture, taskPage(taskId))
+		]);
+		expect(taskRead.status(), label).toBe(expectedStatus);
+		if (expectedStatus === 200) {
+			expect(taskId).not.toBe(ids.task);
+			expect(await taskRead.json()).toMatchObject({ id: ids.task });
+		}
 		await expect(page.getByRole('heading', { level: 2, name: PAGE.TASK_NOT_FOUND, exact: true })).toBeVisible();
 		await expect(page.getByText(PAGE.TASK_NOT_FOUND_DESCRIPTION)).toBeVisible();
 		const home = page.getByRole('link', { name: PAGE.GO_BACK_HOME, exact: true });
 		await expect(home).toHaveCount(1);
 		await expect(home).toHaveAttribute('href', '/');
 		report(label, {
-			documentStatus: status,
+			taskStatus: taskRead.status(),
 			h2: await textOf(page, 'h2'),
 			goBackHome: await home.getAttribute('href'),
 			reads: served.pathsOf()
@@ -1630,15 +1644,20 @@ test('9 · an id that is not this task: the mock as it is (9a), an armed 404 (9b
 	};
 
 	// 9a: no stub at all on /api/tasks/** — the mock answers any id with its own fixture task, and `page.tsx:54` decides
-	await notFoundPanel('9a unknown id, the mock as it is', taskPage(UNKNOWN_TASK_ID), { passthroughTaskRead: true });
+	await notFoundPanel('9a unknown id, the mock as it is', UNKNOWN_TASK_ID, { passthroughTaskRead: true }, 200);
 
 	// 9b: this file answers 404 for the fixture task's own id
-	await notFoundPanel('9b armed 404', taskPage(ids.task), { refusals: { [`/api/tasks/${ids.task}`]: 404 } });
+	await notFoundPanel('9b armed 404', ids.task, { refusals: { [`/api/tasks/${ids.task}`]: 404 } }, 404);
 
 	// 9c: a non-UUID id answered 406, which `use-task-queries.ts:18-23` maps to the same panel
-	await notFoundPanel('9c armed 406 for a non-UUID id', taskPage(NON_UUID_ID), {
-		refusals: { [`/api/tasks/${NON_UUID_ID}`]: 406 }
-	});
+	await notFoundPanel(
+		'9c armed 406 for a non-UUID id',
+		NON_UUID_ID,
+		{
+			refusals: { [`/api/tasks/${NON_UUID_ID}`]: 406 }
+		},
+		406
+	);
 
 	expect(
 		consoleFindings(shield, [
