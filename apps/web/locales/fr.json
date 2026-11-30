@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "Le temps suivi par les membres de l'équipe apparaît ici, avec le montant dû à leur taux.",
 			"EMPTY_FILTERED_TITLE": "Aucune entrée ne correspond à ces filtres",
 			"EMPTY_FILTERED_MESSAGE": "Les membres choisis n'ont suivi aucun temps sur cette période.",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "Aucun temps n'a été suivi sur les projets choisis pendant cette période.",
 			"NO_MEMBERS_TITLE": "Cette équipe n'a encore aucun membre",
 			"NO_MEMBERS_MESSAGE": "Les paiements dus listent le temps suivi par chaque membre, à son taux.",
 			"NO_RATES_TITLE": "Aucun membre ayant suivi du temps sur cette période n'a de taux.",

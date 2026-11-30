@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "Hier verschijnt de tijd die teamleden registreren, met het bedrag dat hun tegen hun tarief toekomt.",
 			"EMPTY_FILTERED_TITLE": "Geen items komen overeen met deze filters",
 			"EMPTY_FILTERED_MESSAGE": "De gekozen leden hebben in deze periode geen tijd geregistreerd.",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "Op de gekozen projecten is in deze periode geen tijd geregistreerd.",
 			"NO_MEMBERS_TITLE": "Dit team heeft nog geen leden",
 			"NO_MEMBERS_MESSAGE": "Te betalen toont de tijd van elk lid tegen zijn tarief.",
 			"NO_RATES_TITLE": "Geen enkel lid dat in deze periode tijd registreerde, heeft een tarief.",

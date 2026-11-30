@@ -2,8 +2,8 @@
 
 /**
  * #3176, Reports > Payments due: a manager filters what is owed by project as well as by member. The Filter menu offers
- * the organization's projects; a picked project is sent to Gauzy's owed report as `projectIds` and shows as a chip, and
- * removing the chip brings back the whole report.
+ * the organization's projects; a picked project is sent to Gauzy's owed report as `projectIds` and shows as a chip, an
+ * empty result names the picked projects rather than the members, and removing the chip brings back the whole report.
  */
 const PAYMENTS_DUE = '/reports/payments-due';
 const OWED_REPORT = '**/timesheet/time-log/report/owed-report*';
@@ -49,6 +49,7 @@ describe('Payments due filtered by project', () => {
 			cy.get('body').type('{esc}');
 			cy.get('body').type('{esc}');
 			cy.get('[role="menu"]').should('not.exist');
+			cy.contains('No time was tracked on the projects you picked in this period.').should('be.visible');
 
 			// The unfiltered report is the first read again: it may come back from the cache without a new request
 			cy.get(REMOVE_PROJECT_CHIP).should('be.visible').click();

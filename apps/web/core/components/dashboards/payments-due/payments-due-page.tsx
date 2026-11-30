@@ -45,6 +45,7 @@ export function PaymentsDuePage() {
 	const shownGroupCount = shown?.memberGroups.length ?? 0;
 	const hasRows = shownGroupCount > 0;
 	const isFiltered = report.isFiltered;
+	const hasProjectFilter = (report.filters.projects ?? []).length > 0;
 	const filterCategories = usePaymentsFilterCategories(report.members);
 	const shownFigures = shown?.figures ?? null;
 
@@ -138,6 +139,7 @@ export function PaymentsDuePage() {
 								<PaymentsDueEmpty
 									period={shownPeriod}
 									isFiltered={isFiltered}
+									hasProjectFilter={hasProjectFilter}
 									onClearFilters={report.clearFilters}
 									onPreviousPeriod={showPreviousPeriod}
 								/>

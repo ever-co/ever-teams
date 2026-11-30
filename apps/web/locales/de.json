@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "Hier erscheint die von den Teammitgliedern erfasste Zeit mit dem Betrag, der ihnen zu ihrem Satz zusteht.",
 			"EMPTY_FILTERED_TITLE": "Keine Einträge passen zu diesen Filtern",
 			"EMPTY_FILTERED_MESSAGE": "Die gewählten Mitglieder haben in diesem Zeitraum keine Zeit erfasst.",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "Auf den gewählten Projekten wurde in diesem Zeitraum keine Zeit erfasst.",
 			"NO_MEMBERS_TITLE": "Dieses Team hat noch keine Mitglieder",
 			"NO_MEMBERS_MESSAGE": "Fällige Zahlungen listet die Zeit jedes Mitglieds zu seinem Satz auf.",
 			"NO_RATES_TITLE": "Kein Mitglied, das in diesem Zeitraum Zeit erfasst hat, hat einen Satz.",

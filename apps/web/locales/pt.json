@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "O tempo registrado pelos membros da equipe aparece aqui, com o valor devido pela taxa de cada um.",
 			"EMPTY_FILTERED_TITLE": "Nenhuma entrada corresponde a estes filtros",
 			"EMPTY_FILTERED_MESSAGE": "Os membros escolhidos não registraram tempo neste período.",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "Nenhum tempo foi registrado nos projetos escolhidos neste período.",
 			"NO_MEMBERS_TITLE": "Esta equipe ainda não tem membros",
 			"NO_MEMBERS_MESSAGE": "Os pagamentos devidos listam o tempo de cada membro pela sua taxa.",
 			"NO_RATES_TITLE": "Nenhum membro que registrou tempo neste período tem taxa.",
