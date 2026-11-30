@@ -722,7 +722,7 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 		const reads = recordReportReads(page);
 		const plansTraffic = recordDocumentReads(page, PLANS_PATH);
 		const plansReads = () => plansTraffic.calls.filter((call) => call.framePathname === PAGE_PATH);
-		await signInAndVisit(page, fixture, PAGE_PATH);
+		await signInAndVisit(page, fixture, PAGE_PATH, { scenario: { planDate: todayKey() } });
 		await expect.poll(() => reads.length).toBeGreaterThanOrEqual(1);
 
 		const zone = await pageZone(page);
@@ -1330,6 +1330,9 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 	// --------------------------------- 7. what a reload keeps: nothing
 
 	test('7 · opening a group, changing the grouping, then reloading', async ({ page, fixture, shield }) => {
+		// Yesterday and today are both in Last 7 days. Today's entries stay visible when reload opens This week.
+		const yesterday = dayKey(-1);
+		const today = dayKey(0);
 		const manager = fixture.ids.employee;
 		const teammate = fixture.ids.teammateEmployee;
 		const calls = await serveWeeklyReport(page, {
@@ -1337,20 +1340,20 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 				{
 					employeeId: manager,
 					fullName: 'Served Manager',
-					dates: { [dayKey(-2)]: 3 * HOUR, [dayKey(-1)]: 9 * HOUR }
+					dates: { [yesterday]: 3 * HOUR, [today]: 9 * HOUR }
 				},
 				{
 					employeeId: teammate,
 					fullName: 'Served Teammate',
-					dates: { [dayKey(-2)]: 4 * HOUR, [dayKey(-1)]: 2 * HOUR }
+					dates: { [yesterday]: 4 * HOUR, [today]: 2 * HOUR }
 				}
 			]
 		});
 		await serveDailyPlans(page, [
-			{ date: dayKey(-2), employeeId: manager, workTimePlanned: 8, status: 'ready' },
-			{ date: dayKey(-1), employeeId: manager, workTimePlanned: 8, status: 'ready' },
-			{ date: dayKey(-2), employeeId: teammate, workTimePlanned: 4, status: 'ready' },
-			{ date: dayKey(-1), employeeId: teammate, workTimePlanned: 4, status: 'ready' }
+			{ date: yesterday, employeeId: manager, workTimePlanned: 8, status: 'ready' },
+			{ date: today, employeeId: manager, workTimePlanned: 8, status: 'ready' },
+			{ date: yesterday, employeeId: teammate, workTimePlanned: 4, status: 'ready' },
+			{ date: today, employeeId: teammate, workTimePlanned: 4, status: 'ready' }
 		]);
 		await signInAndVisit(page, fixture, PAGE_PATH);
 		await expect.poll(() => calls.length).toBeGreaterThanOrEqual(1);
@@ -1368,8 +1371,9 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 		const storedBefore = await page.evaluate(() =>
 			Object.keys(window.localStorage).sort((first, second) => first.localeCompare(second))
 		);
+		const readsBeforeReload = calls.length;
 		await page.reload({ waitUntil: 'domcontentloaded' });
-		await expect.poll(() => calls.length).toBeGreaterThanOrEqual(2);
+		await expect.poll(() => calls.length).toBeGreaterThan(readsBeforeReload);
 		const reloadedToggles = [
 			`false :: FM${fixture.names.user}`,
 			`false :: FT${fixture.names.teammate}`,
