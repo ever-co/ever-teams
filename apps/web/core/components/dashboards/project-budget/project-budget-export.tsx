@@ -9,6 +9,7 @@ import {
 	type CsvColumn,
 	downloadCsv,
 	downloadPdf,
+	downloadXlsx,
 	localDayKeyOf,
 	periodFileNameOf
 } from '@/core/lib/utils/dashboard-export';
@@ -48,7 +49,7 @@ type Translate = ReturnType<typeof useTranslations>;
 
 const FILE_PREFIX = 'project-budget';
 
-function fileNameOf(scope: BudgetScope, period: Period, extension: 'csv' | 'pdf') {
+function fileNameOf(scope: BudgetScope, period: Period, extension: 'csv' | 'pdf' | 'xlsx') {
 	if (scope === 'whole') {
 		const todayKey = localDayKeyOf(period.to);
 		return `${FILE_PREFIX}-to-${todayKey}.${extension}`;
@@ -251,6 +252,9 @@ export function useProjectBudgetExportOptions({
 		const pdfInput: PdfInput = { scope, period, groups, totals, figures, locale, t, costNoteKey };
 		const pdfFileName = fileNameOf(scope, period, 'pdf');
 		const csvFileName = fileNameOf(scope, period, 'csv');
+		const xlsxFileName = fileNameOf(scope, period, 'xlsx');
+		const sheetRows = rowsInViewOrder(groups);
+		const sheetColumns = csvColumnsOf(scope, t);
 		return [
 			{
 				key: 'pdf',
@@ -267,11 +271,13 @@ export function useProjectBudgetExportOptions({
 				key: 'csv',
 				label: t('dashboard.projectBudget.CSV'),
 				icon: <FileSheet />,
-				run: () => {
-					const rows = rowsInViewOrder(groups);
-					const columns = csvColumnsOf(scope, t);
-					downloadCsv(rows, columns, csvFileName);
-				}
+				run: () => downloadCsv(sheetRows, sheetColumns, csvFileName)
+			},
+			{
+				key: 'xlsx',
+				label: t('common.XLSX'),
+				icon: <FileSheet />,
+				run: () => downloadXlsx(sheetRows, sheetColumns, xlsxFileName)
 			}
 		];
 	}, [costNoteKey, figures, groups, locale, period, scope, t, totals]);
