@@ -579,7 +579,18 @@ test.describe('personal notification settings, the whole page', () => {
 				}
 			}
 		});
-		await signInAndVisit(page, fixture, PAGE_PATH);
+		// hardVisit opens the authenticated home page first. Its shell can read the same row.
+		const [settingsStart] = await Promise.all([
+			page
+				.waitForEvent(
+					'framenavigated',
+					(frame) => frame === page.mainFrame() && frame.url() === new URL(PAGE_PATH, APP_ORIGIN).href
+				)
+				.then(() => server.calls.length),
+			signInAndVisit(page, fixture, PAGE_PATH)
+		]);
+		const scopedReads = () =>
+			server.calls.slice(settingsStart).filter((call) => call.method === 'GET' && call.path === ROW_ROUTE);
 
 		await expect(page.getByRole('heading', { level: 1, name: ENTRY.TITLE, exact: true })).toBeVisible({
 			timeout: 30_000
@@ -589,9 +600,9 @@ test.describe('personal notification settings, the whole page', () => {
 
 		// The read, polled until it is on the record, then its query exactly as sent (finding 1).
 		await expect
-			.poll(() => readOf(server), { timeout: 30_000, message: 'the page never read its settings row' })
+			.poll(() => scopedReads()[0], { timeout: 30_000, message: 'the page never read its settings row' })
 			.toBeDefined();
-		const read = readOf(server) as ServedCall;
+		const read = scopedReads()[0];
 		expect(read.path, 'one read of the settings row, on the mock origin').toBe(ROW_ROUTE);
 		expect(
 			queryOf(read.search),
@@ -604,7 +615,7 @@ test.describe('personal notification settings, the whole page', () => {
 				`where[tenantId]=${ids.tenantA}`
 			].sort()
 		);
-		report('1 reads', { settingsReads: server.callsTo(ROW_ROUTE).length, paths: server.calls.map((c) => c.path) });
+		report('1 reads', { settingsReads: scopedReads().length, paths: server.calls.map((c) => c.path) });
 
 		// Every switch's state is the row's; a null is on (`isNotificationTypeOn` `use-notification-settings.ts:38-43`).
 		const switches: Array<[string, boolean]> = [
@@ -671,10 +682,7 @@ test.describe('personal notification settings, the whole page', () => {
 		// The sections as printed, in document order; Team and account has no id (finding 6). The count is a web-first
 		// assertion first, so the read below is taken on a page that already settled.
 		await expect(page.locator('section[id]')).toHaveCount(7);
-		expect(
-			server.calls.filter((call) => call.method === 'GET' && call.path === ROW_ROUTE),
-			'one scoped settings read'
-		).toHaveLength(1);
+		expect(scopedReads(), 'one scoped settings read').toHaveLength(1);
 		const sections = await page.locator('section[id]').evaluateAll((els) => els.map((el) => el.id));
 		expect(sections, 'the sections of the page').toEqual([
 			'notifications',
