@@ -11,13 +11,13 @@ import { trackedShareOf, trackedTaskIdsOf } from './use-manual-time-edits-report
 
 const TRACKED_ROWS = [{ projectId: 'project-web', seconds: 7200 } as DailyReportRow];
 
-function shareOf(tasks: string[]) {
+function shareOf(tasks: string[], isDailyError = false) {
 	return trackedShareOf({
 		manualSeconds: 1800,
 		dailyRows: TRACKED_ROWS,
 		filters: { ...EMPTY_EDITS_FILTERS, tasks },
-		isDailyReady: true,
-		isDailyError: false
+		isDailyReady: !isDailyError,
+		isDailyError
 	});
 }
 
@@ -34,5 +34,10 @@ describe('the share of tracked time filtered by task', () => {
 	it('says time without a task is not counted apart once No task is picked', () => {
 		expect(shareOf([NO_TASK_VALUE])).toEqual({ status: 'no-task-filter' });
 		expect(shareOf(['task-web', NO_TASK_VALUE])).toEqual({ status: 'no-task-filter' });
+	});
+
+	it('says the tracked time could not load for picked tasks, but not once No task leaves no share to load', () => {
+		expect(shareOf(['task-web'], true)).toEqual({ status: 'unavailable' });
+		expect(shareOf([NO_TASK_VALUE], true)).toEqual({ status: 'no-task-filter' });
 	});
 });

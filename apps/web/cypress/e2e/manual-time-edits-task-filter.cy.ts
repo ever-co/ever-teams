@@ -4,7 +4,8 @@
  * #3157, Reports > Manual time edits: a manager narrows the entries to one task. The Filter menu lists the tasks the
  * period's entries point to; the picked task shows as a chip, and the share of tracked time is read for that task.
  */
-const MANUAL_TIME_EDITS = '/reports/manual-time-edits';
+// Spec files share one global scope in the Cypress typecheck: the excel export spec already declares MANUAL_TIME_EDITS
+const TASK_FILTER_PAGE = '/reports/manual-time-edits';
 const DAILY_REPORT = '**/timesheet/time-log/report/daily*';
 
 /** The task ids a daily report request asks for, as Gauzy's query DTO reads them (`taskIds[0]=…`). */
@@ -30,7 +31,7 @@ describe('Manual time edits filtered by task', () => {
 		cy.intercept('GET', DAILY_REPORT).as('dailyReport');
 		cy.fixture('bootstrap').then((fixture) => {
 			const taskName = fixture.names.task;
-			cy.hardVisit(MANUAL_TIME_EDITS);
+			cy.hardVisit(TASK_FILTER_PAGE);
 			cy.wait('@dailyReport', { timeout: 30_000 })
 				.its('request.url')
 				.then((url) => expect(taskIdsOf(String(url)), 'the first read').to.deep.equal([]));
