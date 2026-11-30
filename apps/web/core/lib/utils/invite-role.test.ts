@@ -1,8 +1,8 @@
 import { invitationRoleOf } from './invite-role';
 
 /**
- * Diane picks "Manager" in the Invite dialog for Tomasz (#5739). Before, the invitation carried the organization's
- * Manager role, which has fewer rights than a member and no team. Now it carries the Member role and makes Tomasz the
+ * Diane picks "Manager" in the Invite dialog for Tom (#5739). Before, the invitation carried the organization's
+ * Manager role, which has fewer rights than a member and no team. Now it carries the Member role and makes Tom the
  * team's manager when he accepts. Member and Admin invitations send the role picked, as before.
  */
 const ROLES = [
