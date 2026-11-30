@@ -1816,6 +1816,12 @@ test('12. a refused Resend and a refused Revoke: the message by key, and the lis
 	expect(deleteIndex, 'the revoke action recorded its DELETE').toBeGreaterThanOrEqual(removeMark);
 	const reRead = await h.callAfter(deleteIndex + 1, 'GET', '/api/invite');
 	await expect.poll(() => reRead.answered).toBe(true);
+	expect(Object.fromEntries(new URLSearchParams(reRead.query))).toMatchObject({
+		'where[tenantId]': fixture.ids.tenantA,
+		'where[organizationId]': fixture.ids.organizationA,
+		'where[teams][id][0]': fixture.ids.teamA,
+		'where[status]': 'INVITED'
+	});
 	report('12 refused revoke', {
 		writes: writesSince(h, removeMark),
 		reads: readsSince(h, removeMark),
