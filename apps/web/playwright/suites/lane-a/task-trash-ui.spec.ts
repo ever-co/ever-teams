@@ -1149,4 +1149,43 @@ test.describe('lane-a · /team/tasks/trash: what the trash page shows and what t
 		});
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
+
+	test('13 · restoring the only search match keeps the filter and clearing it reveals the remaining task', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		await turnTrashOn(page);
+		const target = taskOf(1, { taskNumber: 'API-42' });
+		const survivor = taskOf(2);
+		const served = await serveTaskTrash(page, { items: [target, survivor] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect(rows(page)).toHaveCount(2);
+
+		const search = searchInput(page);
+		await search.fill('42');
+		await expect.poll(() => rowTexts(page)).toEqual([`API-42 ${plainRow(target.title, target.deletedAt)}`]);
+
+		const beforeRestore = served.calls.length;
+		await restoreButtons(page).click();
+		await expect(copy(page, T.NO_MATCH_TITLE)).toBeVisible();
+		await expect(search).toHaveValue('42');
+		await expect(rows(page)).toHaveCount(0);
+
+		const recovery = `PUT ${writePath(target.id, 'recover')}${writeQuery(fixture)}`;
+		const recoveryIndex = served.shapes().indexOf(recovery, beforeRestore);
+		expect(recoveryIndex).toBeGreaterThanOrEqual(beforeRestore);
+		await expect
+			.poll(() => served.shapes().slice(recoveryIndex + 1))
+			.toContain(`GET ${TRASH_ROUTE}${listQuery(fixture, '42')}`);
+
+		const beforeClear = served.calls.length;
+		await search.fill('');
+		await expect.poll(() => rowTexts(page)).toEqual([plainRow(survivor.title, survivor.deletedAt)]);
+		await expect
+			.poll(() => served.shapes().slice(beforeClear))
+			.toContain(`GET ${TRASH_ROUTE}${listQuery(fixture)}`);
+		expect(served.shapes().filter((shape) => !shape.startsWith('GET '))).toEqual([recovery]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
 });
