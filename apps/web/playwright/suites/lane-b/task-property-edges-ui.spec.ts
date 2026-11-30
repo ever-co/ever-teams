@@ -984,9 +984,8 @@ test('the move past the built-in status is refused: the disabled item and no req
 	// attribute plus the call log: `moveTo` returns before `onMove` when `offeredOrderOf` is `null`.
 	await expect(menuItemOf(page, copyOf.menuMoveUp)).toHaveAttribute('aria-disabled', 'true');
 	await closeRowMenu(page);
-	await page.waitForTimeout(2_000); // quiet window: proves that menu caused no reorder request
-	expect(api.writesOf('PATCH')).toEqual([]);
 	await expect.poll(() => rowsShape(page)).toEqual(asServed);
+	expect(api.writesOf('PATCH')).toEqual([]);
 
 	// The saved move: `queue` is the group's last row, so `Move up` is offered and enabled and `Move down` is out of place.
 	await openRowMenu(page, statuses.queue.id);

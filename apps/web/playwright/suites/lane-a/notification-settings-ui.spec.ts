@@ -671,6 +671,10 @@ test.describe('personal notification settings, the whole page', () => {
 		// The sections as printed, in document order; Team and account has no id (finding 6). The count is a web-first
 		// assertion first, so the read below is taken on a page that already settled.
 		await expect(page.locator('section[id]')).toHaveCount(7);
+		expect(
+			server.callsTo(ROW_ROUTE).filter((call) => call.method === 'GET'),
+			'one scoped settings read'
+		).toHaveLength(1);
 		const sections = await page.locator('section[id]').evaluateAll((els) => els.map((el) => el.id));
 		expect(sections, 'the sections of the page').toEqual([
 			'notifications',
@@ -1046,8 +1050,8 @@ test.describe('personal notification settings, the whole page', () => {
 		await page.reload({ waitUntil: 'domcontentloaded' });
 		await expect(quietSwitch(page)).toBeVisible({ timeout: 30_000 });
 		await expect(quietSwitch(page), 'quiet hours read back on').toHaveAttribute('aria-checked', 'true');
-		await expect(quietSection(page).getByLabel(C.QUIET_FROM)).toHaveCount(1);
-		await expect(quietSection(page).getByLabel(C.QUIET_TO)).toHaveCount(1);
+		await expect(from, 'the saved quiet-hours start on the workspace clock').toHaveValue('11:15 PM');
+		await expect(to, 'the saved quiet-hours end on the workspace clock').toHaveValue('7:00 AM');
 		await expect(quietSection(page).locator('[role=combobox]').first(), 'the digest hour reads back').toHaveText(
 			digest17
 		);
