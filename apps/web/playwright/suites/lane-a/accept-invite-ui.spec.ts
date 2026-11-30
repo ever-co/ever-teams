@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN } from '../../helpers';
+import { APP_ORIGIN, mockRequestsWhen } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -1146,7 +1146,11 @@ test.describe('lane-a · /auth/accept-invite: what the invited person sees and w
 	}) => {
 		// phase 1: this file answers only the two invitation calls and lets both follow-up reads through to the lane
 		// mock, which lists no organization (`mock-gauzy-server.mjs:895`) but does list its own team (`:655`)
-		const plan: ServedPlan = { followUpReads: true, readsToMock: true };
+		let releaseAccept!: () => void;
+		const acceptHold = new Promise<void>((resolve) => {
+			releaseAccept = resolve;
+		});
+		const plan: ServedPlan = { followUpReads: true, readsToMock: true, acceptHold };
 		const harness = await serveInvites(page, plan);
 
 		// the mock's own answer to the organization read, read from where it is served (probe 4 D1: `{total: 0, items: []}`)
@@ -1165,13 +1169,24 @@ test.describe('lane-a · /auth/accept-invite: what the invited person sees and w
 
 		await openInvitePage(page, `?code=${INVITE_CODE}&email=${INVITED_EMAIL}`);
 		await waitForCall(harness, 'POST', VALIDATE_ROUTE);
-		await fillTheForm(page);
-		await waitForCall(harness, 'POST', ACCEPT_ROUTE);
+		let beforeFollowUps: number;
+		try {
+			await fillTheForm(page);
+			await waitForCall(harness, 'POST', ACCEPT_ROUTE);
+			beforeFollowUps = (await mock.paths()).length;
+		} finally {
+			releaseAccept();
+		}
 
-		// both reads were recorded here and answered by the mock: this file's log and the mock's log hold them alike
+		// Both reads are forwarded to the backend after the browser harness records them.
 		await waitForCallAfter(harness, 'GET', ORGANIZATIONS_ROUTE, harness.indexOf('POST', ACCEPT_ROUTE));
 		await waitForCallAfter(harness, 'GET', TEAMS_ROUTE, harness.indexOf('POST', ACCEPT_ROUTE));
-		const mockPaths = await mock.paths();
+		const phaseRequests = await mockRequestsWhen((requests) =>
+			[ORGANIZATIONS_ROUTE, TEAMS_ROUTE].every((path) =>
+				requests.slice(beforeFollowUps).some((request) => request.method === 'GET' && request.path === path)
+			)
+		);
+		const mockPaths = phaseRequests.slice(beforeFollowUps).map((request) => request.path);
 		report('phase 1 mock paths', {
 			mockPaths: mockPaths.filter((path) => path === ORGANIZATIONS_ROUTE || path === TEAMS_ROUTE),
 			organizationLists
