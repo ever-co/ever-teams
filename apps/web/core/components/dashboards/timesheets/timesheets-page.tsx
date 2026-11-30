@@ -286,7 +286,7 @@ export function TimesheetsPage({ params }: Readonly<{ params: Promise<{ memberId
 		pickedMemberIds: page.filters.members,
 		isManage: permissions.isManage
 	});
-	const sheet = useTimesheetSheet(sheetLogs, page.period, emptySheetMembers);
+	const sheet = useTimesheetSheet(sheetLogs, page.period, emptySheetMembers, page.dayZone);
 	const sheetEditingSource = sheetEditingSourceOf(page);
 	const sheetEditing = useSheetEditing(sheetEditingSource, sheet);
 	const { pendingLogs } = sheet;
@@ -340,7 +340,8 @@ export function TimesheetsPage({ params }: Readonly<{ params: Promise<{ memberId
 		appliedFilters: filterControls.applied,
 		statusFilter: page.statusFilter,
 		search: page.search,
-		withEntryLabels: supportsEntryLabels
+		withEntryLabels: supportsEntryLabels,
+		dayZone: page.dayZone
 	});
 	const hasShownLogs = shownLogs.length > 0;
 
@@ -403,6 +404,7 @@ export function TimesheetsPage({ params }: Readonly<{ params: Promise<{ memberId
 				ownEmployeeId={permissions.employeeId}
 				preferredEmployeeId={filteredMemberId}
 				teamId={page.activeTeam?.id ?? null}
+				dayZone={page.dayZone}
 				emptyContent={emptyMessage}
 			/>
 		);

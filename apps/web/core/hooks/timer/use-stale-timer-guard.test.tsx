@@ -1540,3 +1540,79 @@ describe('useStaleTimerGuard, with time the run went on without the app', () => 
 		});
 	});
 });
+
+/**
+ * #5695: Marta starts her timer and closes the browser a few seconds later, before its first heartbeat. Its end is
+ * still its start, as for a client that sends no heartbeat, and the app kept all her time away without a word.
+ */
+describe('useStaleTimerGuard, with a run whose tab closed before its first heartbeat', () => {
+	/** Gauzy's answer for the run, which never had a heartbeat, read `minutes` after its start. */
+	const neverBeatenAnswer = (minutes: number) => {
+		const answered = lastLogAnswer(0);
+		answered.data[0].lastLog.stoppedAt = STARTED_AT;
+		answered.headers.date = new Date(Date.parse(STARTED_AT) + minutes * MINUTE).toUTCString();
+		return answered;
+	};
+	/** The browser that started the run, `minutes` ago: it remembers the end the API gave the run then. */
+	const startedHere = (minutes: number) => {
+		window.localStorage.setItem(
+			'ever-teams.timer.last-heartbeat',
+			JSON.stringify({ timeLogId: 'log-1', at: Date.now() - minutes * MINUTE, stoppedAt: STARTED_AT })
+		);
+	};
+	const openAppAfter = (minutes: number) => {
+		const page = loadPage();
+		mockGetLastTimerLog.mockResolvedValue(neverBeatenAnswer(minutes));
+		return { page, owner: page.mountOwner() };
+	};
+
+	beforeEach(() => {
+		mockGetLastTimerLog.mockReset();
+		mockStopTimer.mockReset().mockResolvedValue({ data: { running: false } });
+		mockToastInfo.mockReset();
+		window.localStorage.clear();
+	});
+
+	afterEach(() => {
+		pages.forEach((page) => page.signOut());
+		pages.forEach((page) => page.cleanup());
+		pages = [];
+	});
+
+	it('stops it at its start in the browser that started it, past the closed-tab delay, and says so', async () => {
+		startedHere(13);
+		const { page, owner } = openAppAfter(13);
+
+		await page.waitFor(() => expect(owner.result.current).toBe(true));
+
+		expect(mockStopTimer).toHaveBeenCalledWith({
+			source: ETimeLogSource.TEAMS,
+			startedAt: STARTED_AT,
+			stoppedAt: STARTED_AT,
+			timeLogId: 'log-1'
+		});
+		expect(mockToastInfo).toHaveBeenCalledWith(
+			'toasts.timer.STALE_STOPPED',
+			expect.objectContaining({ id: 'timer-stale-stopped' })
+		);
+	});
+
+	it('asks about the time away in that browser within the closed-tab delay, as after a heartbeat', async () => {
+		startedHere(7);
+		const { page } = openAppAfter(7);
+
+		await page.waitFor(() => expect(page.question()).not.toBeNull());
+
+		expect(page.question()).toEqual(expect.objectContaining({ timeLogId: 'log-1', from: STARTED_AT }));
+		expect(mockStopTimer).not.toHaveBeenCalled();
+	});
+
+	it('leaves the run going in a browser that did not start it, as for a client that sends no heartbeat', async () => {
+		const { page, owner } = openAppAfter(30);
+
+		await page.waitFor(() => expect(owner.result.current).toBe(true));
+
+		expect(mockStopTimer).not.toHaveBeenCalled();
+		expect(page.question()).toBeNull();
+	});
+});

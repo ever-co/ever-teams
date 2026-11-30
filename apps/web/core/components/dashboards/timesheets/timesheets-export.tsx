@@ -119,6 +119,8 @@ interface ExportInput {
 	/** The API stores labels on entries (#5368): the files then carry a Labels column. */
 	withEntryLabels: boolean;
 	locale: FormatLocale;
+	/** The zone the page counts its days in, so a file puts each entry on the day the page shows it on. */
+	dayZone: string | null;
 	t: Translate;
 }
 
@@ -127,7 +129,7 @@ interface ExportInput {
  * time, member, project, task, status, billable, the labels where the API stores them, the duration as `h:mm` and the
  * notes.
  */
-function runCsv({ logs, period, withEntryLabels, t }: ExportInput) {
+function runCsv({ logs, period, withEntryLabels, dayZone, t }: ExportInput) {
 	const textColumns = [dayColumnOf(t), ...entryColumnsOf(t, withEntryLabels)];
 	const columns: CsvColumn<TimesheetExportRow>[] = textColumns.map((column) => ({
 		header: column.header,
@@ -138,7 +140,7 @@ function runCsv({ logs, period, withEntryLabels, t }: ExportInput) {
 		valueOf: (row) => hoursMinutesOf(row.seconds)
 	});
 	columns.push({ header: t('common.NOTES'), valueOf: (row) => row.notes });
-	const rows = timesheetExportRowsOf(logs, t('common.PRIVATE_PROJECT'));
+	const rows = timesheetExportRowsOf(logs, t('common.PRIVATE_PROJECT'), dayZone);
 	const fileName = periodFileNameOf(FILE_PREFIX, period.from, period.to, 'csv');
 	downloadCsv(rows, columns, fileName);
 }
@@ -152,9 +154,9 @@ function sheetDurationOf(seconds: number) {
 	return seconds / SECONDS_PER_DAY;
 }
 
-async function runXlsx({ logs, period, withEntryLabels, t }: ExportInput) {
+async function runXlsx({ logs, period, withEntryLabels, dayZone, t }: ExportInput) {
 	const textColumns = [dayColumnOf(t), ...entryColumnsOf(t, withEntryLabels)];
-	const rows = timesheetExportRowsOf(logs, t('common.PRIVATE_PROJECT'));
+	const rows = timesheetExportRowsOf(logs, t('common.PRIVATE_PROJECT'), dayZone);
 	const lines: SheetLine[] = rows.map((row) => {
 		const texts = textColumns.map((column) => column.text(row));
 		return { cells: [...texts, sheetDurationOf(row.seconds), row.notes], isTotal: false };
@@ -225,7 +227,7 @@ function pdfGroupOf(
 }
 
 function pdfContentOf(input: ExportInput): EntriesPdfContent {
-	const { logs, period, withEntryLabels, locale, t } = input;
+	const { logs, period, withEntryLabels, locale, dayZone, t } = input;
 	const title = t('dashboard.timesheets.TITLE');
 	const columns = entryColumnsOf(t, withEntryLabels);
 	const headers = columns.map((column) => column.header);
@@ -239,7 +241,7 @@ function pdfContentOf(input: ExportInput): EntriesPdfContent {
 	});
 	const generatedFormat = dateFormatOf(locale, { dateStyle: 'long' });
 	const generatedDate = generatedFormat.format(new Date());
-	const days = timesheetExportDaysOf(logs, t('common.PRIVATE_PROJECT'));
+	const days = timesheetExportDaysOf(logs, t('common.PRIVATE_PROJECT'), dayZone);
 	return {
 		title,
 		period: pdfTextOf(formatPeriod(period, locale)),
@@ -278,12 +280,23 @@ export function useTimesheetExportOptions({
 	appliedFilters,
 	statusFilter,
 	search,
-	withEntryLabels
-}: Readonly<Omit<ExportInput, 'locale' | 't'>>): ExportOption[] {
+	withEntryLabels,
+	dayZone = null
+}: Readonly<Omit<ExportInput, 'locale' | 'dayZone' | 't'> & { dayZone?: string | null }>): ExportOption[] {
 	const t = useTranslations();
 	const locale = useWorkspaceLocale();
 	return useMemo(() => {
-		const input: ExportInput = { logs, period, appliedFilters, statusFilter, search, withEntryLabels, locale, t };
+		const input: ExportInput = {
+			logs,
+			period,
+			appliedFilters,
+			statusFilter,
+			search,
+			withEntryLabels,
+			locale,
+			dayZone,
+			t
+		};
 		return [
 			{
 				key: 'csv',
@@ -304,5 +317,5 @@ export function useTimesheetExportOptions({
 				run: () => runPdf(input)
 			}
 		];
-	}, [appliedFilters, locale, logs, period, search, statusFilter, t, withEntryLabels]);
+	}, [appliedFilters, dayZone, locale, logs, period, search, statusFilter, t, withEntryLabels]);
 }

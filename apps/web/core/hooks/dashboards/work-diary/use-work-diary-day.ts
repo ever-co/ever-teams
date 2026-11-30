@@ -2,7 +2,6 @@
 
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { endOfDay, startOfDay } from 'date-fns';
 import { queryKeys } from '@/core/query/keys';
 import { statisticsService } from '@/core/services/client/api/timesheets/statistic.service';
 import { getOrganizationIdCookie, getTenantIdCookie } from '@/core/lib/helpers/cookies';
@@ -11,6 +10,7 @@ import { isLiveDayRange, liveQueryOptionsOf } from '@/core/lib/utils/dashboard-l
 import { diaryDayOf } from '@/core/lib/utils/dashboards/work-diary';
 import type { TTimeSlotsData } from '@/core/types/schemas/timer/time-slot.schema';
 import { useMemberDayActivities } from '@/core/hooks/dashboards/activity/use-member-day-activities';
+import { dayOfInstantIn, dayStartIn, nextDayStartIn } from '@/core/lib/utils/zoned-time';
 
 const STALE_TIME = 1000 * 60 * 3;
 const GC_TIME = 1000 * 60 * 15;
@@ -30,15 +30,24 @@ function teamIdsOf(isOwn: boolean, teamId: string | null) {
 /**
  * One member's day in the work diary: the ten-minute slots with their screenshots and activity, and the app and site
  * entries recorded in them. Under the time-slot key family, so deleting a slot elsewhere refreshes it. Nothing is
- * read while `isEnabled` is false: the day is not on screen.
+ * read while `isEnabled` is false: the day is not on screen. The day is the one of `zone`, the profile's (#5725),
+ * the browser's without one.
  */
 export function useWorkDiaryDay({
 	employeeId,
 	isOwn,
 	teamId,
 	day,
-	isEnabled = true
-}: Readonly<{ employeeId: string | null; isOwn: boolean; teamId: string | null; day: Date; isEnabled?: boolean }>) {
+	isEnabled = true,
+	zone = null
+}: Readonly<{
+	employeeId: string | null;
+	isOwn: boolean;
+	teamId: string | null;
+	day: Date;
+	isEnabled?: boolean;
+	zone?: string | null;
+}>) {
 	const tenantId = getTenantIdCookie();
 	const organizationId = getOrganizationIdCookie();
 	const dayKey = localDayKeyOf(day);
@@ -47,7 +56,7 @@ export function useWorkDiaryDay({
 	const hasMember = Boolean(employeeId);
 	const canRead = hasScope && hasMember;
 	const isReady = canRead && isEnabled;
-	const isLive = isLiveDayRange(dayKey, dayKey);
+	const isLive = isLiveDayRange(dayKey, dayKey, dayOfInstantIn(new Date(), zone));
 	const slotsQuery = useQuery({
 		queryKey: [
 			...queryKeys.timer.timeSlots.all,
@@ -56,14 +65,15 @@ export function useWorkDiaryDay({
 			organizationId,
 			employeeId,
 			dayKey,
-			teamIds
+			teamIds,
+			zone
 		],
 		queryFn: async () => {
 			const entries = await statisticsService.getTimeSlotsStatistics({
 				employeeId: employeeId ?? '',
 				teamIds,
-				todayStart: startOfDay(day),
-				todayEnd: endOfDay(day)
+				todayStart: dayStartIn(day, zone),
+				todayEnd: new Date(nextDayStartIn(day, zone).getTime() - 1)
 			});
 			const memberEntry = entries.find((entry) => entry.id === employeeId);
 			return memberEntry?.timeSlots ?? NO_SLOTS;
@@ -74,8 +84,8 @@ export function useWorkDiaryDay({
 		...liveQueryOptionsOf(isLive)
 	});
 	const slots = slotsQuery.data ?? NO_SLOTS;
-	const diary = useMemo(() => diaryDayOf(slots, day), [day, slots]);
-	const apps = useMemberDayActivities({ employeeId, day, isEnabled });
+	const diary = useMemo(() => diaryDayOf(slots, day, zone), [day, slots, zone]);
+	const apps = useMemberDayActivities({ employeeId, day, isEnabled, zone });
 	return {
 		diary,
 		activities: apps.activities,

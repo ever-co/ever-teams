@@ -410,3 +410,117 @@ describe('the task another tab picks', () => {
 		expect(mockStopTimer).not.toHaveBeenCalled();
 	});
 });
+
+/**
+ * #5696: Priya picked task B in this browser, then started her timer on task A in another one. This browser showed the
+ * run under task B. Every browser of the person shows the task the run is on, and following it never stops the run.
+ */
+describe('the run another browser of the person started', () => {
+	/** This browser picked task B before the run, and reads its timer status as `status`, when given, before it mounts. */
+	function renderBrowserThatPickedTaskB({
+		status = null as unknown,
+		activeTask = task('task-b') as TTask | null
+	} = {}) {
+		mockBrowserCookies.teamId = 'team-x';
+		mockBrowserCookies.taskId = 'task-b';
+		mockGetOrganizationTeams.mockResolvedValue(teamList([team('team-x')]) as never);
+		const store = createStore();
+		store.set(organizationTeamsState, [team('team-x')] as never);
+		store.set(activeTeamIdState, 'team-x');
+		store.set(teamTasksState, [task('task-a'), task('task-b')]);
+		store.set(teamTasksCompleteState, true);
+		store.set(activeTeamTaskState, activeTask);
+		if (status) {
+			store.set(timerStatusState, status as never);
+		}
+		return renderTab(store);
+	}
+
+	it("shows the run's task once the timer status brings it, and sends no stop", async () => {
+		const { store } = renderBrowserThatPickedTaskB();
+
+		await act(async () => {
+			store.set(timerStatusState, timerRunningOn('task-a'));
+		});
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-a');
+		expect(mockStopTimer).not.toHaveBeenCalled();
+	});
+
+	it("keeps the run's task when the next task list read arrives", async () => {
+		const { store } = renderBrowserThatPickedTaskB();
+		await act(async () => {
+			store.set(timerStatusState, timerRunningOn('task-a'));
+		});
+
+		await act(async () => {
+			store.set(teamTasksState, [task('task-a'), task('task-b')]);
+		});
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-a');
+		expect(mockStopTimer).not.toHaveBeenCalled();
+	});
+
+	it("takes the run's task on a load that reads the task list after the timer status", async () => {
+		const { store } = renderBrowserThatPickedTaskB({ status: timerRunningOn('task-a'), activeTask: null });
+
+		await act(async () => {
+			store.set(teamTasksState, [task('task-a'), task('task-b')]);
+		});
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-a');
+		expect(mockStopTimer).not.toHaveBeenCalled();
+	});
+
+	it("still shows the run's task once the run ends, as the browser's own task", async () => {
+		const { store } = renderBrowserThatPickedTaskB();
+		await act(async () => {
+			store.set(timerStatusState, timerRunningOn('task-a'));
+		});
+
+		await act(async () => {
+			store.set(timerStatusState, { running: false } as never);
+		});
+		await act(async () => {
+			store.set(teamTasksState, [task('task-a'), task('task-b')]);
+		});
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-a');
+		expect(mockBrowserCookies.taskId).toBe('task-a');
+	});
+
+	it('does not follow a run of another team', async () => {
+		const { store } = renderBrowserThatPickedTaskB();
+
+		await act(async () => {
+			store.set(timerStatusState, {
+				running: true,
+				lastLog: { id: 'log-a', taskId: 'task-a', organizationTeamId: 'team-y', source: ETimeLogSource.TEAMS }
+			} as never);
+		});
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-b');
+		expect(mockStopTimer).not.toHaveBeenCalled();
+	});
+
+	it("follows a run of this team that took the place of another team's run on the same task", async () => {
+		const { store } = renderBrowserThatPickedTaskB();
+		await act(async () => {
+			store.set(timerStatusState, {
+				running: true,
+				lastLog: { id: 'log-a', taskId: 'task-a', organizationTeamId: 'team-y', source: ETimeLogSource.TEAMS }
+			} as never);
+		});
+
+		// Between two status reads, that run was stopped and another one started on task A in this team
+		await act(async () => {
+			store.set(timerStatusState, {
+				running: true,
+				lastLog: { id: 'log-a2', taskId: 'task-a', organizationTeamId: 'team-x', source: ETimeLogSource.TEAMS }
+			} as never);
+		});
+
+		expect(store.get(activeTeamTaskState)?.id).toBe('task-a');
+		expect(mockStopTimer).not.toHaveBeenCalled();
+	});
+});

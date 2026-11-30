@@ -325,8 +325,8 @@ const SidebarInset = React.forwardRef<HTMLDivElement, React.ComponentProps<'main
 				'relative flex min-h-svh min-w-0 flex-1 flex-col',
 				// Inset: the one rounded panel the pages render in, next to a sidebar that sits on the window background.
 				'peer-data-[variant=inset]:h-dvh peer-data-[variant=inset]:min-h-0 peer-data-[variant=inset]:overflow-clip peer-data-[variant=inset]:bg-background peer-data-[variant=inset]:text-foreground',
-				'md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:h-[calc(100dvh-1rem)] md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:hairline-ring md:peer-data-[variant=inset]:ring-border md:peer-data-[variant=inset]:shadow-[0_1px_3px_rgb(0_0_0/0.04)]',
-				'md:peer-data-[collapsible=offcanvas]:peer-data-[variant=inset]:ml-2',
+				'md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:h-[calc(100dvh-1rem)] md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:hairline-ring md:peer-data-[variant=inset]:ring-border md:peer-data-[variant=inset]:shadow-[0_1px_3px_rgb(0_0_0/0.04)]',
+				'md:peer-data-[collapsible=offcanvas]:peer-data-[variant=inset]:ms-2',
 				className
 			)}
 			{...props}
@@ -432,7 +432,7 @@ const SidebarGroupAction = React.forwardRef<HTMLButtonElement, React.ComponentPr
 				ref={ref as any}
 				data-sidebar="group-action"
 				className={cn(
-					'absolute right-3 top-3.5 flex aspect-square w-5 items-center justify-center rounded-md p-0 text-muted-foreground outline-hidden transition-transform hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25 [&>svg]:size-4 [&>svg]:shrink-0',
+					'absolute end-3 top-3.5 flex aspect-square w-5 items-center justify-center rounded-md p-0 text-muted-foreground outline-hidden transition-transform hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25 [&>svg]:size-4 [&>svg]:shrink-0',
 					// Increases the hit area of the button on mobile.
 					'after:absolute after:-inset-2 after:md:hidden',
 					'group-data-[collapsible=icon]:hidden',
@@ -463,7 +463,7 @@ const SidebarMenuItem = React.forwardRef<HTMLLIElement, React.ComponentProps<'li
 SidebarMenuItem.displayName = 'SidebarMenuItem';
 
 const sidebarMenuButtonVariants = cva(
-	'peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm text-foreground/80 outline-hidden transition-[width,height,padding,color,background-color,opacity] hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25 active:bg-foreground/8 disabled:pointer-events-none disabled:opacity-50 group-has-[[data-sidebar=menu-action]]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-foreground/5 data-[active=true]:font-medium data-[active=true]:text-foreground data-[state=open]:hover:bg-foreground/5 group-data-[collapsible=icon]:!size-8 group-data-[collapsible=icon]:!p-2 [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0',
+	'peer/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-start text-sm text-foreground/80 outline-hidden transition-[width,height,padding,color,background-color,opacity] hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25 active:bg-foreground/8 disabled:pointer-events-none disabled:opacity-50 group-has-[[data-sidebar=menu-action]]/menu-item:pe-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-foreground/5 data-[active=true]:font-medium data-[active=true]:text-foreground data-[state=open]:hover:bg-foreground/5 group-data-[collapsible=icon]:!size-8 group-data-[collapsible=icon]:!p-2 [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0',
 	{
 		variants: {
 			variant: {
@@ -545,7 +545,7 @@ const SidebarMenuAction = React.forwardRef<
 			ref={ref as any}
 			data-sidebar="menu-action"
 			className={cn(
-				'absolute right-1 top-1.5 flex aspect-square w-5 items-center justify-center rounded-md p-0 text-muted-foreground outline-hidden transition-transform hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25 peer-hover/menu-button:text-foreground [&>svg]:size-4 [&>svg]:shrink-0',
+				'absolute end-1 top-1.5 flex aspect-square w-5 items-center justify-center rounded-md p-0 text-muted-foreground outline-hidden transition-transform hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25 peer-hover/menu-button:text-foreground [&>svg]:size-4 [&>svg]:shrink-0',
 				// Increases the hit area of the button on mobile.
 				'after:absolute after:-inset-2 after:md:hidden',
 				'peer-data-[size=sm]/menu-button:top-1',
@@ -568,7 +568,7 @@ const SidebarMenuBadge = React.forwardRef<HTMLDivElement, React.ComponentProps<'
 			ref={ref}
 			data-sidebar="menu-badge"
 			className={cn(
-				'absolute right-1 flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-xs font-medium tabular-nums text-muted-foreground select-none pointer-events-none',
+				'absolute end-1 flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-xs font-medium tabular-nums text-muted-foreground select-none pointer-events-none',
 				'peer-hover/menu-button:text-foreground peer-data-[active=true]/menu-button:text-foreground',
 				'peer-data-[size=sm]/menu-button:top-1',
 				'peer-data-[size=default]/menu-button:top-1.5',
@@ -619,7 +619,7 @@ const SidebarMenuSub = React.forwardRef<HTMLUListElement, React.ComponentProps<'
 			ref={ref}
 			data-sidebar="menu-sub"
 			className={cn(
-				'mx-3.5 flex min-w-0 translate-x-px flex-col gap-0.5 hairline-l border-sidebar-border px-2 py-0.5',
+				'mx-3.5 flex min-w-0 translate-x-px flex-col gap-0.5 hairline-s border-sidebar-border rtl:-translate-x-px px-2 py-0.5',
 				'group-data-[collapsible=icon]:hidden',
 				className
 			)}

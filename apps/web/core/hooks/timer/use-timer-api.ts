@@ -861,6 +861,26 @@ export function useTimerApi({
 					!isEqual(timerStatus, res.data) &&
 					setTimerStatus(res.data);
 				onRequestLanded?.();
+				// The browser remembers the run it started, with the end the API gives it: until a heartbeat moves that end,
+				// the start is where the app last followed it, and a tab closed before then is treated as any closed tab
+				// (#5695). A run of a client that sends no heartbeat is never remembered here, so its age still proves nothing.
+				rememberHeartbeat(res.data?.lastLog);
+				// The run's first heartbeat goes now rather than a minute later, so every browser of the person reads it as
+				// followed from its first seconds on (#5695). The start set the heartbeat's reference: it counts the
+				// seconds since. A failure is logged by the heartbeat, and the next one goes with the interval. None while the
+				// time the app did not follow is still to be settled, as for any heartbeat (#5123): the page may have
+				// slept while the start was on its way.
+				if (res.data?.running && !isUnfollowedTimeUnsettled()) {
+					// Remembered as sent now: its answer may come back after a sleep
+					const sentAt = Date.now();
+					syncTimerMutate({
+						source: ETimeLogSource.TEAMS,
+						user: $user.current,
+						timeLogId: res.data.lastLog?.id
+					})
+						.then((answer) => rememberHeartbeat(answer?.data?.lastLog, sentAt))
+						.catch(() => undefined);
+				}
 				// The labels this start sent are the running entry's now; one picked while it was on its way stays picked
 				store.set(timerLabelsState, (current) => current.filter((id) => !labelIdsToUse.includes(id)));
 				// Notes typed before this start are the notes of the entry it created, and of no entry found running later.
@@ -1030,7 +1050,9 @@ export function useTimerApi({
 			isCurrentScope,
 			statusEnabled,
 			warnIfWorkspaceOpening,
-			store
+			store,
+			syncTimerMutate,
+			$user
 		]
 	);
 
@@ -1354,6 +1376,10 @@ export function useTimerApi({
 		// not stop the timer either (#5119)
 		const isTaskSwitch =
 			!!currentTaskId && lastActiveTaskId.current !== null && currentTaskId !== lastActiveTaskId.current;
+		// Taking the task the run is on is no switch away from it: every browser of the person shows that task while
+		// the run goes on, also one that showed another task until the run reached it (#5696)
+		const isRunTask = !!currentTaskId && currentTaskId === timerStatusRef.current?.lastLog?.taskId;
+		const isSwitchAwayFromRun = isTaskSwitch && !isRunTask;
 		const leftTaskId = store.get(leftActiveTaskIdState);
 		const isTaskLeft = !currentTaskId && leftTaskId !== null && leftTaskId === lastActiveTaskId.current;
 		// The owner clears the mark once it has seen that task left, or another task taken
@@ -1362,7 +1388,7 @@ export function useTimerApi({
 			store.set(leftActiveTaskIdState, null);
 		}
 
-		if ((isTaskSwitch || isTaskLeft) && timerStatusRef.current?.running && firstLoad) {
+		if ((isSwitchAwayFromRun || isTaskLeft) && timerStatusRef.current?.running && firstLoad) {
 			// If timer is started at some other source keep the timer running...
 			// If timer is started in the browser Stop the timer on Task Change
 			if (timerStatusRef.current.lastLog?.source === ETimeLogSource.TEAMS) {

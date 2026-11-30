@@ -263,6 +263,7 @@ function WorkDiaryPageContent() {
 							day={page.day}
 							trackedKeys={page.trackedKeys}
 							period={page.history}
+							dayZone={page.dayZone}
 							onPick={pickDay}
 						/>
 					}

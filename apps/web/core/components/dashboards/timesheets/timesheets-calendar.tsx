@@ -21,6 +21,7 @@ import {
 	weeksOfPeriod
 } from '@/core/lib/utils/dashboards/timesheets';
 import { isBreakLog } from '@/core/lib/utils/timer/timer-break';
+import { dayOfInstantIn } from '@/core/lib/utils/zoned-time';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
 import { useWorkspaceLocale } from '@/core/hooks/common/use-workspace-locale';
 import { useWorkspaceWeekStart } from '@/core/hooks/common/use-workspace-week-start';
@@ -233,7 +234,11 @@ function WeekBlock({
  */
 export function TimesheetsWeekView({ period, dayByKey, formatters, onOpenDay, notice }: Readonly<CalendarProps>) {
 	const weekStart = useWorkspaceWeekStart();
-	const weeks = useMemo(() => weeksOfPeriod(period, new Date(), weekStart), [period, weekStart]);
+	const dayZone = formatters.dayZone ?? null;
+	const weeks = useMemo(
+		() => weeksOfPeriod(period, dayOfInstantIn(new Date(), dayZone), weekStart),
+		[dayZone, period, weekStart]
+	);
 	const showsTitles = weeks.length > 1;
 	return (
 		<div className="flex flex-col gap-4">
@@ -372,7 +377,11 @@ function MonthBlock({
  */
 export function TimesheetsMonthView({ period, dayByKey, formatters, onOpenDay, notice }: Readonly<CalendarProps>) {
 	const weekStart = useWorkspaceWeekStart();
-	const months = useMemo(() => monthsOfPeriod(period, new Date(), weekStart), [period, weekStart]);
+	const dayZone = formatters.dayZone ?? null;
+	const months = useMemo(
+		() => monthsOfPeriod(period, dayOfInstantIn(new Date(), dayZone), weekStart),
+		[dayZone, period, weekStart]
+	);
 	return (
 		<div className="flex flex-col gap-4">
 			{notice}

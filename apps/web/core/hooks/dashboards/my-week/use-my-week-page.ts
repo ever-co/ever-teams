@@ -9,6 +9,7 @@ import { useProjectClientRates } from '@/core/hooks/organizations/rates/use-proj
 import { useBillingOrganization } from '@/core/hooks/organizations/rates/use-billing-organization';
 import { useKeptClientRates } from '@/core/hooks/organizations/rates/use-kept-client-rates';
 import { useMyRolePermissionsQuery } from '@/core/hooks/roles/use-my-role-permissions-query';
+import { useDayTimeZone } from '@/core/hooks/settings/use-day-time-zone';
 import { linePriceOf } from '@/core/lib/utils/invoices';
 import { defaultBillRateOf, holdsRateAdminPermission } from '@/core/lib/utils/rates';
 import { durationRoundingRuleOf } from '@/core/lib/utils/duration-rounding';
@@ -17,7 +18,7 @@ import { currentOrganizationState } from '@/core/stores/user/user-organizations'
 import { getOrganizationIdCookie, getTenantIdCookie } from '@/core/lib/helpers/cookies';
 import { getDefaultTimezone } from '@/core/lib/helpers/date-and-time';
 import type { CalendarView } from '@/core/lib/utils/calendar-view';
-import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
+import { dayKeyOfInstantIn } from '@/core/lib/utils/zoned-time';
 import { type Period, presetOfPeriod, type WeekStart } from '@/core/lib/utils/dashboard-period';
 import { useWorkspaceWeekStart } from '@/core/hooks/common/use-workspace-week-start';
 import {
@@ -85,8 +86,14 @@ function isPeriodKey(value: string | null): value is MyWeekPeriodKey {
 	return keys.includes(value);
 }
 
-function shownKeyOf(shownPeriod: Period, pickedKey: MyWeekPeriodKey, weekStartsOn: WeekStart): MyWeekPeriodKey {
-	const matchingKey = presetOfPeriod(shownPeriod, MY_WEEK_PERIODS, weekStartsOn);
+/** The preset the shown period is, counted from today in the profile's zone, where the picked one was (#5725). */
+function shownKeyOf(
+	shownPeriod: Period,
+	pickedKey: MyWeekPeriodKey,
+	weekStartsOn: WeekStart,
+	today: Date
+): MyWeekPeriodKey {
+	const matchingKey = presetOfPeriod(shownPeriod, MY_WEEK_PERIODS, weekStartsOn, today);
 	if (isPeriodKey(matchingKey)) {
 		return matchingKey;
 	}
@@ -102,11 +109,13 @@ export function useMyWeekPage() {
 	const { data: user } = useUserQuery();
 	const tenantId = getTenantIdCookie();
 	const organizationId = getOrganizationIdCookie();
-	const timeZone = useMemo(() => getDefaultTimezone(), []);
+	// The days are the profile's, as on Timesheets, whatever zone the browser is in (#5725)
+	const dayZone = useDayTimeZone();
+	const timeZone = useMemo(() => dayZone ?? getDefaultTimezone(), [dayZone]);
 	const [periodKey, setPeriodKey] = useState<MyWeekPeriodKey>(DEFAULT_MY_WEEK_PERIOD);
 
 	const now = new Date();
-	const todayKey = localDayKeyOf(now);
+	const todayKey = dayKeyOfInstantIn(now, dayZone);
 	const today = useMemo(() => parseISO(todayKey), [todayKey]);
 	const weekStart = useWorkspaceWeekStart();
 	const period = useMemo(() => myWeekPeriodOf(periodKey, today, weekStart), [periodKey, today, weekStart]);
@@ -131,7 +140,7 @@ export function useMyWeekPage() {
 		() => shownPeriodOf(period, loadedPeriod, isPlaceholder),
 		[isPlaceholder, loadedPeriod, period]
 	);
-	const shownKey = shownKeyOf(shownPeriod, periodKey, weekStart);
+	const shownKey = shownKeyOf(shownPeriod, periodKey, weekStart, today);
 	const dataUpdatedAt = logsQuery.dataUpdatedAt;
 	const resultLogs = result?.logs;
 
@@ -140,8 +149,8 @@ export function useMyWeekPage() {
 			return NO_ENTRIES;
 		}
 		const readTime = readTimeOf(dataUpdatedAt);
-		return myWeekEntriesOf(resultLogs, shownPeriod, employeeId, readTime);
-	}, [dataUpdatedAt, employeeId, resultLogs, shownPeriod]);
+		return myWeekEntriesOf(resultLogs, shownPeriod, employeeId, readTime, dayZone);
+	}, [dataUpdatedAt, dayZone, employeeId, resultLogs, shownPeriod]);
 
 	const days = useMemo(() => myWeekDaysOf(shownPeriod, entries, today), [entries, shownPeriod, today]);
 	const figures = useMemo(() => myWeekFiguresOf(entries, days), [days, entries]);
@@ -261,6 +270,7 @@ export function useMyWeekPage() {
 		dailyLimitSeconds,
 		projects,
 		recentEntries,
+		dayZone,
 		entryCount: entries.length,
 		isMemberUnknown,
 		isLoading,

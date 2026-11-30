@@ -3,6 +3,7 @@ import { isStaleTeamsTimer } from '@/core/lib/helpers/timer-policy';
 import { keepsClientRates, keptLinePriceOf, type KeptRatesLike, type LinePrice } from '@/core/lib/utils/invoices';
 import type { BillableFigures } from '@/core/lib/utils/dashboards/time-activity';
 import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
+import { dayKeyOfInstantIn } from '@/core/lib/utils/zoned-time';
 import { type LimitVerdict, limitVerdictOf, percentOf } from '@/core/lib/utils/dashboard-figures';
 import {
 	daysOfPeriod,
@@ -126,15 +127,17 @@ function byNewestStart(first: MyWeekEntry, second: MyWeekEntry) {
 }
 
 /**
- * The member's own entries of a period, newest first. An entry belongs to the local day it started on, with its whole
- * time, so a week holds what Timesheets totals for it. Logs of anyone else are dropped: Gauzy answers a caller who may
- * not read the asked member with the caller's own logs, and the request asks a day more on each side of the period.
+ * The member's own entries of a period, newest first. An entry belongs to the day it started on, with its whole time,
+ * so a week holds what Timesheets totals for it: its day in `zone`, the profile's (#5725), or the browser's without
+ * one. Logs of anyone else are dropped: Gauzy answers a caller who may not read the asked member with the caller's own
+ * logs, and the request asks a day more on each side of the period.
  */
 export function myWeekEntriesOf(
 	logs: ReadonlyArray<ITimeLog>,
 	period: Period,
 	employeeId: string | null,
-	now: Date
+	now: Date,
+	zone: string | null = null
 ): MyWeekEntry[] {
 	if (!employeeId) {
 		return [];
@@ -151,7 +154,7 @@ export function myWeekEntriesOf(
 		if (!start) {
 			continue;
 		}
-		const dayKey = localDayKeyOf(start);
+		const dayKey = dayKeyOfInstantIn(start, zone);
 		const startsBeforePeriod = dayKey < firstKey;
 		const startsAfterPeriod = dayKey > lastKey;
 		if (startsBeforePeriod || startsAfterPeriod) {

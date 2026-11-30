@@ -56,6 +56,7 @@ import { useWorkspaceLocale } from '@/core/hooks/common/use-workspace-locale';
 import { useWorkspaceWeekPeriod } from '@/core/hooks/common/use-workspace-week-period';
 import { useWorkspaceWeekStart } from '@/core/hooks/common/use-workspace-week-start';
 import { useTimesheetPageLogs } from './use-timesheet-page-logs';
+import { useDayTimeZone } from '@/core/hooks/settings/use-day-time-zone';
 
 /** Members, projects and tasks last as long as the page; clients, billable and labels live in the page link. */
 type PageFilterField = 'members' | 'projects' | 'tasks';
@@ -319,10 +320,12 @@ export function useTimesheetsPage() {
 		[narrowedLogs, statusFilter]
 	);
 
+	// Each entry on its day in the profile's zone, whatever zone the browser is in (#5725)
+	const dayZone = useDayTimeZone();
 	const days = useMemo(() => {
-		const workDays = groupLogsByWorkDay(shownLogs);
+		const workDays = groupLogsByWorkDay(shownLogs, dayZone);
 		return sortedWithinDays(workDays, sort);
-	}, [shownLogs, sort]);
+	}, [dayZone, shownLogs, sort]);
 
 	// The total beside the title follows the filter menu, so it always matches the rows the filters keep. It is worked
 	// time: the breaks have a figure of their own, and a member who only took breaks did not work
@@ -349,7 +352,7 @@ export function useTimesheetsPage() {
 		[selectedIdSet, shownLogs]
 	);
 
-	const formatters = useMemo(() => timesheetFormattersOf(locale), [locale]);
+	const formatters = useMemo(() => timesheetFormattersOf(locale, new Date(), dayZone), [dayZone, locale]);
 	const periodText = formatPeriod(period, locale);
 
 	const hasMemberFilter = filters.members.length > 0;
@@ -490,6 +493,7 @@ export function useTimesheetsPage() {
 		allLogs,
 		shownLogs,
 		days,
+		dayZone,
 		statusSummary,
 		periodFigures,
 		formatters,
@@ -564,6 +568,7 @@ export function sheetEditingSourceOf(page: TimesheetsPageState): SheetEditingSou
 		tenantId: user?.tenantId,
 		organizationId: user?.employee?.organizationId,
 		userTimeZone: user?.timeZone,
+		dayZone: page.dayZone,
 		withEntryLabels: page.supportsEntryLabels
 	};
 }

@@ -25,6 +25,16 @@ export function TrackingOffNotice({ className }: Readonly<{ className?: string }
 	);
 }
 
+export function NotInTeamNotice({ className }: Readonly<{ className?: string }>) {
+	const t = useTranslations();
+	return (
+		<p className={cn('flex items-start gap-2 text-[13px] leading-5 text-pretty text-muted-foreground', className)}>
+			<TimerOff aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+			<span>{t('timer.NOT_IN_TEAM_MESSAGE')}</span>
+		</p>
+	);
+}
+
 /**
  * The same reason in the top bar, where the compact timer would be: a short label (only the icon on phones), the
  * whole sentence on hover or keyboard focus, and as the control's name for screen readers.

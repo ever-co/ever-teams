@@ -10,6 +10,7 @@ import type { Period } from '@/core/lib/utils/dashboard-period';
 import { hasLongStripOf, shiftedDiaryWeekOf } from '@/core/lib/utils/dashboards/work-diary';
 import { useWorkspaceLocale } from '@/core/hooks/common/use-workspace-locale';
 import { dateFormatOf } from '@/core/lib/utils/workspace-formats';
+import { dayKeyOfInstantIn } from '@/core/lib/utils/zoned-time';
 
 const STRIP_SKELETON_DAYS = 7;
 const STRIP_SKELETON_DAY_KEYS = Array.from({ length: STRIP_SKELETON_DAYS }, (_, index) => `day-${index}`);
@@ -23,12 +24,15 @@ export function DiaryDayStrip({
 	day,
 	trackedKeys,
 	period,
+	dayZone = null,
 	onPick
 }: Readonly<{
 	days: ReadonlyArray<Date>;
 	day: Date;
 	trackedKeys: ReadonlySet<string>;
 	period: Period;
+	/** The zone the diary counts its days in (#5725), the browser's when null. */
+	dayZone?: string | null;
 	onPick: (day: Date) => void;
 }>) {
 	const t = useTranslations();
@@ -40,7 +44,8 @@ export function DiaryDayStrip({
 		[locale]
 	);
 	const pickedKey = localDayKeyOf(day);
-	const todayKey = localDayKeyOf(new Date());
+	// Today in the zone the diary counts its days in (#5725): a later day is not open yet
+	const todayKey = dayKeyOfInstantIn(new Date(), dayZone);
 	const isLong = hasLongStripOf(period);
 	const firstKey = localDayKeyOf(period.from);
 	const lastKey = localDayKeyOf(period.to);
