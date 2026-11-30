@@ -17,6 +17,7 @@ import {
 	sendableEntries
 } from '@/core/lib/utils/invite-emails';
 import { MAX_EMAILS_PER_INVITE } from '@/core/lib/validation/invite';
+import { invitationRoleOf } from '@/core/lib/utils/invite-role';
 
 const INVITABLE_ROLE_NAMES = new Set<string>([ERoleName.ADMIN, ERoleName.EMPLOYEE, ERoleName.MANAGER]);
 const ADMIN_ROLE_NAMES = new Set<string>([ERoleName.ADMIN, ERoleName.SUPER_ADMIN]);
@@ -135,6 +136,19 @@ export function useInviteDialog(open: boolean) {
 		setEmails([]);
 	}, []);
 
+	/** Invites the new addresses with the picked role; "Manager" makes them managers of the team when they accept. */
+	const inviteNewEmails = useCallback(
+		async (newEmails: string[]) => {
+			const invitation = invitationRoleOf(selectedRoleId, selectableRoles);
+			if (invitation.isTeamManager) {
+				await inviteUsers(newEmails, invitation.roleId, { isTeamManager: true });
+				return;
+			}
+			await inviteUsers(newEmails, invitation.roleId);
+		},
+		[inviteUsers, selectableRoles, selectedRoleId]
+	);
+
 	/** Resolves to what was sent, or null when nothing could leave yet. Rejects with Gauzy's error. */
 	const send = useCallback(async (): Promise<InviteSendResult | null> => {
 		if (prerequisitesPending) {
@@ -158,7 +172,7 @@ export function useInviteDialog(open: boolean) {
 		setIsSending(true);
 		try {
 			if (newEmails.length > 0) {
-				await inviteUsers(newEmails, selectedRoleId);
+				await inviteNewEmails(newEmails);
 			}
 			for (const invitationId of pendingIds) {
 				await resendTeamInvitation(invitationId);
@@ -169,7 +183,7 @@ export function useInviteDialog(open: boolean) {
 		} finally {
 			setIsSending(false);
 		}
-	}, [inviteUsers, prerequisitesPending, resendTeamInvitation, selectedRoleId, sendable]);
+	}, [inviteNewEmails, prerequisitesPending, resendTeamInvitation, sendable]);
 
 	return {
 		isAdmin,

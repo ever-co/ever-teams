@@ -62,6 +62,10 @@ class InviteService extends APIService {
 				tenantId: this.tenantId,
 				startedWorkOn: date.toISOString()
 			};
+			// Sent only when asked, so a member invitation leaves as it did
+			if (data.isTeamManager) {
+				dataToInviteUser.isTeamManager = true;
+			}
 
 			const response = await this.post<PaginationResponse<TInvite>>(endpoint, dataToInviteUser, {
 				tenantId: this.tenantId
