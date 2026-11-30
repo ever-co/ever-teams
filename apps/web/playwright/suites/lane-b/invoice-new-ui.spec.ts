@@ -2627,6 +2627,7 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 
 		await fieldInput(page, NEW.adjustments.TAX).fill(String(TAX_PERCENT));
 		await saveButton(page).click();
+		await expect(dialog(page)).toBeVisible();
 		await expect(recipient).toHaveValue(CLIENT_A_EMAIL);
 		const revisedLines = messageOf(NEW.confirm.LINES, {
 			count: 3,

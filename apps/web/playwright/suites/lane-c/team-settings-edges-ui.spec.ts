@@ -1927,6 +1927,7 @@ test('14. retrying a refused revoke removes only that invitation after reload', 
 	await expect(pendingCount(dialog)).toHaveText('2');
 	// Moving focus to the email field disarms the previous confirmation before the user retries.
 	await dialog.getByLabel(phrase('modals.invite.EMAILS_LABEL')).click();
+	await expect(revokeConfirm(dialog)).toHaveCount(0);
 
 	h.script.refuseRemove = undefined;
 	const retryMark = h.calls.length;
@@ -1940,6 +1941,7 @@ test('14. retrying a refused revoke removes only that invitation after reload', 
 	await expect(pendingRows(dialog)).toContainText(remaining.email);
 
 	await page.reload({ waitUntil: 'commit' });
+	// The members page and the dialog share the invitation query. Either can load the new document's list.
 	const reloadMark = h.calls.length;
 	await expect(membersSection(page).locator('li')).toHaveCount(PEOPLE.length, { timeout: 45_000 });
 	const reopened = await openInviteDialog(page);
