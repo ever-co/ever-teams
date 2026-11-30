@@ -1811,8 +1811,17 @@ test('12. a refused Resend and a refused Revoke: the message by key, and the lis
 	await parkPointer(page);
 	// one re-read follows the refused DELETE — the `onSettled` invalidation
 	// (`use-remove-team-invitation.ts:45-47`); the service's own re-read sits behind the throw
-	// (`invite.service.ts:169-173`). A quiet window longer than any refetch would take.
-	await page.waitForTimeout(1500);
+	// (`invite.service.ts:169-173`).
+	const deleteIndex = h.calls.indexOf(write);
+	expect(deleteIndex, 'the revoke action recorded its DELETE').toBeGreaterThanOrEqual(removeMark);
+	const reRead = await h.callAfter(deleteIndex + 1, 'GET', '/api/invite');
+	await expect.poll(() => reRead.answered).toBe(true);
+	expect(Object.fromEntries(new URLSearchParams(reRead.query))).toMatchObject({
+		'where[tenantId]': fixture.ids.tenantA,
+		'where[organizationId]': fixture.ids.organizationA,
+		'where[teams][id][0]': fixture.ids.teamA,
+		'where[status]': 'INVITED'
+	});
 	report('12 refused revoke', {
 		writes: writesSince(h, removeMark),
 		reads: readsSince(h, removeMark),

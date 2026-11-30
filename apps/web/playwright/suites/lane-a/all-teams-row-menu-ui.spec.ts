@@ -894,11 +894,16 @@ test('remove a member from one team: the confirmation, the two writes, the rows 
 	const confirmButton = confirmation.getByRole('button', { name: EN.common.CONFIRM, exact: true });
 	await expect(confirmButton).toBeVisible();
 	await expect(confirmation.getByRole('button')).toHaveCount(2);
+	const beforeConfirm = harness.calls().length;
 	await confirmButton.click({ timeout: 15_000 });
 
 	const memberTasks = await harness.waitForCall('DELETE', employeeTasksRoute(paused.id));
 	expect(memberTasks.search).toContain(`organizationTeamId=${ids.teamA}`);
 	const roster = await harness.waitForCall('PUT', teamsDetailRoute(ids.teamA));
+	const removalCalls = harness.calls().slice(beforeConfirm);
+	const deleteIndex = removalCalls.indexOf(memberTasks);
+	expect(deleteIndex, 'confirmation triggered the member task removal').toBeGreaterThanOrEqual(0);
+	expect(removalCalls.indexOf(roster), 'the roster update follows the removal').toBeGreaterThan(deleteIndex);
 	expect(roster.body?.id).toBe(ids.teamA);
 	expect(roster.body?.memberIds).toEqual([manager.id, off.id]);
 	expect(roster.body?.managerIds).toEqual([manager.id]);
@@ -1087,10 +1092,12 @@ test('a refused task read: what the row prints, and that the rows without a task
 
 	/* Both rows of the signed-in manager have an `activeTaskId`, so both fetch their task; the other three rows do
 	   not fetch anything and already print the empty cell. */
-	const alphaManagerBefore = await readText(rowOf(page, TEAM_ALPHA, MANAGER_NAME));
-	const betaManagerBefore = await readText(rowOf(page, TEAM_BETA, MANAGER_NAME));
-	expect(alphaManagerBefore).toContain(servedTaskTitle);
-	expect(betaManagerBefore).toContain(servedTaskTitle);
+	const alphaManager = rowOf(page, TEAM_ALPHA, MANAGER_NAME);
+	const betaManager = rowOf(page, TEAM_BETA, MANAGER_NAME);
+	await expect(alphaManager).toContainText(servedTaskTitle, { timeout: 10_000 });
+	await expect(betaManager).toContainText(servedTaskTitle, { timeout: 10_000 });
+	const alphaManagerBefore = await readText(alphaManager);
+	const betaManagerBefore = await readText(betaManager);
 	const pausedBefore = await readText(rowOf(page, TEAM_ALPHA, PAUSED_NAME));
 	const offBefore = await readText(rowOf(page, TEAM_ALPHA, OFF_NAME));
 	const betaMemberBefore = await readText(rowOf(page, TEAM_BETA, BETA_NAME));
