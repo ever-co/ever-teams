@@ -38,5 +38,29 @@ export const timerTaskIdState = atom<string | null>((get) => {
 	return null;
 });
 
+/** The time log of the run going on, as the server status names it. Null while no run goes on, or until a start lands. */
+export const runningLogIdState = atom<string | null>((get) => {
+	const status = get(timerStatusState);
+	if (!status?.running) {
+		return null;
+	}
+	return status.lastLog?.id ?? null;
+});
+
+/**
+ * The time log of the run that went on when the person last picked a task in this tab. While a run goes on, every
+ * browser of the person shows its task (#5696); during the run this names, the tab keeps the task they picked instead.
+ */
+export const taskPickedDuringRunState = atom<string | null>(null);
+
+/** Whether the person picked a task in this tab during the run going on: the tab keeps that task until the run ends. */
+export const keepsTaskPickedDuringRunState = atom<boolean>((get) => {
+	const runLogId = get(runningLogIdState);
+	if (runLogId === null) {
+		return false;
+	}
+	return get(taskPickedDuringRunState) === runLogId;
+});
+
 // When the shell received the current status: a running status duration counts the running log up to then
 export const timerStatusReceiptState = atom<ITimerStatusReceipt>({ status: null, receivedAt: 0 });

@@ -1376,6 +1376,10 @@ export function useTimerApi({
 		// not stop the timer either (#5119)
 		const isTaskSwitch =
 			!!currentTaskId && lastActiveTaskId.current !== null && currentTaskId !== lastActiveTaskId.current;
+		// Taking the task the run is on is no switch away from it: every browser of the person shows that task while
+		// the run goes on, also one that showed another task until the run reached it (#5696)
+		const isRunTask = !!currentTaskId && currentTaskId === timerStatusRef.current?.lastLog?.taskId;
+		const isSwitchAwayFromRun = isTaskSwitch && !isRunTask;
 		const leftTaskId = store.get(leftActiveTaskIdState);
 		const isTaskLeft = !currentTaskId && leftTaskId !== null && leftTaskId === lastActiveTaskId.current;
 		// The owner clears the mark once it has seen that task left, or another task taken
@@ -1384,7 +1388,7 @@ export function useTimerApi({
 			store.set(leftActiveTaskIdState, null);
 		}
 
-		if ((isTaskSwitch || isTaskLeft) && timerStatusRef.current?.running && firstLoad) {
+		if ((isSwitchAwayFromRun || isTaskLeft) && timerStatusRef.current?.running && firstLoad) {
 			// If timer is started at some other source keep the timer running...
 			// If timer is started in the browser Stop the timer on Task Change
 			if (timerStatusRef.current.lastLog?.source === ETimeLogSource.TEAMS) {
