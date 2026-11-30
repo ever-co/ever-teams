@@ -11,7 +11,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
 /**
  * What a signed-in person sees on **one task's own page** (`/task/<id>`,
  * `app/[locale]/(main)/task/[id]/page.tsx`) on lane-c (app `http://localhost:3033`, mock `http://127.0.0.1:4002`,
- * control `4003`, `playwright/test-servers.ts` `LANE_PORTS['lane-c']`), read-only: what the page prints for a task
+ * control `4004`, `playwright/test-servers.ts` `LANE_PORTS['lane-c']`), read-only: what the page prints for a task
  * this file serves, which reads it makes and when, and what it shows when a read is refused, the task is not there,
  * tracking is off for this member, or the window is narrow.
  *
@@ -1203,12 +1203,10 @@ test('3 · child issues and related issues: the rows as printed, where their lin
 	await expect(relatedSection).toContainText(C.RELATES_TO);
 	await expect(relatedSection).toContainText(`#${RELATED_NUMBER}${RELATED_TITLE}`);
 	await expect(relatedSection).toContainText(`#${RELATED2_NUMBER}${RELATED2_TITLE}`);
-	const relatedHrefs = await relatedSection
-		.locator('a[href]')
-		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('href')));
-	expect(relatedHrefs.sort(), 'a related row links to the task it names').toEqual(
-		[taskPage(RELATED2_ID), taskPage(RELATED_ID)].sort()
-	);
+	const relatedLinks = relatedSection.getByRole('link');
+	await expect(relatedLinks).toHaveCount(2);
+	await expect(relatedLinks.filter({ hasText: RELATED_TITLE })).toHaveAttribute('href', taskPage(RELATED_ID));
+	await expect(relatedLinks.filter({ hasText: RELATED2_TITLE })).toHaveAttribute('href', taskPage(RELATED2_ID));
 
 	// the child row's link is a route: the child's own page loads
 	await page
@@ -1310,9 +1308,20 @@ test('4 · the Files section: each row as printed, that no row is a link, its re
 
 	// a refused read: `state === 'unavailable'` renders nothing at all (entity-files-section.tsx:142)
 	await serveTaskDetail(page, ids, { files: filesServed(ids), filesRefusal: 404 });
-	await signInAndLoad(page, fixture, taskPage(ids.task));
-	// 4 s quiet window, on purpose: it proves the 404 leaves the section rendered as nothing, with no retry copy
-	await page.waitForTimeout(4_000);
+	const [filesRead] = await Promise.all([
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === '/api/plugins/docs/links' &&
+				url.searchParams.get('entity') === 'Task' &&
+				url.searchParams.get('entityId') === ids.task
+			);
+		}),
+		signInAndLoad(page, fixture, taskPage(ids.task))
+	]);
+	expect(filesRead.status()).toBe(404);
 	await expect(page.locator(filesSelector), 'a refused Files read leaves no section, no error copy').toHaveCount(0);
 	report('files-refused', { sectionCount: await page.locator(filesSelector).count() });
 
@@ -1422,11 +1431,11 @@ test('6 · what brings the History read: the comments are on the wire while the 
 	});
 
 	// nothing served: the tabs stay, and the section prints its own empty copy
-	await serveTaskDetail(page, ids, { comments: [], activities: [] });
+	const emptyFeed = await serveTaskDetail(page, ids, { comments: [], activities: [] });
 	await signInAndLoad(page, fixture, taskPage(ids.task));
 	const emptyActivity = sectionByHeading(page, C.ACTIVITY);
 	await emptyActivity.scrollIntoViewIfNeeded();
-	await expect.poll(() => served.countOf('/api/comment'), { timeout: 20_000 }).toBeGreaterThan(0);
+	await expect.poll(() => emptyFeed.countOf('/api/comment'), { timeout: 20_000 }).toBeGreaterThan(0);
 	await expect(emptyActivity).toContainText(TD.activity.EMPTY);
 	report('activity-empty', {
 		sectionText: await emptyActivity.innerText().then(flat),

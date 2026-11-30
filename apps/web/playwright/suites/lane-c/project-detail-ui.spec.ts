@@ -1,4 +1,5 @@
 // cspell:ignore projectdetail Projectopen
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -398,6 +399,7 @@ const jsonBody = (call: ServedCall | undefined) =>
 
 type ProjectHarness = {
 	calls: ServedCall[];
+	linkIds: () => string[];
 	/** The project this file's fake server holds: a `PUT` merges into it, a `DELETE` can remove it. */
 	project: () => Record<string, unknown>;
 	/**
@@ -558,6 +560,7 @@ async function serveProject(
 
 	const calls: ServedCall[] = [];
 	const matcher = (url: URL) => {
+		if (url.origin !== MOCK_API_ORIGIN) return false;
 		const path = url.pathname;
 		return (
 			path === PROJECTS_ROUTE ||
@@ -597,7 +600,7 @@ async function serveProject(
 			const documentId = String(body.documentId);
 			const docsPage = store.docsPages.find((item) => item.id === documentId);
 			const link: ServedLink = {
-				id: uuidOf(`00000000000${store.links.length + 1}`),
+				id: randomUUID(),
 				documentId,
 				entity: String(body.entity),
 				entityId: String(body.entityId),
@@ -695,6 +698,7 @@ async function serveProject(
 
 	return {
 		calls,
+		linkIds: () => store.links.map((link) => link.id),
 		project: () => store.project,
 		bodyOf: (method, path, after = 0) => {
 			const match = [...calls.slice(after)]
@@ -1434,14 +1438,12 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		expect(await deleteDialog.innerText().then(flat)).toContain(MODALS.delete.archiveInstead);
 
 		await deleteDialog.getByRole('button', { name: MODALS.delete.confirm, exact: true }).click({ timeout: 15_000 });
-		const deleteAnswers = (await mock.requests()).filter(
-			(request) => request.method === 'DELETE' && request.path === PROJECT_PATH(ids.project)
-		);
-		report(
-			'8a mock delete answers',
-			deleteAnswers.map((request) => `${request.method} ${request.path} ${request.status}`)
-		);
-		expect(deleteAnswers.map((request) => request.status)).toContain(200);
+		const deleteStatuses = async () =>
+			(await mock.requests())
+				.filter((request) => request.method === 'DELETE' && request.path === PROJECT_PATH(ids.project))
+				.map((request) => request.status);
+		await expect.poll(deleteStatuses, { timeout: 20_000 }).toContain(200);
+		report('8a mock delete statuses', await deleteStatuses());
 		// `deleteProjectNoContentResponseSchema` is `undefined | '' | null`, so the project body is refused by the client.
 		await expect
 			.poll(() => shield.consoleErrors().some((line) => line.includes('deleteOrganizationProject')), {
@@ -1693,6 +1695,9 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 			entityId: ids.project
 		});
 		await expect.poll(() => page.url(), { timeout: 30_000 }).toContain(`/docs/${createdPageId}`);
+		const remainingLinkIds = harness.linkIds();
+		expect(remainingLinkIds).toHaveLength(2);
+		expect(new Set(remainingLinkIds).size).toBe(2);
 	});
 
 	// ------------- 11. an id the mock answers anyway, then a project read the server refuses
