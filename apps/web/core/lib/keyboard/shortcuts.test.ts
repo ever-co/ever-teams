@@ -283,7 +283,7 @@ describe('shortcut bindings', () => {
 	});
 });
 
-describe('the list\'s select all key', () => {
+describe("the list's select all key", () => {
 	it('is ⌘/Ctrl+A with no Shift and no Alt, whatever the layout prints', () => {
 		expect(isListSelectAllChord(press('KeyA', 'a', { ctrlKey: true }))).toBe(true);
 		expect(isListSelectAllChord(press('KeyA', 'a', { metaKey: true }))).toBe(true);

@@ -213,7 +213,7 @@ describe('TeamTasksList keys', () => {
 		}
 	});
 
-	it('leaves A and the other ⌘/Ctrl+A chords alone: the assignee picker, the chat\'s unreads, a sequence under way', () => {
+	it("leaves A and the other ⌘/Ctrl+A chords alone: the assignee picker, the chat's unreads, a sequence under way", () => {
 		const { row, view, commands } = renderList({ canRebind: true });
 		fireEvent.keyDown(row('t1'), key('KeyA', 'a'));
 		expect(commands.openPicker).toHaveBeenCalledWith('assignees', ['t1'], row('t1'), 'A');

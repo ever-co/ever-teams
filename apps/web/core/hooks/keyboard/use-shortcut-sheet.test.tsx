@@ -57,7 +57,7 @@ describe('useShortcutSheet', () => {
 		expect(lineOf(sections, 'taskSearchFocus')).toBeUndefined();
 	});
 
-	it('lists select all (the list\'s ⌘/Ctrl+A) only on a page whose list answers it', () => {
+	it("lists select all (the list's ⌘/Ctrl+A) only on a page whose list answers it", () => {
 		expect(lineOf(sheet(), 'listSelectAll')).toBeUndefined();
 
 		mockAnswered = new Set(['listSelectAll']);
