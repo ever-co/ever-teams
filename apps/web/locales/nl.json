@@ -1778,6 +1778,7 @@
 			"FIGURE_ENTRIES": "Items",
 			"SHARE_OF_TRACKED": "van {tracked} geregistreerd",
 			"SHARE_NO_BILLABLE_SPLIT": "Geregistreerde tijd is niet gesplitst op factureerbaarheid",
+			"SHARE_NO_TASK_SPLIT": "Geregistreerde tijd zonder taak wordt niet apart geteld",
 			"SHARE_NO_TRACKED_TIME": "Geen tijd geregistreerd in deze periode",
 			"SHARE_UNAVAILABLE": "Geregistreerde tijd kon niet worden geladen",
 			"CHART_TITLE": "Handmatige tijd per dag",

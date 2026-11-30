@@ -1,9 +1,10 @@
 'use client';
 
-import { type ReactNode, useCallback, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useMemo } from 'react';
 import { useTranslations } from 'next-intl';
 import { SegmentedControl } from '@/core/components/common/segmented-control';
 import { AppliedPropertyFilters } from '@/core/components/dashboards/kit/applied-property-filters';
+import { usePickedOptionNames } from '@/core/components/dashboards/kit/use-picked-option-names';
 import { Clock, DollarCircle, Folder, StatusCircle, Wallet } from '@/core/components/icons';
 import {
 	PropertyFilterMenu,
@@ -125,17 +126,6 @@ function useBudgetFilterCategories(options: BudgetFilterOptions, scope: BudgetSc
 	);
 }
 
-function pickedNamesOf(category: PropertyFilterCategory<BudgetFilterField> | undefined, values: string[]) {
-	const pickedNames: Record<string, string> = {};
-	for (const option of category?.options ?? []) {
-		const isPicked = values.includes(option.value);
-		if (isPicked) {
-			pickedNames[option.value] = option.name ?? option.value;
-		}
-	}
-	return pickedNames;
-}
-
 /**
  * The filter menu and the chips of what it applies. Filters narrow the loaded projects on the page, so picking one
  * is instant; a project picked in one scope keeps its name on its chip in a scope where it has no row, and so does
@@ -160,17 +150,7 @@ export function useBudgetFilterControls({
 }>) {
 	const t = useTranslations();
 	const categories = useBudgetFilterCategories(options, scope);
-	const [knownNames, setKnownNames] = useState<Record<string, string>>({});
-
-	const handleChange = useCallback(
-		(field: BudgetFilterField, values: string[]) => {
-			const category = categories.find((candidate) => candidate.field === field);
-			const pickedNames = pickedNamesOf(category, values);
-			setKnownNames((current) => ({ ...current, ...pickedNames }));
-			onChange(field, values);
-		},
-		[categories, onChange]
-	);
+	const { knownNames, handleChange } = usePickedOptionNames(categories, onChange);
 
 	const chipNames = useMemo(() => ({ ...projectNames, ...knownNames }), [knownNames, projectNames]);
 	const removeLabelOf = useCallback(

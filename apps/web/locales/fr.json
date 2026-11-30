@@ -1778,6 +1778,7 @@
 			"FIGURE_ENTRIES": "Entrées",
 			"SHARE_OF_TRACKED": "sur {tracked} suivies",
 			"SHARE_NO_BILLABLE_SPLIT": "Le temps suivi n'est pas réparti par facturation",
+			"SHARE_NO_TASK_SPLIT": "Le temps suivi sans tâche n'est pas compté à part",
 			"SHARE_NO_TRACKED_TIME": "Aucun temps suivi sur cette période",
 			"SHARE_UNAVAILABLE": "Le temps suivi n'a pas pu être chargé",
 			"CHART_TITLE": "Temps manuel par jour",

@@ -6,6 +6,7 @@ import {
 } from '@/core/lib/utils/time-log-history';
 import type { ITimeLogHistoryRow } from '@/core/types/interfaces/timer/time-log/time-log-history';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
+import { NO_TASK_VALUE } from '@/core/lib/utils/dashboards/timesheets';
 import {
 	changedEntriesOf,
 	editsFiguresOf,
@@ -164,6 +165,28 @@ describe('the kinds of change filter', () => {
 		expect(entryMatchesFilters(edited, EMPTY_EDITS_FILTERS)).toBe(true);
 		expect(entryMatchesFilters(edited, onlyDeleted)).toBe(false);
 		expect(entryMatchesFilters(deleted, onlyDeleted)).toBe(true);
+	});
+});
+
+describe('the tasks filter (#3157)', () => {
+	it('keeps an entry by its task, a deleted one by the task its deletion recorded, and No task for the rest', () => {
+		const byEntry = byEntryOf([DELETION]);
+		const [onTask, withoutTask] = entriesOf([log('entry-1', { taskId: 't2' }), log('entry-2')]);
+		const [deletion] = byEntry.get('entry-gone') ?? [];
+		const [deleted] = deletedEntriesOf({
+			deleted: [deletedOf(deletion)],
+			byEntry,
+			members: MEMBERS,
+			unnamedLabel: ''
+		});
+		const onT1 = { ...EMPTY_EDITS_FILTERS, tasks: ['t1'] };
+		const onT2OrNoTask = { ...EMPTY_EDITS_FILTERS, tasks: ['t2', NO_TASK_VALUE] };
+
+		expect(entryMatchesFilters(deleted, onT1)).toBe(true);
+		expect(entryMatchesFilters(onTask, onT1)).toBe(false);
+		expect(entryMatchesFilters(onTask, onT2OrNoTask)).toBe(true);
+		expect(entryMatchesFilters(withoutTask, onT2OrNoTask)).toBe(true);
+		expect(entryMatchesFilters(deleted, onT2OrNoTask)).toBe(false);
 	});
 });
 

@@ -1778,6 +1778,7 @@
 			"FIGURE_ENTRIES": "Wpisy",
 			"SHARE_OF_TRACKED": "z {tracked} zarejestrowanych",
 			"SHARE_NO_BILLABLE_SPLIT": "Zarejestrowany czas nie jest podzielony według rozliczalności",
+			"SHARE_NO_TASK_SPLIT": "Zarejestrowany czas bez zadania nie jest liczony osobno",
 			"SHARE_NO_TRACKED_TIME": "Brak zarejestrowanego czasu w tym okresie",
 			"SHARE_UNAVAILABLE": "Nie udało się wczytać zarejestrowanego czasu",
 			"CHART_TITLE": "Czas ręczny według dnia",
