@@ -2770,7 +2770,9 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 					''
 				].join(',');
 			});
-		expect(lines.slice(1, rows.length + 1), 'the CSV rows are not the served logs, oldest first').toEqual(rows);
+		const dataRows = lines.slice(1);
+		if (dataRows.at(-1) === '') dataRows.pop();
+		expect(dataRows, 'the CSV rows are not the served logs, oldest first').toEqual(rows);
 	});
 
 	// ------------------------------------------------- 13. a read that fails
@@ -2798,10 +2800,10 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 			)
 		);
 		const openedWeek = openedWeekOf();
-		await expect(metaLine(page)).toHaveText(periodTextOf(openedWeek.from, openedWeek.to, 'UTC'));
+		const openingPeriod = periodTextOf(openedWeek.from, openedWeek.to, 'UTC');
+		await expect(metaLine(page)).toHaveText(openingPeriod);
 		await expect(exportButton(page)).toBeDisabled();
-		const readsBeforeRetry = api.reads(LOGS_PATH).length;
-		report('reads before retry', readsBeforeRetry);
+		report('reads before retry', api.reads(LOGS_PATH).length);
 
 		const armed = armedFailureLines(shield, LOGGED_LOGS_PATH, 500);
 		report('armed console lines', armed.length);
@@ -2812,11 +2814,24 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		).toEqual([]);
 
 		state.refusals = {};
-		await bodyRegion(page).getByRole('button', { name: EN.pages.unauthorized.TRY_AGAIN, exact: true }).click();
-		await expect.poll(() => api.reads(LOGS_PATH).length, { timeout: 30_000 }).toBeGreaterThan(readsBeforeRetry);
+		await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					response.status() === 200 &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === LOGS_PATH &&
+					url.searchParams.get('startDate') === openedWeek.from &&
+					url.searchParams.get('endDate') === openedWeek.to
+				);
+			}),
+			bodyRegion(page).getByRole('button', { name: EN.pages.unauthorized.TRY_AGAIN, exact: true }).click()
+		]);
+		await expect(notice).toHaveCount(0);
+		await expect(bodyRegion(page)).toContainText(copy(T.EMPTY_TITLE, { period: openingPeriod }));
 		// The page opens on the Sheet view (`viewOf`, `use-timesheets-page.ts:105-111`) and only the List's log rows carry
-		// `aria-selected`, so the recovered rows are read from the List view. They live in the week the served logs are
-		// in (`servedWeek`), the whole weeks `openServedWeek` steps back from the week the refused read was made in.
+		// `aria-selected`. The six served rows belong to the earlier week.
 		await openServedWeek(page, api, served);
 		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
 		await expect(logRows(page)).toHaveCount(6, { timeout: 30_000 });
