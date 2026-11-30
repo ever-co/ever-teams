@@ -531,7 +531,8 @@
 			"ERROR_MESSAGE": "Vérifiez votre connexion, puis réessayez."
 		},
 		"export": {
-			"FAILED": "Le fichier n'a pas pu être créé. Réessayez."
+			"FAILED": "Le fichier n'a pas pu être créé. Réessayez.",
+			"DONE": "Fichier exporté"
 		},
 		"timesheets": {
 			"TITLE": "Feuilles de temps",

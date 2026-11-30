@@ -531,7 +531,8 @@
 			"ERROR_MESSAGE": "Sprawdź połączenie i spróbuj ponownie."
 		},
 		"export": {
-			"FAILED": "Nie udało się utworzyć pliku. Spróbuj ponownie."
+			"FAILED": "Nie udało się utworzyć pliku. Spróbuj ponownie.",
+			"DONE": "Plik wyeksportowany"
 		},
 		"timesheets": {
 			"TITLE": "Karty czasu pracy",

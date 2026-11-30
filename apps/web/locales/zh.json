@@ -531,7 +531,8 @@
 			"ERROR_MESSAGE": "请检查网络连接后重试。"
 		},
 		"export": {
-			"FAILED": "无法创建文件，请重试。"
+			"FAILED": "无法创建文件，请重试。",
+			"DONE": "文件已导出"
 		},
 		"timesheets": {
 			"TITLE": "工时表",

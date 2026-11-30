@@ -531,7 +531,8 @@
 			"ERROR_MESSAGE": "Check your connection, then try again."
 		},
 		"export": {
-			"FAILED": "The file could not be created. Try again."
+			"FAILED": "The file could not be created. Try again.",
+			"DONE": "File exported"
 		},
 		"timesheets": {
 			"TITLE": "Timesheets",

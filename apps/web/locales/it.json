@@ -531,7 +531,8 @@
 			"ERROR_MESSAGE": "Controlla la connessione e riprova."
 		},
 		"export": {
-			"FAILED": "Impossibile creare il file. Riprova."
+			"FAILED": "Impossibile creare il file. Riprova.",
+			"DONE": "File esportato"
 		},
 		"timesheets": {
 			"TITLE": "Fogli ore",
