@@ -6,7 +6,7 @@ import type { Locator } from '@playwright/test';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { mockReset, signInAndVisit } from '../../helpers';
-import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
+import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
 /**
  * What a signed-in reader **does to one time entry** on Reports › the timesheet of a member
  * (`/reports/timesheet/<memberId>`, `app/[locale]/(main)/reports/timesheet/[memberId]/page.tsx` →
@@ -22,7 +22,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * the store-backed `serveTimesheetApi`, the `Intl` date builders, the restated CORS, the copy-key reader and the
  * console helpers — is copied here, not imported, with three additions: `ServedWeeks` (two served weeks, because
  * `Copy last week` reads the week *behind* the shown one), `openedWeekOf` / `futureWeekOf` (the week the page opens
- * on, and the whole week after it), and `stepWeeksTo` — whole `Next / Previous period` steps in either direction,
+ * on, and a whole future week), and `stepWeeksTo` — whole `Next / Previous period` steps in either direction,
  * proved per view because a period step is not always followed by a read (finding 22).
  *
  * ## The eight things asked for, and the ten tests they became
@@ -69,9 +69,9 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * day is a `dayKeysOf(week)` step (`setUTCDate` on the week's own Monday), never a millisecond offset, and every
  * label, cell name, header, group span and period string is rebuilt from those served values with the same `Intl`
  * options the page uses. `openedWeekOf()` is the week the page opens on (`initialPeriodFor`,
- * `use-timesheets-page.ts:158-162`, named in the profile zone, and the mock profile is `timeZone: 'UTC'`,
+ * `use-timesheets-page.ts:158-162`, named in the browser zone; the mock profile is `timeZone: 'UTC'`,
  * `mock-gauzy-server.mjs:94`) — the one test 5 saves into, because `Add another period` places both intervals in the
- * member's own today. `futureWeekOf()` is the week *after* that, so all seven of its days are a day after today on a
+ * member's own today. `futureWeekOf()` is the next browser week, so all seven of its days are after today on a
  * Monday as on a Sunday: that is the week test 8 measures `LOCK_FUTURE` on, and its served `future-mon` log is what
  * keeps a row there to lock. The opened week's own future days are counted from the browser's today rather than
  * assumed (`afterToday.length`), because on a Sunday there are none. `Add row` is measured two whole weeks further
@@ -500,15 +500,15 @@ const WEEKDAY_INDEX: Record<string, number> = {
 	Friday: 5,
 	Saturday: 6
 };
-/** The week `thisWeekOf` builds (`use-manual-time-edits-report.ts:59-61`): Monday 00:00 … Sunday 23:59:59.999 **in the profile zone**. */
-const weekOfZone = (zone: string, weeksFromNow = 0) => {
+/** Choose the Monday from the reference date in the requested zone. The mock UTC profile supplies the query bounds. */
+const weekOfZone = (zone: string, weeksFromNow = 0, reference = new Date()) => {
 	const parts = new Intl.DateTimeFormat('en-US', {
 		timeZone: zone,
 		weekday: 'long',
 		year: 'numeric',
 		month: '2-digit',
 		day: '2-digit'
-	}).formatToParts(new Date());
+	}).formatToParts(reference);
 	const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value ?? '';
 	const today = new Date(`${part('year')}-${part('month')}-${part('day')}T12:00:00Z`);
 	const sinceMonday = (WEEKDAY_INDEX[part('weekday')] + 6) % 7;
@@ -531,6 +531,8 @@ function weekOfMonday(monday: Date) {
 	};
 }
 type ServedWeek = ReturnType<typeof weekOfZone>;
+/** The picker opens on the browser's calendar week, even when the UTC profile is on a different day. */
+const openedWeekOf = (offset = 0) => weekOfZone(LANE_TIME_ZONE, offset);
 /** `week` moved by whole weeks, named by the same zone: `setUTCDate` on its own Monday, never a millisecond step. */
 const shiftWeek = (week: ServedWeek, weeks: number) => {
 	const monday = new Date(`${week.fromKey}T12:00:00Z`);
@@ -549,7 +551,7 @@ const weeksForwardOf = (from: ServedWeek, to: ServedWeek) => {
 	return steps;
 };
 /** Whole `Previous period` steps from the week the page opens on to `week` (a positive count: `week` is in the past). */
-const weeksBackOf = (week: ServedWeek) => weeksForwardOf(week, weekOfZone('UTC'));
+const weeksBackOf = (week: ServedWeek) => weeksForwardOf(week, openedWeekOf());
 /**
  * The week the served logs live in: **a whole week before** the one the page opens on (`initialPeriodFor`,
  * `use-timesheets-page.ts:158-162`), one step further back whenever that week is the one a month ends inside. Every
@@ -561,8 +563,8 @@ const weeksBackOf = (week: ServedWeek) => weeksForwardOf(week, weekOfZone('UTC')
  * inside one whole week only, so one extra step is always enough.
  */
 const servedWeek = () => {
-	const oneBack = weekOfZone('UTC', -1);
-	return oneBack.fromKey.slice(0, 7) === oneBack.toKey.slice(0, 7) ? oneBack : weekOfZone('UTC', -2);
+	const oneBack = openedWeekOf(-1);
+	return oneBack.fromKey.slice(0, 7) === oneBack.toKey.slice(0, 7) ? oneBack : openedWeekOf(-2);
 };
 /** The seven calendar days of `week`, oldest first, as the `YYYY-MM-DD` keys its own zone names them by. */
 const dayKeysOf = (week: ServedWeek) =>
@@ -585,8 +587,11 @@ const periodTextOf = (fromIso: string, toIso: string, zone: string) =>
 			new Date(toIso)
 		)
 	);
-const shortDayOf = (instant: Date | string, zone: string) =>
-	formatWith({ month: 'short', day: 'numeric', timeZone: zone }).format(new Date(instant));
+const shortDayOf = (instant: Date | string, zone: string) => {
+	const date = new Date(instant);
+	const year = date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
+	return formatWith({ month: 'short', day: 'numeric', year, timeZone: zone }).format(date);
+};
 /** `DayName`'s day part (`timesheet-day-label.ts`): Today / Yesterday, else the short weekday, then the date. */
 const dayLabelOf = (instant: Date | string, zone: string) => {
 	const key = zoneDayKeyOf(instant, zone);
@@ -918,10 +923,8 @@ const servedWeeks = (): ServedWeeks => {
 	const shown = servedWeek();
 	return { shown, last: shiftWeek(shown, -1) };
 };
-/** The week the page opens on: `initialPeriodFor` names it in the profile zone, and the mock profile is UTC. */
-const openedWeekOf = () => weekOfZone('UTC');
-/** The whole week after the opened one: every day of it is a day after today, on any weekday. */
-const futureWeekOf = () => shiftWeek(weekOfZone('UTC'), 1);
+/** The following browser week is entirely in the future for the day-lock check. */
+const futureWeekOf = () => openedWeekOf(1);
 
 /* Every served task title is named here once and used by `servedLogs` and by the assertions alike. */
 const GROUP_TASK_TITLE = 'Suite group task';
@@ -940,8 +943,8 @@ const servedLogs = (fixture: Fixture, weeks: ServedWeeks): ServedLog[] => {
 	const project = { id: fixture.ids.project, name: PROJECT_NAME, color: '#22c55e' };
 	const shown = dayKeysOf(weeks.shown);
 	const last = dayKeysOf(weeks.last);
-	const opened = dayKeysOf(weekOfZone('UTC'));
-	const future = dayKeysOf(shiftWeek(weekOfZone('UTC'), 1));
+	const opened = dayKeysOf(openedWeekOf());
+	const future = dayKeysOf(futureWeekOf());
 	const logOf = (options: {
 		id: string;
 		employeeId: string;
@@ -1233,7 +1236,7 @@ const sheetTable = (page: Page, memberName: string) =>
 	page.getByRole('table', { name: copy(T.SHEET.TABLE_LABEL, { name: memberName }), exact: true });
 const sheetCellInput = (page: Page, memberName: string, taskTitle: string, dayKey: string, zone: string) =>
 	sheetTable(page, memberName).locator(
-		`input[inputmode=decimal][aria-label="${copy(T.SHEET.EDIT.CELL_INPUT, { task: taskTitle, day: dayLabelOf(`${dayKey}T12:00:00Z`, zone) })}"]`
+		`input[inputmode=decimal][aria-label="${copy(T.SHEET.EDIT.CELL_INPUT, { task: taskTitle, day: dayLabelOf(atOn(dayKey, 12), zone) })}"]`
 	);
 const lockedCells = (page: Page, memberName: string, lockCopy: string) =>
 	sheetTable(page, memberName).locator(`[role=cell][title="${lockCopy}"]`);
@@ -1367,7 +1370,7 @@ const sheetDayNamesOf = (sheet: Locator) =>
  */
 const sheetShowsWeek = async (sheet: Locator, week: ServedWeek, browserZone: string) => {
 	const expected = dayKeysOf(week).map((dayKey) =>
-		copy(T.SHEET.DAY_HEADER, { day: dayLabelOf(`${dayKey}T12:00:00Z`, browserZone), total: '' })
+		copy(T.SHEET.DAY_HEADER, { day: dayLabelOf(atOn(dayKey, 12), browserZone), total: '' })
 	);
 	await expect
 		.poll(
@@ -1615,6 +1618,8 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			.poll(() => menuTexts(openMenu(page)), { timeout: 15_000 })
 			.toEqual([REA.CONTINUE, REA.DUPLICATE, C.EDIT, T.BILLABLE, C.DELETE]);
 		report('own entry menu items', await menuTexts(openMenu(page)));
+		const copyDay = zoneTodayKeyOf(LANE_TIME_ZONE);
+		await page.clock.setFixedTime(atOn(copyDay, 0, 45));
 		await pickMenuItem(page, REA.DUPLICATE);
 		const dialog = await openAddTimeDialog(page);
 
@@ -1684,13 +1689,16 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			'the copied interval is not the source length in 5-minute steps'
 		).toBe(1_800);
 		expect(zoneDayKeyOf(startedAt, browserZone), 'the copy was not placed inside the member own today').toBe(
-			zoneDayKeyOf(new Date(), browserZone)
+			copyDay
 		);
 		await expect.poll(() => dialogCount(page, C.ADD_TIME_ENTRY), { timeout: 30_000 }).toBe(0);
 
-		// the row the copy left, in the week that holds today
-		await stepWeeksTo(page, api, weeks.shown, openedWeekOf(), provedByARead);
-		const copyRow = rowByTotal(page, 1_800);
+		// The mock reads UTC week bounds. A copy just after local midnight can belong to the prior UTC week.
+		const copyWeek = weekOfZone('UTC', 0, startedAt);
+		await stepWeeksTo(page, api, weeks.shown, copyWeek, provedByARead);
+		const copyRow = rowByTotal(page, 1_800).filter({
+			has: page.getByRole('cell', { name: timeRangeOf(startedAt, stoppedAt), exact: true })
+		});
 		await expect(copyRow).toHaveCount(1, { timeout: 20_000 });
 		report('the copy row', await cellsOf(copyRow.first()));
 		await expect(rowCell(copyRow.first(), timeRangeOf(startedAt, stoppedAt))).toHaveCount(1);
@@ -1768,6 +1776,8 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		await dialogFooterViewport(page);
 		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
 		await openListView(page);
+		// Both periods must fit on the member's day while the organization disallows future entries.
+		await page.clock.setFixedTime(atOn(zoneTodayKeyOf(LANE_TIME_ZONE), 17));
 		// the baseline is derived from what this file served — the opened week holds one log of one task in one
 		// billable state, so it prints one row — and it is asserted on the page before it is used as a baseline
 		const rowsBefore = servedRowCountOf(api.state.logs, openedWeekOf());
@@ -2139,7 +2149,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			await expect(
 				sheet.getByRole('columnheader', {
 					name: copy(T.SHEET.DAY_HEADER, {
-						day: dayLabelOf(`${dayKey}T12:00:00Z`, browserZone),
+						day: dayLabelOf(atOn(dayKey, 12), browserZone),
 						total: memberSecondsOf[index] ? durationOf(memberSecondsOf[index]) : T.SHEET.NO_TIME
 					})
 				})
@@ -2178,7 +2188,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 					)
 				)
 		);
-		const tuesdayLabel = dayLabelOf(`${days[1]}T12:00:00Z`, browserZone);
+		const tuesdayLabel = dayLabelOf(atOn(days[1], 12), browserZone);
 		const approvedColumns = lockedDayColumns(page, fixture.names.user, T.SHEET.EDIT.LOCK_APPROVED);
 		const approvedCellShapes = lockedCells(page, fixture.names.user, T.SHEET.EDIT.LOCK_APPROVED);
 		// one APPROVED entry locks the whole day column: of the four body rows, the three whose Tuesday cell holds
@@ -2213,11 +2223,12 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		);
 
 		// the opened week: its days up to today keep their input, its days after today carry the future lock
-		await stepWeeksTo(page, api, weeks.shown, openedWeekOf(), provedOnSheet(sheet, browserZone));
-		const openedDays = dayKeysOf(openedWeekOf());
-		const todayKey = zoneDayKeyOf(new Date(), browserZone);
+		const opened = openedWeekOf();
+		await stepWeeksTo(page, api, weeks.shown, opened, provedOnSheet(sheet, browserZone));
+		const openedDays = dayKeysOf(opened);
+		const todayKey = zoneDayKeyOf(new Date(await page.evaluate(() => Date.now())), browserZone);
 		const afterToday = openedDays.filter((dayKey) => dayKey > todayKey);
-		report('the opened week', { fromKey: openedWeekOf().fromKey, todayKey, daysAfterToday: afterToday });
+		report('the opened week', { fromKey: opened.fromKey, todayKey, daysAfterToday: afterToday });
 		const openedLocks = lockedDayColumns(page, fixture.names.user, T.SHEET.EDIT.LOCK_FUTURE);
 		await expect(openedLocks).toHaveCount(afterToday.length, { timeout: 20_000 });
 		await expect(openedLocks.locator('input')).toHaveCount(0);
@@ -2225,18 +2236,18 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			await expect(openedLocks.first()).toContainText(T.SHEET.NO_TIME);
 			await expect(
 				sheet.locator(
-					`input[inputmode=decimal][aria-label*='${dayLabelOf(`${afterToday[0]}T12:00:00Z`, browserZone)}']`
+					`input[inputmode=decimal][aria-label*='${dayLabelOf(atOn(afterToday[0], 12), browserZone)}']`
 				)
 			).toHaveCount(0);
 		}
-		// up to and including today the same row keeps its input, named by SHEET.EDIT.CELL_INPUT
+		// The picker opens on the browser week, and today's cell remains editable.
 		await expect(sheetCellInput(page, fixture.names.user, fixture.names.task, todayKey, browserZone)).toHaveCount(
 			1
 		);
 
-		// the whole week after the opened one: all seven of its days are after today, on any weekday
+		// all seven days of the future fixture carry the future lock
 		const future = futureWeekOf();
-		await stepWeeksTo(page, api, openedWeekOf(), future, provedOnSheet(sheet, browserZone));
+		await stepWeeksTo(page, api, opened, future, provedOnSheet(sheet, browserZone));
 		// one served log sits on that week's Monday, so the shape finding 12 measured repeats: the empty cells of
 		// the six other days carry `LOCK_FUTURE` on the cell, and Monday carries it on the entries button of the
 		// filled cell (`-measure-3.log`: 6 cells, and the seventh column was the button).
@@ -2248,7 +2259,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		const futureEntriesButton = sheet.getByRole('button', {
 			name: copy(T.SHEET.CELL_LABEL, {
 				task: fixture.names.task,
-				day: dayLabelOf(`${dayKeysOf(future)[0]}T12:00:00Z`, browserZone),
+				day: dayLabelOf(atOn(dayKeysOf(future)[0], 12), browserZone),
 				duration: durationOf(3_600),
 				count: 1
 			})
@@ -2389,7 +2400,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		const days = dayKeysOf(weeks.shown);
 		const daySecondsOf = [7_200 + 3_930 + 1_800 + 5_400, 3_600, 3_600 + 2_730, 0, 0, 0, 0];
 		for (const [index, dayKey] of days.entries()) {
-			const label = dayLabelOf(`${dayKey}T12:00:00Z`, browserZone);
+			const label = dayLabelOf(atOn(dayKey, 12), browserZone);
 			await expect(weekSection.getByRole('group', { name: label, exact: true })).toHaveCount(1);
 			if (daySecondsOf[index]) {
 				await expect(weekSection.getByRole('group', { name: label, exact: true }).first()).toContainText(

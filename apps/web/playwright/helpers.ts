@@ -22,6 +22,18 @@ type CookieToAdd = Parameters<BrowserContext['addCookies']>[0][number];
  */
 export { APP_ORIGIN };
 
+/** UTC-profile fixtures show the zone notice if the browser observes a different offset during the coming year. */
+export function browserDiffersFromUtc(page: Page): Promise<boolean> {
+	return page.evaluate(() => {
+		const date = new Date();
+		for (let day = 0; day < 366; day++) {
+			if (date.getTimezoneOffset() !== 0) return true;
+			date.setUTCDate(date.getUTCDate() + 1);
+		}
+		return false;
+	});
+}
+
 /**
  * Console noise a hermetic run causes on purpose, or that the app cannot control: a refused or
  * intercepted request logs itself, Next says its own piece, and a missing favicon is not a bug.
