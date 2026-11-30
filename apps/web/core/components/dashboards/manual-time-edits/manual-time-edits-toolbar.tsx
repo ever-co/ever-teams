@@ -5,6 +5,11 @@ import { type DottedLanguageObjectStringPaths, useTranslations } from 'next-intl
 import { Avatar, AvatarFallback, AvatarImage } from '@/core/components/common/avatar';
 import { SegmentedControl } from '@/core/components/common/segmented-control';
 import { TOOLBAR_SEPARATOR } from '@/core/components/dashboards/kit/recipes';
+import {
+	type ReportTaskChoice,
+	taskChoiceOfLog,
+	taskFilterOptionsOf
+} from '@/core/components/dashboards/kit/task-filter-options';
 import { Clock, DollarCircle, Folder, History, Task, Trash, Users, X } from '@/core/components/icons';
 import {
 	PropertyFilterMenu,
@@ -23,7 +28,8 @@ import type {
 	EditsFilterField,
 	EditsFilters,
 	EditsGrouping,
-	EditsMember
+	EditsMember,
+	ManualTimeEntry
 } from '@/core/lib/utils/dashboards/manual-time-edits';
 
 type Translate = ReturnType<typeof useTranslations>;
@@ -111,8 +117,20 @@ function kindOptionsOf(t: Translate): PropertyFilterOption[] {
 	return CHANGE_KIND_VALUES.map((kind) => ({ value: kind, name: t(KIND_LABEL_KEYS[kind]), icon: KIND_ICONS[kind] }));
 }
 
-/** The kinds of change are offered only when the API keeps the history they are read from. */
-export function useEditsFilterCategories(members: ReadonlyArray<EditsMember>, hasChangeKinds: boolean) {
+/** An entry's task as the report shows it: a deleted entry's title comes from its deletion, not from its log. */
+function taskChoiceOfEntry(entry: ManualTimeEntry): ReportTaskChoice {
+	return { ...taskChoiceOfLog(entry.log), title: entry.taskTitle };
+}
+
+/**
+ * The kinds of change are offered only when the API keeps the history they are read from. The tasks are the ones the
+ * period's entries point to.
+ */
+export function useEditsFilterCategories(
+	members: ReadonlyArray<EditsMember>,
+	hasChangeKinds: boolean,
+	entries: ReadonlyArray<ManualTimeEntry>
+) {
 	const t = useTranslations();
 	const { organizationProjects } = useOrganizationProjectsQuery();
 	return useMemo<PropertyFilterCategory<EditsFilterField>[]>(() => {
@@ -132,6 +150,13 @@ export function useEditsFilterCategories(members: ReadonlyArray<EditsMember>, ha
 				options: projectOptionsOf(organizationProjects, t('dashboard.timesheets.NO_PROJECT'))
 			},
 			{
+				field: 'tasks',
+				keepsCase: true,
+				icon: <Task />,
+				label: t('common.TASKS'),
+				options: taskFilterOptionsOf(entries.map(taskChoiceOfEntry), t('dashboard.timesheets.NO_TASK'))
+			},
+			{
 				field: 'billable',
 				keepsCase: true,
 				icon: <DollarCircle />,
@@ -149,7 +174,7 @@ export function useEditsFilterCategories(members: ReadonlyArray<EditsMember>, ha
 			});
 		}
 		return categories;
-	}, [hasChangeKinds, members, organizationProjects, t]);
+	}, [entries, hasChangeKinds, members, organizationProjects, t]);
 }
 
 export function EditsFilterMenu({

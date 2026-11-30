@@ -59,7 +59,7 @@ export function ManualTimeEditsPage() {
 	const report = useManualTimeEditsReport({ unnamedLabel: t('timeActivity.UNNAMED_EMPLOYEE') });
 	const dialogs = useTimesheetDialogs();
 	const { deleteLogs, isDeleting } = useTimesheetLogActions();
-	const categories = useEditsFilterCategories(report.members, report.hasChangeKinds);
+	const categories = useEditsFilterCategories(report.members, report.hasChangeKinds, report.entries);
 	const [isAddTimeOpen, setIsAddTimeOpen] = useState(false);
 	const hasOpenedAddTime = useHasBeenOpen(isAddTimeOpen);
 
