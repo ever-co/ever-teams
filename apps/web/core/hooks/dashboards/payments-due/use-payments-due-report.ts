@@ -41,6 +41,8 @@ import {
 	type OwedMemberGroup,
 	type OwedTile,
 	type PaymentsChartKey,
+	type PaymentsFilterField,
+	type PaymentsFilterSelection,
 	type PaymentsGrouping,
 	type PaymentsMember
 } from '@/core/lib/utils/dashboards/payments-due';
@@ -222,6 +224,7 @@ export function usePaymentsDueReport({ unnamedLabel }: Readonly<{ unnamedLabel: 
 	const [period, setPeriod] = useState<Period>(() => periodOfPreset('thisMonth', PAYMENTS_WEEK_START));
 	const [grouping, setGrouping] = useState<PaymentsGrouping>('member');
 	const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<string[]>([]);
+	const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
 	const [pickedChartKey, setPickedChartKey] = useState<PaymentsChartKey | null>(null);
 
 	const teamMembers = activeTeam?.members;
@@ -241,13 +244,14 @@ export function usePaymentsDueReport({ unnamedLabel }: Readonly<{ unnamedLabel: 
 
 	const request = useMemo<PaymentsDueRequest>(() => {
 		const employeeIds = [...reportedEmployeeIds].sort((first, second) => first.localeCompare(second));
+		const projectIds = [...selectedProjectIds].sort((first, second) => first.localeCompare(second));
 		const requestPeriod = { from: startOfDay(period.from), to: endOfDay(period.to) };
 		return {
-			range: { from: requestPeriod.from, to: requestPeriod.to, timeZone, employeeIds },
+			range: { from: requestPeriod.from, to: requestPeriod.to, timeZone, employeeIds, projectIds },
 			period: requestPeriod,
 			scopeKey: scopeKeyOf(tenantId, organizationId, teamId)
 		};
-	}, [organizationId, period, reportedEmployeeIds, teamId, tenantId, timeZone]);
+	}, [organizationId, period, reportedEmployeeIds, selectedProjectIds, teamId, tenantId, timeZone]);
 
 	const hasScope = Boolean(organizationId) && Boolean(tenantId);
 	const hasMembers = reportedEmployeeIds.length > 0;
@@ -261,6 +265,7 @@ export function usePaymentsDueReport({ unnamedLabel }: Readonly<{ unnamedLabel: 
 			organizationId,
 			teamId,
 			employeeIds: request.range.employeeIds,
+			projectIds: request.range.projectIds,
 			from: requestPeriod.from.toISOString(),
 			to: requestPeriod.to.toISOString(),
 			timeZone
@@ -354,6 +359,31 @@ export function usePaymentsDueReport({ unnamedLabel }: Readonly<{ unnamedLabel: 
 		setSelectedEmployeeIds((current) => current.filter((id) => id !== employeeId));
 	}, []);
 
+	const filters = useMemo<PaymentsFilterSelection>(
+		() => ({ members: appliedEmployeeIds, projects: selectedProjectIds }),
+		[appliedEmployeeIds, selectedProjectIds]
+	);
+	const isFiltered = appliedEmployeeIds.length > 0 || selectedProjectIds.length > 0;
+	const setFilter = useCallback((field: PaymentsFilterField, values: string[]) => {
+		if (field === 'projects') {
+			setSelectedProjectIds(values);
+			return;
+		}
+		setSelectedEmployeeIds(values);
+	}, []);
+	const removeFilter = useCallback((field: PaymentsFilterField, value: string) => {
+		const withoutValue = (current: string[]) => current.filter((id) => id !== value);
+		if (field === 'projects') {
+			setSelectedProjectIds(withoutValue);
+			return;
+		}
+		setSelectedEmployeeIds(withoutValue);
+	}, []);
+	const clearFilters = useCallback(() => {
+		setSelectedEmployeeIds([]);
+		setSelectedProjectIds([]);
+	}, []);
+
 	return {
 		teamName: activeTeam?.name ?? '',
 		period,
@@ -365,6 +395,11 @@ export function usePaymentsDueReport({ unnamedLabel }: Readonly<{ unnamedLabel: 
 		setSelectedEmployeeIds,
 		clearMembers,
 		removeMember,
+		filters,
+		isFiltered,
+		setFilter,
+		removeFilter,
+		clearFilters,
 		requestPeriod,
 		populationCount: reportedEmployeeIds.length,
 		isTeamReady,
