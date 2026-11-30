@@ -1614,17 +1614,18 @@ test('9 · an id that is not this task: the mock as it is (9a), an armed 404 (9b
 
 	const notFoundPanel = async (label: string, taskId: string, script: ServedScript, expectedStatus: number) => {
 		const served = await serveTaskDetail(page, ids, script);
-		const [taskRead] = await Promise.all([
-			page.waitForResponse((response) => {
-				const url = new URL(response.url());
-				return (
-					response.request().method() === 'GET' &&
-					url.origin === MOCK_API_ORIGIN &&
-					url.pathname === `/api/tasks/${taskId}`
-				);
-			}),
-			signInAndLoad(page, fixture, taskPage(taskId))
-		]);
+		const [taskRead] = await test.step(`${label} · GET /api/tasks/${taskId}`, () =>
+			Promise.all([
+				page.waitForResponse((response) => {
+					const url = new URL(response.url());
+					return (
+						response.request().method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === `/api/tasks/${taskId}`
+					);
+				}),
+				signInAndLoad(page, fixture, taskPage(taskId))
+			]));
 		expect(taskRead.status(), label).toBe(expectedStatus);
 		if (expectedStatus === 200) {
 			expect(taskId).not.toBe(ids.task);
