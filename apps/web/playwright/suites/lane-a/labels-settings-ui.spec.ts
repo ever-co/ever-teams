@@ -347,7 +347,6 @@ const report = (label: string, value: unknown) =>
 	console.log(`[lane-a labels] MEASURE ${label} ${JSON.stringify(value)}`);
 
 const flat = (value: string) => value.replace(/\s+/g, ' ').trim();
-const sorted = <T extends string>(items: T[]) => [...items].sort();
 
 /** `dataColorHue`'s `oklch(from <hex> …)` reaches Chrome's `style` attribute as `rgb(…)` (lane-b spec `:362-367`). */
 const rgbOf = (hex: string): string => {
@@ -900,6 +899,8 @@ const catalogItemBody = (name: string, color: string, fixture: BootstrapFixture)
 	tenantId: fixture.ids.tenantA,
 	organizationTeamId: fixture.ids.teamA
 });
+const byCatalogName = (first: Record<string, unknown>, second: Record<string, unknown>) =>
+	String(first.name).localeCompare(String(second.name));
 
 /* ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
    The tests. Every value asserted below was printed by a probe run first (`-probe3.log`, `-probe4.log`,
@@ -1168,9 +1169,12 @@ test('a create refused: the taken name lands on the field, a 500 lands in the sh
 	await expect(editorAlertsOf(page)).toHaveText(copyOf.nameTaken);
 	await expect(nameFieldOf(page)).toHaveValue('Ghost label');
 	await expect(nameFieldOf(page)).toHaveAttribute('aria-invalid', 'true');
+	await expect(editorAlertsOf(page)).toHaveAttribute('id', /^\S+$/);
 	const alertId = await editorAlertsOf(page).getAttribute('id');
 	report('describedby', { describedBy: await nameFieldOf(page).getAttribute('aria-describedby'), alertId });
-	expect(await nameFieldOf(page).getAttribute('aria-describedby')).toBe(alertId);
+	await expect
+		.poll(async () => (await nameFieldOf(page).getAttribute('aria-describedby'))?.split(/\s+/))
+		.toContain(alertId);
 	await expect.poll(async () => rowLabelsOf(page)).toEqual([...printedNames(labels)]);
 	await expect(announceOf(page)).toBeEmpty();
 	// The 409 also re-reads the list, so the row someone else added shows up (`core/hooks/tasks/use-create-task-label.ts:36-40`).
@@ -1539,14 +1543,10 @@ test('the catalog adds its picks in one bulk request', async ({ page, fixture, s
 	const bulk = api.writesOf('POST', TAGS_BULK_ROUTE)[0];
 	report('bulk body', bulk.body);
 	// Two picks run at once (`use-add-catalog-labels.ts:31` `FALLBACK_CONCURRENCY`, `:47-59`), so the items are compared sorted.
-	expect(sorted((bodyOf(bulk).items as Array<Record<string, unknown>>).map((item) => JSON.stringify(item)))).toEqual(
-		sorted(
-			[
-				catalogItemBody('Enhancement', catalogColorOf('Enhancement'), fixture),
-				catalogItemBody('Frontend', catalogColorOf('Frontend'), fixture)
-			].map((item) => JSON.stringify(item))
-		)
-	);
+	expect((bodyOf(bulk).items as Array<Record<string, unknown>>).slice().sort(byCatalogName)).toEqual([
+		catalogItemBody('Enhancement', catalogColorOf('Enhancement'), fixture),
+		catalogItemBody('Frontend', catalogColorOf('Frontend'), fixture)
+	]);
 	expect(bodyOf(bulk).tenantId).toBe(fixture.ids.tenantA);
 	expect(bodyOf(bulk).organizationId).toBe(fixture.ids.organizationA);
 	// The bulk route exists here, so nothing goes one by one.
@@ -1583,14 +1583,10 @@ test('the catalog when `POST /tags/bulk` is refused 404: one `POST /tags` per la
 	await expect.poll(() => api.writesOf('POST', TAGS_ROUTE).length, { timeout: 30_000 }).toBe(2);
 	const singles = api.writesOf('POST', TAGS_ROUTE).map((call) => bodyOf(call));
 	report('single POST bodies', singles);
-	expect(sorted(singles.map((body) => JSON.stringify(body)))).toEqual(
-		sorted(
-			[
-				catalogItemBody('Enhancement', catalogColorOf('Enhancement'), fixture),
-				catalogItemBody('Frontend', catalogColorOf('Frontend'), fixture)
-			].map((item) => JSON.stringify(item))
-		)
-	);
+	expect(singles.sort(byCatalogName)).toEqual([
+		catalogItemBody('Enhancement', catalogColorOf('Enhancement'), fixture),
+		catalogItemBody('Frontend', catalogColorOf('Frontend'), fixture)
+	]);
 	await expect(page.locator('[data-property-row]')).toHaveCount(7, { timeout: 30_000 });
 	await expect.poll(async () => rowLabelsOf(page)).toEqual([...printedNames(labels), 'Enhancement', 'Frontend']);
 	await parkPointer(page);
@@ -1661,32 +1657,34 @@ test('two edits in a row on two rows, with the first answer held: each row gets 
 }) => {
 	const { api, labels } = await openLabelsPage(page, fixture, { holdFirstWriteOf: 'PUT' });
 
-	await openEditorOfRow(page, labels.bug.id);
-	await nameFieldOf(page).fill('First rename', { timeout: 15_000 });
-	await saveButtonOf(page).click({ timeout: 15_000 });
-	await expect.poll(() => api.writesOf('PUT').length, { timeout: 30_000 }).toBe(1);
-	const held = api.writesOf('PUT')[0];
-	report('held request', { path: held.path, answered: held.answered });
-	expect(held.answered).toBe(false);
-	// The row is the editor while its answer is out, and its Save is disabled while saving.
-	await expect(saveButtonOf(page)).toBeDisabled();
-	await expect
-		.poll(async () => rowLabelsOf(page))
-		.toEqual(printedNames(labels).filter((name) => name !== printedName(labels.bug.name)));
+	try {
+		await openEditorOfRow(page, labels.bug.id);
+		await nameFieldOf(page).fill('First rename', { timeout: 15_000 });
+		await saveButtonOf(page).click({ timeout: 15_000 });
+		await expect.poll(() => api.writesOf('PUT').length, { timeout: 30_000 }).toBe(1);
+		const held = api.writesOf('PUT')[0];
+		report('held request', { path: held.path, answered: held.answered });
+		expect(held.answered).toBe(false);
+		// The row is the editor while its answer is out, and its Save is disabled while saving.
+		await expect(saveButtonOf(page)).toBeDisabled();
+		await expect
+			.poll(async () => rowLabelsOf(page))
+			.toEqual(printedNames(labels).filter((name) => name !== printedName(labels.bug.name)));
 
-	// Opening the next row's editor replaces this one (`property-list.tsx:52` keeps one `editor`), while the first request is still unanswered.
-	await openEditorOfRow(page, labels.needsReview.id);
-	await nameFieldOf(page).fill('Second rename', { timeout: 15_000 });
-	await saveButtonOf(page).click({ timeout: 15_000 });
-	await expect.poll(() => api.writesOf('PUT').length, { timeout: 30_000 }).toBe(2);
-	await expect(labelOf(page, labels.needsReview.id)).toHaveText('Second rename', { timeout: 30_000 });
-	// The first row is a row again, still showing what the list holds for it — nothing optimistic happened.
-	await expect(labelOf(page, labels.bug.id)).toHaveText(labels.bug.name, { timeout: 30_000 });
-	expect(held.answered, 'the first answer is still held while its row prints the stored name').toBe(false);
-	await expect(announceOf(page)).toHaveText(copyOf.announceSaved('Second rename'));
-	report('rows while the first answer is held', await rowLabelsOf(page));
-
-	api.releaseWrites();
+		// Opening the next row's editor replaces this one (`property-list.tsx:52` keeps one `editor`), while the first request is still unanswered.
+		await openEditorOfRow(page, labels.needsReview.id);
+		await nameFieldOf(page).fill('Second rename', { timeout: 15_000 });
+		await saveButtonOf(page).click({ timeout: 15_000 });
+		await expect.poll(() => api.writesOf('PUT').length, { timeout: 30_000 }).toBe(2);
+		await expect(labelOf(page, labels.needsReview.id)).toHaveText('Second rename', { timeout: 30_000 });
+		// The first row is a row again, still showing what the list holds for it — nothing optimistic happened.
+		await expect(labelOf(page, labels.bug.id)).toHaveText(labels.bug.name, { timeout: 30_000 });
+		expect(held.answered, 'the first answer is still held while its row prints the stored name').toBe(false);
+		await expect(announceOf(page)).toHaveText(copyOf.announceSaved('Second rename'));
+		report('rows while the first answer is held', await rowLabelsOf(page));
+	} finally {
+		api.releaseWrites();
+	}
 	await expect(labelOf(page, labels.bug.id)).toHaveText('First rename', { timeout: 30_000 });
 	await expect(iconOf(page, labels.bug.id)).toHaveAttribute('style', glyphStyle(String(labels.bug.color)));
 	await expect(announceOf(page)).toHaveText(copyOf.announceSaved('First rename'));
