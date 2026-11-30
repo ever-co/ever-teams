@@ -55,18 +55,22 @@ export function isRunningTeamsLog(lastLog: ITimeLog | null | undefined): lastLog
  *
  * A log whose stoppedAt never moved past its startedAt has had no heartbeat at all: it may come from a client
  * that sends none (the @ever-teams/atoms toolkit timers start with source TEAMS), so its age proves nothing
- * and it is never treated as stale. A threshold of 0 (NEXT_PUBLIC_STALE_TIMER_THRESHOLD_MINUTES=0) turns the
- * check off.
+ * and it is never treated as stale. Not when this browser saw the run with that very end (`isEndSeenHere`): it
+ * started the run, whose tab closed before its first heartbeat, and the start is where the app last followed it
+ * (#5695). A threshold of 0 (NEXT_PUBLIC_STALE_TIMER_THRESHOLD_MINUTES=0) turns the check off.
  */
 export function isStaleTeamsTimer(
 	lastLog: ITimeLog | null | undefined,
 	now: number,
-	thresholdMs: number = STALE_TIMER_THRESHOLD.value
+	thresholdMs: number = STALE_TIMER_THRESHOLD.value,
+	isEndSeenHere = false
 ): lastLog is ITimeLog & { stoppedAt: Date } {
 	if (!thresholdMs || thresholdMs <= 0) return false;
 	if (!isRunningTeamsLog(lastLog) || !lastLog.stoppedAt || !lastLog.startedAt) return false;
 	const heartbeat = new Date(lastLog.stoppedAt).getTime();
-	if (Number.isNaN(heartbeat) || heartbeat <= new Date(lastLog.startedAt).getTime()) return false;
+	if (Number.isNaN(heartbeat)) return false;
+	const hasHeartbeat = heartbeat > new Date(lastLog.startedAt).getTime();
+	if (!hasHeartbeat && !isEndSeenHere) return false;
 	return now - heartbeat > thresholdMs;
 }
 

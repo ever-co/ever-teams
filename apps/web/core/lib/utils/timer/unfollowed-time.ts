@@ -121,6 +121,21 @@ interface UnfollowedTimeFacts {
 }
 
 /**
+ * Whether this browser saw the run with the end the API still gives it (`heartbeat`): it sent that heartbeat, or it
+ * started the run and no heartbeat came since (#5695).
+ */
+export function isRunEndSeenHere(
+	lastLog: Pick<ITimeLog, 'id'>,
+	heartbeat: number,
+	remembered: RememberedHeartbeat | null | undefined
+): remembered is RememberedHeartbeat {
+	if (!remembered || remembered.timeLogId !== lastLog.id) {
+		return false;
+	}
+	return Date.parse(remembered.stoppedAt) === heartbeat;
+}
+
+/**
  * How long a run went on since its last heartbeat (`heartbeat`, on the API's clock): on the computer's clock alone
  * when this browser sent that heartbeat, else from the API's heartbeat to the present the closed-tab rule goes by.
  */
@@ -129,9 +144,10 @@ export function unfollowedTimeOf(
 	heartbeat: number,
 	{ now, clientNow, remembered = null }: Pick<UnfollowedTimeFacts, 'now' | 'clientNow' | 'remembered'>
 ): number {
-	const isOwnHeartbeat =
-		!!remembered && remembered.timeLogId === lastLog.id && Date.parse(remembered.stoppedAt) === heartbeat;
-	return isOwnHeartbeat ? clientNow - remembered.at : now - heartbeat;
+	if (isRunEndSeenHere(lastLog, heartbeat, remembered)) {
+		return clientNow - remembered.at;
+	}
+	return now - heartbeat;
 }
 
 /**
@@ -155,13 +171,16 @@ export function decideUnfollowedTime({
 	// A break is never counted: there is no time of it to keep, nor a run to stop at its last heartbeat
 	if (isBreakLog(lastLog)) return 'follow';
 	const heartbeat = new Date(lastLog.stoppedAt).getTime();
-	// No heartbeat yet: the run's age proves nothing (see isStaleTeamsTimer)
-	if (Number.isNaN(heartbeat) || heartbeat <= new Date(lastLog.startedAt).getTime()) return 'follow';
+	if (Number.isNaN(heartbeat)) return 'follow';
+	// No heartbeat yet: the run's age proves nothing (see isStaleTeamsTimer), unless this browser started it
+	const hasHeartbeat = heartbeat > new Date(lastLog.startedAt).getTime();
+	const isEndSeenHere = isRunEndSeenHere(lastLog, heartbeat, remembered);
+	if (!hasHeartbeat && !isEndSeenHere) return 'follow';
 
 	const unfollowedFor = unfollowedTimeOf(lastLog, heartbeat, { now, clientNow, remembered });
 	// A delay set shorter than the floor leaves nothing to ask about
 	if (unfollowedFor <= Math.min(floorMs, thresholdMs)) return 'follow';
-	return isStaleTeamsTimer(lastLog, now, thresholdMs) ? 'stop' : 'ask';
+	return isStaleTeamsTimer(lastLog, now, thresholdMs, isEndSeenHere) ? 'stop' : 'ask';
 }
 
 /** The question put to the person: a run went on from `from` without the app following it. */
