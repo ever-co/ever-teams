@@ -260,6 +260,10 @@ export async function registerWithEverId(req: Request, input: unknown, response:
 		log('gauzy_error', signup.status);
 		return withoutKey(errors(502, { team: SETUP_FAILED }));
 	}
+	let sentTimeZone: string | undefined;
+	if (typeof body.timezone === 'string') {
+		sentTimeZone = body.timezone;
+	}
 	// The new account has no tenant yet: Gauzy's workspace sign-in, then the register route's usual steps.
 	const setup = await provisionEverIdWorkspace({
 		req,
@@ -268,7 +272,8 @@ export async function registerWithEverId(req: Request, input: unknown, response:
 		workspaceToken: workspace.token,
 		fallbackUserId: workspace.user.id,
 		team,
-		timezone: typeof body.timezone === 'string' ? body.timezone : undefined
+		timezone: sentTimeZone,
+		profileTimeZone: sentTimeZone
 	});
 	if (setup !== 'ok') {
 		// The account exists and is linked to the Ever ID, but its workspace is not complete; the key is used up.

@@ -18,7 +18,8 @@ const mockRequests = {
 	createOrganizationRequest: jest.fn(),
 	createEmployeeFromUser: jest.fn(),
 	createOrganizationTeamRequest: jest.fn(),
-	refreshTokenRequest: jest.fn()
+	refreshTokenRequest: jest.fn(),
+	updateUserAvatarRequest: jest.fn()
 };
 const mockRecaptcha = jest.fn();
 
@@ -594,3 +595,92 @@ describe('POST /api/auth/register — e-mail confirmation first (ever-co/ever-ga
 	});
 });
 
+describe('POST /api/auth/register — the time zone of the new profile (#5687)', () => {
+	const berlinBody = { ...validBody, timezone: 'Europe/Berlin (UTC +01:00)' };
+
+	beforeEach(() => {
+		mockRequests.updateUserAvatarRequest.mockReset();
+		mockRequests.updateUserAvatarRequest.mockResolvedValue({ data: {} });
+	});
+
+	it("saves the zone's name, never the label with its offset, once an active account is signed in", async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: true } });
+		const { POST } = loadRoute({});
+
+		const res = await POST(post(berlinBody));
+
+		expect(res.status).toBe(200);
+		expect(mockRequests.updateUserAvatarRequest).toHaveBeenCalledTimes(1);
+		expect(mockRequests.updateUserAvatarRequest).toHaveBeenCalledWith(
+			{ data: { timeZone: 'Europe/Berlin' }, id: 'user-1', tenantId: 'tenant-1' },
+			't1'
+		);
+	});
+
+	it('keeps the sign-up going when the zone cannot be saved', async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: true } });
+		mockRequests.updateUserAvatarRequest.mockRejectedValue(new Error('refused'));
+		const { POST } = loadRoute({});
+
+		const res = await POST(post(berlinBody));
+
+		expect(res.status).toBe(200);
+	});
+
+	it('saves nothing for a value that names no zone', async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: true } });
+		const { POST } = loadRoute({});
+
+		await POST(post({ ...validBody, timezone: 'Nowhere/Land (UTC +01:00)' }));
+
+		expect(mockRequests.updateUserAvatarRequest).not.toHaveBeenCalled();
+	});
+
+	it('keeps the zone with the team name while the account waits for its e-mail confirmation', async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: false } });
+		const { POST } = loadRoute({});
+
+		const res = await POST(post(berlinBody));
+
+		expect(res.status).toBe(201);
+		const keptValue = res.headers.get('set-cookie')?.match(/ever-teams-signup-time-zone=([^;]+)/)?.[1] ?? '[]';
+		expect(JSON.parse(decodeURIComponent(keptValue))).toEqual([
+			{ email: 'e2e@example.com', zone: 'Europe/Berlin' }
+		]);
+		expect(mockRequests.updateUserAvatarRequest).not.toHaveBeenCalled();
+	});
+
+	it('keeps the zone of an earlier sign-up of the same browser that still waits for its confirmation', async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: false } });
+		const { POST } = loadRoute({});
+		const earlier = encodeURIComponent(JSON.stringify([{ email: 'ada@ever.co', zone: 'Asia/Tokyo' }]));
+		const req = new Request('https://stage.ever.team/api/auth/register', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', cookie: `ever-teams-signup-time-zone=${earlier}` },
+			body: JSON.stringify(berlinBody)
+		});
+
+		const res = await POST(req);
+
+		const keptValue = res.headers.get('set-cookie')?.match(/ever-teams-signup-time-zone=([^;]+)/)?.[1] ?? '[]';
+		expect(JSON.parse(decodeURIComponent(keptValue))).toEqual([
+			{ email: 'ada@ever.co', zone: 'Asia/Tokyo' },
+			{ email: 'e2e@example.com', zone: 'Europe/Berlin' }
+		]);
+	});
+
+	it('keeps no zone cookie for a value that names no zone', async () => {
+		primeHappyPath();
+		mockRequests.registerUserRequest.mockResolvedValue({ data: { id: 'user-1', isActive: false } });
+		const { POST } = loadRoute({});
+
+		const res = await POST(post({ ...validBody, timezone: 'Nowhere/Land' }));
+
+		expect(res.headers.get('set-cookie')).not.toContain('ever-teams-signup-time-zone');
+	});
+});
