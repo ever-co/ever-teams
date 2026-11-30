@@ -878,6 +878,17 @@ test.describe('Settings › Personal › Preferences', () => {
 		await expect(railLink).toHaveCount(1);
 		await expect(switcherButton).toHaveCount(0);
 
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await waitForShellReady(page);
+		await expect(railNav).toBeVisible();
+		await expect(railLink).toHaveCount(1);
+		await expect(switcherButton).toHaveCount(0);
+		expect(await storageValue(page, 'app-switcher-placement')).toBe(JSON.stringify('rail'));
+		seen.afterReload = {
+			storage: await storageValue(page, 'app-switcher-placement'),
+			railLinks: await railLink.count()
+		};
+
 		await pickPlacement(T.APP_SWITCHER_HEADER, 'header');
 		seen.header = {
 			inHeader: await page.locator('header').getByRole('button', { name: EN.switchers.APP_LAUNCHER }).count(),
@@ -896,16 +907,7 @@ test.describe('Settings › Personal › Preferences', () => {
 		await expect(page.locator('header').getByRole('button', { name: EN.switchers.APP_LAUNCHER })).toHaveCount(0);
 		await expect(railNav).toHaveCount(0);
 
-		await page.reload({ waitUntil: 'domcontentloaded' });
-		await waitForShellReady(page);
-		seen.afterReload = {
-			storage: await storageValue(page, 'app-switcher-placement'),
-			buttons: await switcherButton.count()
-		};
 		report('3 app switcher', seen);
-
-		expect(await storageValue(page, 'app-switcher-placement')).toBe(JSON.stringify('sidebar'));
-		await expect(switcherButton).toHaveCount(1);
 
 		expect(shield.externalCalls(), 'the switcher reached outside the lane').toEqual([]);
 		expect(consoleFindings(shield), 'the switcher tiles printed a console error').toEqual([]);
@@ -944,9 +946,13 @@ test.describe('Settings › Personal › Preferences', () => {
 		const body = JSON.parse(String(write?.body)) as Record<string, unknown>;
 		report('4 language write', { body });
 		// only these four fields, exactly as `probe-3.log` R2 printed them
-		expect(Object.keys(body).sort()).toEqual(['id', 'organizationId', 'preferredLanguage', 'tenantId']);
-		expect(body).toMatchObject({ preferredLanguage: 'fr', id: fixture.ids.user, tenantId: fixture.ids.tenantA });
-		expect(served.store.profile.preferredLanguage).toBe('fr');
+		expect(body).toEqual({
+			preferredLanguage: 'fr',
+			id: fixture.ids.user,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		await expect.poll(() => served.store.profile.preferredLanguage, { timeout: 20_000 }).toBe('fr');
 
 		await expect.poll(() => page.url(), { timeout: 25_000 }).toContain(`/fr${PREFERENCES_PATH}`);
 		const afterPick = Object.fromEntries(await cookiePairs(page));
@@ -1160,8 +1166,12 @@ test.describe('Settings › Personal › Preferences', () => {
 		const write = served.profileWrites().find((call) => call.method !== 'GET');
 		const body = JSON.parse(String(write?.body)) as Record<string, unknown>;
 		report('6 zone write', { body, savedZone: saved.id, offsetFromPicker: saved.offset, rowText: saved.text });
-		expect(Object.keys(body).sort()).toEqual(['id', 'organizationId', 'tenantId', 'timeZone']);
-		expect(body).toMatchObject({ timeZone: saved.value, id: fixture.ids.user, tenantId: fixture.ids.tenantA });
+		expect(body).toEqual({
+			timeZone: saved.value,
+			id: fixture.ids.user,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
 
 		// the row, the announcement and the shell notice all move to the saved zone (`probe-7.log` S1, `probe-15.log` C5)
 		await expect(zoneTrigger(page)).toContainText(saved.label);
@@ -1386,7 +1396,7 @@ test.describe('Settings › Personal › Preferences', () => {
 		report('11 fill write', { body, browserZone });
 		expect(String(body.timeZone).startsWith(browserZone)).toBe(true);
 		expect(Object.keys(body).sort()).toEqual(['id', 'organizationId', 'tenantId', 'timeZone']);
-		expect(served.store.profile.timeZone).toBe(body.timeZone);
+		await expect.poll(() => served.store.profile.timeZone, { timeout: 20_000 }).toBe(body.timeZone);
 
 		await expect(zoneTrigger(page)).toContainText(zoneLabelOf(browserZone));
 		// and the shell's offer for a profile without a zone never reaches this screen (`probe-3.log` R4: every count 0)

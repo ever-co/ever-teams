@@ -1887,8 +1887,6 @@ test.describe('Settings Workspace General', () => {
 		await waitForCall(served, mock, 'GET', countsPath);
 		await waitForCall(served, mock, 'GET', '/api/organization/count');
 		await waitForCall(served, mock, 'GET', '/api/user-organization');
-		const consequenceTexts = (await dialog.getByRole('listitem').allInnerTexts()).map(flat);
-		report('16 consequences', { consequenceTexts });
 		const expectedConsequences = [
 			pluralMsg('settings.workspace.deletion.CONSEQUENCE_TEAMS', COUNTS.teams),
 			pluralMsg('settings.workspace.deletion.CONSEQUENCE_MEMBERS', COUNTS.members),
@@ -1898,9 +1896,11 @@ test.describe('Settings Workspace General', () => {
 			pluralMsg('settings.workspace.deletion.CONSEQUENCE_INVOICES', COUNTS.invoices),
 			msg('settings.workspace.deletion.CONSEQUENCE_LANDING', { organization: LANDING_ORGANIZATION_NAME })
 		];
-		expect(consequenceTexts, 'the confirmation lists what the served counts say goes with it').toEqual(
+		const consequences = dialog.getByRole('listitem');
+		await expect(consequences, 'the confirmation lists what the served counts say goes with it').toHaveText(
 			expectedConsequences
 		);
+		report('16 consequences', { consequenceTexts: await consequences.allInnerTexts() });
 
 		// The typed gate: the confirm button stays off until the organization's own name is typed, exact
 		// (`danger.tsx:61-66,92-95,147-161,180-183`).
@@ -2017,12 +2017,13 @@ test.describe('Settings Workspace General', () => {
 
 		// The retry is the only way out, and it reads the run again rather than trusting this tab
 		// (`workspace-danger-section.tsx:107-120`).
+		const timerReads = async () =>
+			(await mock.requests()).filter(
+				(call) => call.method === 'GET' && call.path === '/api/timesheet/timer/status'
+			).length;
+		const beforeRetry = await timerReads();
 		await dialog.getByRole('button', { name: msg('notifications.RETRY'), exact: true }).click({ timeout: 15_000 });
-		await expect
-			.poll(async () => (await mock.requests()).filter((r) => r.path === '/api/timesheet/timer/status').length, {
-				timeout: 30_000
-			})
-			.toBeGreaterThanOrEqual(2);
+		await expect.poll(timerReads, { timeout: 30_000 }).toBeGreaterThan(beforeRetry);
 		await expect(dialog.getByText(msg('settings.workspace.deletion.TIMER_RUNNING'), { exact: true })).toBeVisible();
 		expect(served.writes(), 'a running timer means no delete was sent').toEqual([]);
 		expect(consoleFindings(shield)).toEqual([]);
@@ -2059,11 +2060,12 @@ test.describe('Settings Workspace General', () => {
 		await expect(dialog.getByRole('listitem')).toHaveCount(0);
 		await expect(confirmDeleteButton(dialog)).toBeDisabled();
 
+		const countsReads = () =>
+			served.calls().filter((call) => call.method === 'GET' && call.path === countsPath).length;
+		const beforeRetry = countsReads();
 		await dialog.getByRole('button', { name: msg('notifications.RETRY'), exact: true }).click({ timeout: 15_000 });
-		await expect
-			.poll(() => served.calls().filter((call) => call.path === countsPath).length, { timeout: 30_000 })
-			.toBeGreaterThanOrEqual(2);
-		report('19 counts reads', { reads: served.calls().filter((call) => call.path === countsPath).length });
+		await expect.poll(countsReads, { timeout: 30_000 }).toBeGreaterThan(beforeRetry);
+		report('19 counts reads', { reads: countsReads() });
 		await expect(dialog.getByText(msg('settings.workspace.deletion.COUNTS_FAILED'), { exact: true })).toBeVisible();
 		// The failed read is the app's own notice, not a toast; whatever the development-only toaster raises for it is
 		// counted here and never mistaken for one.
