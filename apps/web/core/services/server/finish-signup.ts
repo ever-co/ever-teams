@@ -29,6 +29,9 @@ export function setSignupTeamCookie(response: NextResponse, team: string, secure
 
 export const SIGNUP_TIME_ZONE_COOKIE = 'ever-teams-signup-time-zone';
 
+/** The sign-ups of one browser that wait for their confirmation with a zone kept; past this the oldest gives way. */
+const MAX_KEPT_SIGNUP_ZONES = 5;
+
 interface KeptSignupZone {
 	email: string;
 	zone: string;
@@ -38,28 +41,30 @@ function emailKeyOf(email: string): string {
 	return email.trim().toLowerCase();
 }
 
-function parseKeptZone(kept: string | undefined): KeptSignupZone | undefined {
-	if (!kept) return undefined;
+function isKeptZone(value: unknown): value is KeptSignupZone {
+	const kept = value as Partial<KeptSignupZone> | null;
+	return typeof kept?.email === 'string' && typeof kept?.zone === 'string';
+}
+
+/** The zones kept in this browser, one per pending sign-up; none from a cookie that was changed to something else. */
+function keptZonesOf(req: Request): KeptSignupZone[] {
+	const kept = requestCookies(req).get(SIGNUP_TIME_ZONE_COOKIE);
+	if (!kept) return [];
 	try {
-		const parsed = JSON.parse(kept);
-		if (typeof parsed?.email !== 'string' || typeof parsed?.zone !== 'string') return undefined;
-		return { email: parsed.email, zone: parsed.zone };
+		const parsed: unknown = JSON.parse(kept);
+		if (!Array.isArray(parsed)) return [];
+		return parsed.filter(isKeptZone);
 	} catch {
-		return undefined;
+		return [];
 	}
 }
 
-/** The zone is kept with the e-mail of the sign-up it belongs to: another sign-up in this browser never gets it. */
-export function setSignupTimeZoneCookie(
-	response: NextResponse,
-	email: string,
-	sentTimeZone: unknown,
-	secure: boolean
-): void {
-	const zone = signupZoneNameOf(sentTimeZone);
-	if (!zone) return;
-	const kept = JSON.stringify({ email: emailKeyOf(email), zone });
-	response.cookies.set(SIGNUP_TIME_ZONE_COOKIE, kept, {
+function keepZones(response: NextResponse, zones: KeptSignupZone[], secure: boolean): void {
+	if (zones.length === 0) {
+		response.cookies.delete(SIGNUP_TIME_ZONE_COOKIE);
+		return;
+	}
+	response.cookies.set(SIGNUP_TIME_ZONE_COOKIE, JSON.stringify(zones), {
 		httpOnly: true,
 		sameSite: 'lax',
 		secure,
@@ -68,14 +73,36 @@ export function setSignupTimeZoneCookie(
 	});
 }
 
+/**
+ * The zone is kept with the e-mail of the sign-up it belongs to, beside the zones of the other sign-ups of this browser
+ * that wait for their confirmation: each one gets its own zone back, and never another's.
+ */
+export function setSignupTimeZoneCookie(
+	req: Request,
+	response: NextResponse,
+	email: string,
+	sentTimeZone: unknown,
+	secure: boolean
+): void {
+	const zone = signupZoneNameOf(sentTimeZone);
+	if (!zone) return;
+	const emailKey = emailKeyOf(email);
+	const others = keptZonesOf(req).filter((kept) => kept.email !== emailKey);
+	const zones = [...others, { email: emailKey, zone }].slice(-MAX_KEPT_SIGNUP_ZONES);
+	keepZones(response, zones, secure);
+}
+
 export function readSignupTimeZone(req: Request, email: string): string | undefined {
-	const kept = parseKeptZone(requestCookies(req).get(SIGNUP_TIME_ZONE_COOKIE));
-	if (!kept) return undefined;
-	const isSameSignup = kept.email === emailKeyOf(email);
-	if (!isSameSignup) return undefined;
-	const zone = signupZoneNameOf(kept.zone);
-	if (!zone) return undefined;
-	return zone;
+	const emailKey = emailKeyOf(email);
+	const kept = keptZonesOf(req).find((entry) => entry.email === emailKey);
+	return signupZoneNameOf(kept?.zone) ?? undefined;
+}
+
+/** Forgets the zone of a sign-up whose workspace is set up, and keeps those of the other pending sign-ups. */
+function forgetSignupTimeZone(req: Request, response: NextResponse, email: string): void {
+	const emailKey = emailKeyOf(email);
+	const others = keptZonesOf(req).filter((kept) => kept.email !== emailKey);
+	keepZones(response, others, new URL(req.url).protocol === 'https:');
 }
 
 /** The team name kept at sign-up, if any. */
@@ -110,7 +137,7 @@ export async function finishSignupWorkspace(input: {
 	if (result === 'ok') {
 		input.response.cookies.delete(SIGNUP_TEAM_COOKIE);
 		if (keptZone) {
-			input.response.cookies.delete(SIGNUP_TIME_ZONE_COOKIE);
+			forgetSignupTimeZone(input.req, input.response, input.email);
 		}
 	}
 	return result;

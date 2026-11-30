@@ -103,7 +103,7 @@ export async function POST(req: Request) {
 		const pending = NextResponse.json({ verifyEmail: true }, { status: 201 });
 		const isSecure = url.protocol === 'https:';
 		setSignupTeamCookie(pending, body.team, isSecure);
-		setSignupTimeZoneCookie(pending, body.email, body.timezone, isSecure);
+		setSignupTimeZoneCookie(req, pending, body.email, body.timezone, isSecure);
 		return pending;
 	}
 
