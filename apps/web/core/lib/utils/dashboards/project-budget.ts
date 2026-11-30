@@ -115,6 +115,65 @@ export function budgetFiltersOfLink(linkedProjectId: string | null | undefined):
 	return { ...EMPTY_BUDGET_FILTERS, projects: [projectId] };
 }
 
+/** The filters a person last used on the report stay in the browser for their next visit (#3179). */
+export const BUDGET_FILTERS_STORAGE_KEY = 'ever-teams-project-budget-filters';
+
+/** What the browser keeps: the filters, with the organization they were picked in. */
+export interface StoredBudgetFilters {
+	organizationId: string;
+	filters: BudgetFilters;
+}
+
+const BUDGET_TYPES: ReadonlyArray<string> = Object.values(EProjectBudgetType);
+
+function isStoredRecord(value: unknown): value is Record<string, unknown> {
+	const isObject = typeof value === 'object';
+	return isObject && value !== null;
+}
+
+function storedValuesOf(value: unknown, allowed?: ReadonlyArray<string>): string[] {
+	if (!Array.isArray(value)) {
+		return [];
+	}
+	const values: string[] = [];
+	for (const item of value) {
+		if (typeof item !== 'string') {
+			continue;
+		}
+		const isFilled = item.length > 0;
+		const isAllowed = !allowed || allowed.includes(item);
+		const isNew = !values.includes(item);
+		if (isFilled && isAllowed && isNew) {
+			values.push(item);
+		}
+	}
+	return values;
+}
+
+/**
+ * The filters an earlier visit saved, only when they were picked in this organization: another organization's projects
+ * would narrow this report to nothing. A budget type or status the report no longer knows is dropped.
+ */
+export function budgetFiltersFromStorage(stored: unknown, organizationId: string | null | undefined): BudgetFilters {
+	if (!isStoredRecord(stored)) {
+		return EMPTY_BUDGET_FILTERS;
+	}
+	const hasOrganization = Boolean(organizationId);
+	const isSameOrganization = hasOrganization && stored.organizationId === organizationId;
+	if (!isSameOrganization) {
+		return EMPTY_BUDGET_FILTERS;
+	}
+	const filters = stored.filters;
+	if (!isStoredRecord(filters)) {
+		return EMPTY_BUDGET_FILTERS;
+	}
+	return {
+		projects: storedValuesOf(filters.projects),
+		budgetTypes: storedValuesOf(filters.budgetTypes, BUDGET_TYPES),
+		statuses: storedValuesOf(filters.statuses, BUDGET_RISKS)
+	};
+}
+
 /** A budget covers the project's whole life, and Gauzy needs a start: no Ever Teams time log is older than this. */
 export function wholeProjectPeriodOf(todayKey: string): Period {
 	const from = new Date(2000, 0, 1, 0, 0, 0, 0);
