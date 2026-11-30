@@ -1,5 +1,5 @@
 import isEqual from 'lodash/isEqual';
-import { TOrganizationTeamEmployee, TOrganizationTeam, TUser } from '@/core/types/schemas';
+import { TOrganizationTeamEmployee } from '@/core/types/schemas';
 import { ETimerStatus } from '@/core/types/generics/enums/timer';
 import { EMPLOYEE_PRESENCE_CONSTANTS, EMPLOYEE_PRESENCE_ENABLED } from '@/core/constants/config/constants';
 import { isTrackingOutsideTeam } from '@/core/lib/helpers/team-member-tracking';
@@ -90,82 +90,6 @@ export const getMemberFilterStatus = (member: TOrganizationTeamEmployee): string
  */
 export const getMembersPresenceSignature = (members?: TOrganizationTeamEmployee[] | null): string =>
 	members?.map((m) => `${m.employee?.lastSeenAt ?? ''}:${getMemberPresence(m.employee)}`).join(',') || '';
-
-/**
- * Creates a placeholder team member object for users not yet in the team
- * Centralizes the logic to avoid duplication across components
- */
-export const createCurrentUserPlaceholder = (user: TUser, activeTeam: TOrganizationTeam): TOrganizationTeamEmployee => {
-	return {
-		id: `${TEAM_MEMBER_CONSTANTS.TEMP_ID_PREFIX}${user.id}`,
-		employeeId: user.employee?.id || `${TEAM_MEMBER_CONSTANTS.TEMP_EMPLOYEE_PREFIX}${user.id}`,
-		employee: {
-			id: user.employee?.id || `${TEAM_MEMBER_CONSTANTS.TEMP_EMPLOYEE_PREFIX}${user.id}`,
-			userId: user.id,
-			user: user,
-			organizationId: user.employee?.organizationId || activeTeam.organizationId,
-			tenantId: user.employee?.tenantId || activeTeam.tenantId,
-			isActive: true,
-			isArchived: false
-		},
-		role: null,
-		isTrackingEnabled: user.employee?.isTrackingEnabled || false,
-		activeTaskId: null,
-		organizationTeamId: activeTeam.id,
-		assignedAt: new Date(),
-		isManager: false,
-		isOwner: false,
-		order: 0,
-		timerStatus: undefined
-	} as TOrganizationTeamEmployee;
-};
-
-/**
- * Finds the current user in team members or creates a placeholder
- * Centralizes the current user identification logic
- */
-export const findOrCreateCurrentUser = (
-	members: TOrganizationTeamEmployee[],
-	user: TUser | null,
-	activeTeam: TOrganizationTeam | null
-): TOrganizationTeamEmployee | undefined => {
-	if (!user) return undefined;
-
-	// Try to find current user in existing members
-	const currentUser = members.find((m) => m.employee?.userId === user.id);
-
-	if (currentUser) return currentUser;
-
-	// Create placeholder if user not found and team exists
-	if (activeTeam) {
-		return createCurrentUserPlaceholder(user, activeTeam);
-	}
-
-	return undefined;
-};
-
-/**
- * Creates a complete member list including current user
- * Ensures current user is always included and positioned first
- */
-export const createCompleteTeamMembersList = (
-	rawMembers: TOrganizationTeamEmployee[],
-	user: TUser | null,
-	activeTeam: TOrganizationTeam | null
-): TOrganizationTeamEmployee[] => {
-	const allMembers = [...rawMembers];
-
-	// Check if current user is already in the members list
-	const currentUserInMembers = rawMembers.find((m) => m.employee?.userId === user?.id);
-
-	// Add current user placeholder if not already included
-	if (!currentUserInMembers && user && activeTeam) {
-		const currentUserPlaceholder = createCurrentUserPlaceholder(user, activeTeam);
-		allMembers.unshift(currentUserPlaceholder); // Add at the beginning
-	}
-
-	return allMembers;
-};
 
 /**
  * Sorts team members by work status priority

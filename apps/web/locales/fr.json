@@ -3076,6 +3076,7 @@
 		"START_TIMER": "Veuillez sélectionner ou créer une nouvelle tâche pour commencer le suivi du temps ou créer un plan",
 		"ALREADY_TRACKING_MESSAGE": "Vous suivez déjà le temps dans un autre onglet ou appareil.",
 		"TRACKING_DISABLED_MESSAGE": "Le suivi du temps est désactivé pour vous. Un administrateur de l'organisation peut le réactiver.",
+		"NOT_IN_TEAM_MESSAGE": "Vous ne pouvez pas suivre le temps ici. Vous n'êtes pas membre de cette équipe.",
 		"DAILY_PLAN_REQUIRED_MESSAGE": "Votre équipe demande un plan du jour avant de suivre le temps. Planifiez votre journée, puis relancez.",
 		"TRACKING_OFF": "Suivi désactivé",
 		"REQUIRED_TEAM_MESSAGE": "Votre organisation exige une équipe pour chaque minuteur. Ouvrez l'une de vos équipes, puis relancez.",
