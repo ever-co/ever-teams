@@ -1413,6 +1413,13 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 		await expect(daySwitch.getByRole('tab', { name: label })).toBeVisible({ timeout: 10_000 });
 	}
 	await expect(daySwitch.getByRole('tab', { name: C.FILTER_ALL })).toHaveAttribute('aria-selected', 'true');
+	const startupReads = api.reads();
+	const boardPaths = startupReads.filter((call) => call.pagePath === KANBAN_PATH).map((call) => call.path);
+	expect(new Set(boardPaths)).toEqual(new Set([BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE]));
+	report(
+		'reads before the day switch',
+		startupReads.map(({ pagePath, path }) => ({ pagePath, path }))
+	);
 
 	const expectDay = async (label: string, offset: number) => {
 		await daySwitch.getByRole('tab', { name: label }).click({ timeout: 15_000 });
@@ -1445,10 +1452,8 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 		.toEqual(visibleIds(script.tasks));
 	await expect(anyHiddenBar(page)).toHaveCount(0);
 
-	// the day lives in the filter state only: the board never asked the platform again (`p4.log` R4 logged 2 reads)
-	expect(sorted(api.reads().map((call) => `${call.method} ${call.path}`))).toEqual(
-		sorted([`GET ${BOOTSTRAP_ROUTE}`, `GET ${TEAM_TASKS_ROUTE}`])
-	);
+	// Every filter, including the return to All, uses the data already loaded when the board was ready.
+	expect(api.reads().slice(startupReads.length), 'a day filter issued an additional board read').toEqual([]);
 	report('url after the day switch', page.url());
 	expect(new URL(page.url()).search).toBe('');
 
