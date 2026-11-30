@@ -674,13 +674,7 @@ test('2. closing and reopening one team: what hides and what stays', async ({ pa
 	await expect(alphaTrigger).toHaveAttribute('aria-expanded', 'true');
 	await expect(alphaPanel).toBeVisible();
 	await expect(alphaRows).toHaveCount(3);
-	const reopened = await textsOf(alphaRows);
-	report('2 reopened rows', { reopened });
-	expect(reopened).toEqual([
-		`F ${MANAGER_NAME} ${MANAGER_EMAIL} # ${TASK_TITLE} Open Today 1h 0m Total 0h 0m Estimated 1h 1h 0m`,
-		`S ${PAUSED_NAME} ${PAUSED_EMAIL} -- Today 0h 0m Total 0h 0m Estimated - 0h 0m`,
-		`S ${OFF_NAME} ${OFF_EMAIL} -- Today 0h 0m Total 0h 0m Estimated - 0h 0m`
-	]);
+	await expect.poll(() => textsOf(alphaRows)).toEqual([MANAGER_ROW_ALPHA, PAUSED_ROW, OFF_ROW]);
 });
 
 /** The CARDS member rows as printed (`…-probe1.log`, `…-probe6.log`); the manager's two rows differ only in the times. */
@@ -763,7 +757,7 @@ test('4. the filter: which served members each value keeps in each view, and tha
 	];
 
 	for (const step of CARDS_STEPS) {
-		const readsBefore = teamReadsOf(harness);
+		const readsBefore = harness.teamReads().length;
 		await pickFilter(page, step.label);
 		// the trigger keeps the raw label in the DOM (`all-team-members-filter.tsx:85`) and the `capitalize` class
 		// renders it, so Playwright's text matching sees `Working now` while the person reads `Working Now`; both are
@@ -786,9 +780,9 @@ test('4. the filter: which served members each value keeps in each view, and tha
 		// `filterValue` atom, `all-team-members-filter.tsx:66-71`; the shell's own team poll is 60 s away,
 		// `core/lib/utils/team-detail-refresh.ts:2`).
 		await page.waitForTimeout(1_500);
-		const readsAfter = teamReadsOf(harness);
-		report('4 reads', { filter: step.label, readsBefore, readsAfter, totalTeamReads: harness.teamReads().length });
-		expect(readsAfter).toEqual(readsBefore);
+		const newReads = harness.teamReads().slice(readsBefore);
+		report('4 reads', { filter: step.label, newReads });
+		expect(newReads, `selecting ${step.label} in Cards sent a team read`).toEqual([]);
 	}
 
 	const BLOCK_STEPS: Array<{ label: string; printed: string; blocks: string[]; chips: string[] }> = [
@@ -805,6 +799,7 @@ test('4. the filter: which served members each value keeps in each view, and tha
 	];
 	await viewTab(page, EN.common.COMBINE).click({ timeout: 15_000 });
 	for (const step of BLOCK_STEPS) {
+		const readsBefore = harness.teamReads().length;
 		await pickFilter(page, step.label);
 		await expect(filterTrigger(page)).toContainText(step.label);
 		expect(flat(await filterTrigger(page).innerText())).toBe(step.printed);
@@ -812,11 +807,36 @@ test('4. the filter: which served members each value keeps in each view, and tha
 		report('4 blocks filter', { filter: step.label, blocks });
 		expect(blocks).toEqual(step.blocks);
 		expect(await textsOf(statusChips(page))).toEqual(step.chips);
+		expect(harness.teamReads().slice(readsBefore), `selecting ${step.label} in Combine sent a team read`).toEqual(
+			[]
+		);
 	}
 	// the manager under `Working now` is one block carrying both teams' sections: a filter drops members, never a team
 	// (`use-organization-teams-managers.ts:46-65`)
 	await expect(blockCards(page).first()).toContainText(TEAM_ALPHA);
 	await expect(blockCards(page).first()).toContainText(TEAM_BETA);
+});
+
+test('4b. the Paused filter survives closing and reopening a team', async ({ page, fixture }) => {
+	const { teams } = await managedTeams(fixture);
+	await openAllTeams(page, fixture, teams);
+	const trigger = groupTrigger(page, TEAM_ALPHA);
+	const rows = groupRows(page, TEAM_ALPHA);
+
+	await pickFilter(page, 'Paused');
+	await expect.poll(() => textsOf(rows)).toEqual([PAUSED_ROW]);
+	await trigger.click();
+	await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+	await expect(rows).toHaveCount(0);
+
+	await trigger.click();
+	await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+	await expect(filterTrigger(page)).toContainText('Paused');
+	await expect.poll(() => textsOf(rows)).toEqual([PAUSED_ROW]);
+	await expect(groupRows(page, TEAM_BETA)).toHaveCount(0);
+
+	await pickFilter(page, 'All');
+	await expect.poll(() => textsOf(rows)).toEqual([MANAGER_ROW_ALPHA, PAUSED_ROW, OFF_ROW]);
 });
 
 test('5. a filter value no served member matches: the empty copy of both views', async ({ page, fixture }) => {
@@ -929,70 +949,78 @@ test('7. managing only one of the served teams goes to `/` instead of the page',
 	expect(teamReadsOf(harness)).toEqual(expectedLoadReads(ids.teamA));
 });
 
-test('8. a member of two served teams who manages neither goes to `/` too', async ({ page, fixture }) => {
-	const { ids, task } = await managedTeams(fixture);
-	const manager = employeeOf(ids, ids.employee, ids.user, MANAGER_NAME, MANAGER_EMAIL);
-	/** An employee this file invents, so each served team really has a manager — just not this person. */
-	const otherManager = employeeOf(
-		ids,
-		'55555555-5555-4555-8555-400000000009',
-		'44444444-4444-4444-8444-400000000009',
-		'Served Other Manager',
-		'other@served.test'
-	);
-	// both teams hold this person's member row, and both hold a `MANAGER` row belonging to somebody else
-	const teams = [
-		teamOf(
-			ids,
-			ids.teamA,
-			TEAM_ALPHA,
-			[
-				{
-					id: memberRowId('a', 1),
-					employee: manager,
-					manager: false,
-					timerStatus: 'running',
-					activeTaskId: ids.task,
-					todaySeconds: 3_600
-				},
-				{
-					id: memberRowId('a', 2),
-					employee: otherManager,
-					manager: true,
-					timerStatus: null,
-					activeTaskId: null,
-					todaySeconds: null
-				}
-			],
-			task
-		),
-		teamOf(
-			ids,
-			ids.teamB,
-			TEAM_BETA,
-			[
-				{
-					id: memberRowId('b', 1),
-					employee: manager,
-					manager: false,
-					timerStatus: 'running',
-					activeTaskId: ids.task,
-					todaySeconds: 3_600
-				}
-			],
-			task
-		)
-	];
-	const harness = await openAllTeams(page, fixture, teams);
+for (const [title, managesAlpha] of [
+	['8. a member of two served teams who manages neither goes to `/` too', false],
+	['8b. a member of two served teams who manages only Alpha goes to `/`', true]
+] as const) {
+	test(title, async ({ page, fixture }) => {
+		const { ids, task } = await managedTeams(fixture);
+		const manager = employeeOf(ids, ids.employee, ids.user, MANAGER_NAME, MANAGER_EMAIL);
+		const otherManager = employeeOf(ids, ids.teammateEmployee, ids.teammateUser, PAUSED_NAME, PAUSED_EMAIL);
+		const teams = [
+			teamOf(
+				ids,
+				ids.teamA,
+				TEAM_ALPHA,
+				[
+					{
+						id: memberRowId('a', 1),
+						employee: manager,
+						manager: managesAlpha,
+						timerStatus: 'running',
+						activeTaskId: ids.task,
+						todaySeconds: 3_600
+					},
+					{
+						id: memberRowId('a', 2),
+						employee: otherManager,
+						manager: true,
+						timerStatus: null,
+						activeTaskId: null,
+						todaySeconds: null
+					}
+				],
+				task
+			),
+			teamOf(
+				ids,
+				ids.teamB,
+				TEAM_BETA,
+				[
+					{
+						id: memberRowId('b', 1),
+						employee: manager,
+						manager: false,
+						timerStatus: 'running',
+						activeTaskId: ids.task,
+						todaySeconds: 3_600
+					},
+					{
+						id: memberRowId('b', 2),
+						employee: otherManager,
+						manager: true,
+						timerStatus: null,
+						activeTaskId: null,
+						todaySeconds: null
+					}
+				],
+				task
+			)
+		];
+		const [, harness] = await Promise.all([
+			page.waitForURL(new URL(ALL_TEAMS_PATH, APP_ORIGIN).href, { waitUntil: 'commit' }),
+			openAllTeams(page, fixture, teams)
+		]);
 
-	// the gate needs both halves of `member.employee.user.id === user.id && member.role.name === 'MANAGER'`
-	// (`use-organization-teams-managers.ts:22-30`), so two memberships are not two managed teams
-	await expect(page).toHaveURL(new URL(`${APP_ORIGIN}/`).href, { timeout: 30_000 });
-	await expect(page.locator('[data-slot="accordion-item"]')).toHaveCount(0);
-	report('8 managed by nobody', { url: page.url(), reads: teamReadsOf(harness) });
-	// the same two reads as any other visit: the gate only runs after the list arrived
-	expect(teamReadsOf(harness)).toEqual(expectedLoadReads(ids.teamA));
-});
+		// the gate needs both halves of `member.employee.user.id === user.id && member.role.name === 'MANAGER'`
+		// (`use-organization-teams-managers.ts:22-30`), so two memberships are not two managed teams
+		await expect(page).toHaveURL(new URL(`${APP_ORIGIN}/`).href, { timeout: 30_000 });
+		await expect(page.locator('[data-slot="accordion-item"]')).toHaveCount(0);
+		report(title, { url: page.url(), reads: teamReadsOf(harness) });
+		// the same two reads as any other visit: the gate only runs after the list arrived
+		expect(teamReadsOf(harness)).toEqual(expectedLoadReads(ids.teamA));
+	});
+}
 
 test('9. a 500 on the team list: the page stays on its skeleton, and only the armed refusal shows in the console', async ({
 	page,
