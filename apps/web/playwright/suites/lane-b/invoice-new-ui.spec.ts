@@ -2616,7 +2616,7 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		await discount.fill(String(DISCOUNT_PERCENT));
 		await saveButton(page).click();
 
-		const recipient = fieldInput(page, T.send.RECIPIENT);
+		const recipient = dialog(page).getByLabel(T.send.RECIPIENT, { exact: true });
 		await expect(recipient).toHaveValue(CLIENT_A_EMAIL);
 		await recipient.fill(RECIPIENT_TEXT);
 		await expect(recipient).toHaveValue(RECIPIENT_TEXT);

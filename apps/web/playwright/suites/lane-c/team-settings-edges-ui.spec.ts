@@ -1925,6 +1925,7 @@ test('14. retrying a refused revoke removes only that invitation after reload', 
 	await expect.poll(() => refusedRead.answered).toBe(true);
 	await expect(pendingRows(dialog).filter({ hasText: target.email })).toBeVisible();
 	await expect(pendingCount(dialog)).toHaveText('2');
+	// Moving focus to the email field disarms the previous confirmation before the user retries.
 	await dialog.getByLabel(phrase('modals.invite.EMAILS_LABEL')).click();
 
 	h.script.refuseRemove = undefined;
@@ -1938,21 +1939,24 @@ test('14. retrying a refused revoke removes only that invitation after reload', 
 	await expect(pendingRows(dialog)).toHaveCount(1);
 	await expect(pendingRows(dialog)).toContainText(remaining.email);
 
+	await page.reload({ waitUntil: 'commit' });
 	const reloadMark = h.calls.length;
-	await page.reload({ waitUntil: 'domcontentloaded' });
 	await expect(membersSection(page).locator('li')).toHaveCount(PEOPLE.length, { timeout: 45_000 });
 	const reopened = await openInviteDialog(page);
 	const freshRead = await h.callAfter(reloadMark, 'GET', '/api/invite');
 	await expect.poll(() => freshRead.answered).toBe(true);
-	expect(Object.fromEntries(new URLSearchParams(freshRead.query))).toMatchObject({
-		'where[tenantId]': fixture.ids.tenantA,
-		'where[organizationId]': fixture.ids.organizationA,
-		'where[teams][id][0]': fixture.ids.teamA,
-		'where[status]': 'INVITED'
-	});
+	for (const read of [refusedRead, retryRead, freshRead]) {
+		expect(Object.fromEntries(new URLSearchParams(read.query))).toMatchObject({
+			'where[tenantId]': fixture.ids.tenantA,
+			'where[organizationId]': fixture.ids.organizationA,
+			'where[teams][id][0]': fixture.ids.teamA,
+			'where[status]': 'INVITED'
+		});
+	}
 	await expect(pendingCount(reopened)).toHaveText('1');
 	await expect(pendingRows(reopened)).toHaveCount(1);
 	await expect(pendingRows(reopened)).toContainText(remaining.email);
+	await expect(pendingRows(reopened).filter({ hasText: target.email })).toHaveCount(0);
 	expect(writesSince(h, mark)).toEqual([`DELETE ${path}`, `DELETE ${path}`]);
 	expect(
 		consoleFindings(shield, [
