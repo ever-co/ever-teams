@@ -10,6 +10,7 @@ import type { EntriesPdfContent } from '@/core/components/dashboards/kit/entries
 
 const mockBuildPdf = jest.fn();
 const mockDownloadCsv = jest.fn();
+const mockDownloadXlsx = jest.fn();
 let mockLocale: WorkspaceLocale = { tag: 'en', dateFormat: null, numberFormat: null };
 
 jest.mock('next-intl', () => ({ useTranslations: () => (key: string) => key }));
@@ -17,6 +18,7 @@ jest.mock('@/core/hooks/common/use-workspace-locale', () => ({ useWorkspaceLocal
 jest.mock('@/core/lib/utils/dashboard-export', () => ({
 	...jest.requireActual('@/core/lib/utils/dashboard-export'),
 	downloadCsv: (...args: unknown[]) => mockDownloadCsv(...args),
+	downloadXlsx: async (...args: unknown[]) => mockDownloadXlsx(...args),
 	downloadPdf: async (buildDocument: () => Promise<unknown>) => {
 		await buildDocument();
 	}
@@ -72,7 +74,7 @@ const figures: EditsFigures = {
 
 const period = { from: NOVEMBER_4, to: new Date(2026, 10, 10) };
 
-async function runExport(key: 'pdf' | 'csv', exported: EditsGroup[] = groups) {
+async function runExport(key: 'pdf' | 'csv' | 'xlsx', exported: EditsGroup[] = groups) {
 	const { result } = renderHook(() =>
 		useManualTimeEditsExportOptions({ groups: exported, figures, period, teamName: 'Core', members: [] })
 	);
@@ -206,6 +208,20 @@ describe('the dates of a line of the Manual time edit CSV', () => {
 		const columns = mockDownloadCsv.mock.calls[0][1] as CsvColumn<ManualTimeEntry>[];
 		expect(columns[DATE_COLUMN].valueOf(entry)).toBe('2026-11-04');
 		expect(columns[EDITED_AT_COLUMN].valueOf(entry)).toBe('2026-11-05 09:07');
+	});
+});
+
+describe('the Manual time edit Excel file (#3158)', () => {
+	it('holds the rows and columns of the CSV, in a file named for the period', async () => {
+		await runExport('csv');
+		await runExport('xlsx');
+
+		const [csvRows, csvColumns] = mockDownloadCsv.mock.calls[0];
+		const [rows, columns, fileName] = mockDownloadXlsx.mock.calls[0];
+		const headersOf = (list: CsvColumn<ManualTimeEntry>[]) => list.map((column) => column.header);
+		expect(rows).toEqual(csvRows);
+		expect(headersOf(columns)).toEqual(headersOf(csvColumns));
+		expect(fileName).toBe('manual-time-edits-2026-11-04-2026-11-10.xlsx');
 	});
 });
 

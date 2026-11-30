@@ -59,11 +59,12 @@ export function useWorkDiaryWeekSheet(source: SheetEditingSource) {
 		pickedMemberIds: NO_PICKED_MEMBERS,
 		isManage: false
 	});
-	const sheet = useTimesheetSheet(source.periodLogs, source.period, emptyMembers);
+	const dayZone = source.dayZone ?? null;
+	const sheet = useTimesheetSheet(source.periodLogs, source.period, emptyMembers, dayZone);
 	const editing = useSheetEditing(source, sheet);
 	const dialogs = useTimesheetDialogs();
 	const { deleteLogs, isDeleting } = useTimesheetLogActions();
-	const formatters = useMemo(() => timesheetFormattersOf(locale), [locale]);
+	const formatters = useMemo(() => timesheetFormattersOf(locale, new Date(), dayZone), [dayZone, locale]);
 
 	const userId = user?.id ?? null;
 	const ownEmployeeId = source.ownEmployeeId;

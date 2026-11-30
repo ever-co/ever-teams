@@ -4,7 +4,7 @@ const BAR = 'animate-pulse bg-foreground/[0.06]';
 
 const HOME_TIMER_PLACEHOLDERS = {
 	toggle: 'size-11',
-	clock: 'h-9 w-[6.75rem] sm:w-38',
+	clock: 'h-9 w-[5.75rem] sm:w-28 lg:w-38',
 	digits: 'h-6 sm:h-7',
 	button: 'size-11'
 };
@@ -34,7 +34,7 @@ export const TimerSkeleton = ({ className, compact = false }: { className?: stri
 	return (
 		<div
 			aria-hidden="true"
-			className={clsxm('flex min-w-65 flex-row items-center justify-between gap-4 p-2', className)}
+			className={clsxm('flex min-w-65 flex-row items-center justify-between gap-3 p-2 sm:gap-4', className)}
 		>
 			<div className="flex min-w-0 items-center gap-2 lg:gap-4">
 				<div className="flex shrink-0 items-center gap-2">

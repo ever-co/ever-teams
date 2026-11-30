@@ -287,9 +287,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   to send them to (`settings-working-hours.ts:1-4`).
  * - Storage limits beyond the armed refusal: quota exhaustion and a private-mode failure reach the same
  *   `saveFailed → Notice` branch (`use-working-hours.ts:36-38`) and are imitated here by making `setItem` throw.
- * - The `TimeField` list's keyboard walking (ArrowUp/Home/End, `time-field.tsx:37-41`) and its `min`/`max` disabling, which
- *   this page never sets (`working-day-row.tsx:121-140` passes neither): test 5 opens the list, clicks one option and
- *   reports 96 options with none disabled.
+ * - Disabled time options. This page supplies neither `min` nor `max` to its time fields.
  * - 12-hour versus 24-hour writing as such: on this lane the organization stores no `timeFormat`, so the fields write
  *   `9:00 AM`; a workspace storing `timeFormat: 24` would write `09:00` in the same field. Only the stored `HH:mm` values
  *   are pinned as clock-independent here.
@@ -1089,6 +1087,52 @@ test.describe('lane-a · Settings › Personal › Working hours: what the page 
 	});
 
 	// ---------------------------------- 5. times: picked, typed, cleared, nonsense, half-written
+
+	test('the time list keeps keyboard focus within the day and saves the selected start on reload', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		await signInAndVisit(page, fixture, PAGE);
+		const key = storageKeyOf(fixture.ids.user);
+		await seedWeek(
+			page,
+			key,
+			week([{ day: 'monday', isWorking: true, slots: [{ id: 'm1', start: '09:00', end: '17:00' }] }])
+		);
+		await reloadWeek(page);
+
+		const start = startField(page, DAY_ORDER[0], 1);
+		await expect(start).toHaveValue(clockText('09:00'));
+		await start.press('ArrowDown');
+		const list = page.getByRole('listbox');
+		const option = (time: string) => list.getByRole('option', { name: clockText(time), exact: true });
+		await expect(option('09:00')).toBeFocused();
+		await page.keyboard.press('Home');
+		await expect(option('00:00')).toBeFocused();
+		await page.keyboard.press('ArrowUp');
+		await expect(option('00:00')).toBeFocused();
+		await page.keyboard.press('End');
+		await expect(option('23:45')).toBeFocused();
+		await page.keyboard.press('ArrowDown');
+		await expect(option('23:45')).toBeFocused();
+		await page.keyboard.press('Escape');
+		await expect(list).toBeHidden();
+		await expect(start).toBeFocused();
+		await expect(start).toHaveValue(clockText('09:00'));
+
+		await page.keyboard.press('ArrowDown');
+		await expect(option('09:00')).toBeFocused();
+		await page.keyboard.press('ArrowUp');
+		await expect(option('08:45')).toBeFocused();
+		await page.keyboard.press('Enter');
+		await expect(list).toBeHidden();
+		await expect(start).toHaveValue(clockText('08:45'));
+		await expect.poll(() => storedSlot(page, key, 0, 0)).toMatchObject({ start: '08:45', end: '17:00' });
+		await reloadWeek(page);
+		await expect(start).toHaveValue(clockText('08:45'));
+		expect(consoleFindings(shield)).toEqual([]);
+	});
 
 	test('5 · changing a time: picked in the list, typed, cleared, nonsense and half-written — and what is never stored', async ({
 		page,

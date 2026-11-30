@@ -19,6 +19,7 @@ import { PublicTeamPageSkeleton } from '@/core/components/pages/teams/team/publi
 import { Users } from '@/core/components/icons';
 import { EntityTile } from '@/core/components/common/entity-tile';
 import { teamImageOf } from '@/core/components/projects/project-cells';
+import { AnimatedEmptyState } from '@/core/components/common/empty-state';
 
 const NOT_FOUND_STATUS = 404;
 
@@ -40,7 +41,9 @@ const Team = () => {
 		loadPublicTeamData,
 		loadPublicTeamMiscData,
 		loading: teamsFetching,
-		publicTeam: publicTeamData
+		publicTeam: publicTeamData,
+		hasFailedToLoad,
+		retryPublicTeam
 	} = usePublicOrganizationTeams();
 	const t = useTranslations();
 	const [publicTeam, setPublic] = useAtom(publicState);
@@ -84,10 +87,32 @@ const Team = () => {
 	useRefreshIntervalV2(loadMicsData, 30 * 1000, true);
 
 	const breadcrumb = [...JSON.parse(t('pages.home.BREADCRUMB'))];
+	const breadcrumbBar = (
+		<div className="flex gap-2 items-center min-w-0">
+			<Users className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+			<Breadcrumb paths={breadcrumb} className="min-w-0 text-sm" />
+		</div>
+	);
 
 	// IMPORTANT: This must be AFTER all hooks to avoid "Rendered fewer hooks than expected" error
 	if (isMissingTeam) {
 		notFound();
+	}
+
+	// A read that failed is said, with a retry, instead of a skeleton that never ends
+	if (hasFailedToLoad) {
+		return (
+			<PageLayout publicTeam={publicTeam} breadcrumb={breadcrumbBar}>
+				<AnimatedEmptyState
+					title={t('team.LOAD_ERROR_TITLE')}
+					message={t('team.LOAD_ERROR_MESSAGE')}
+					actionLabel={t('pages.unauthorized.TRY_AGAIN')}
+					actionVariant="outline"
+					onAction={retryPublicTeam}
+					minHeight="420px"
+				/>
+			</PageLayout>
+		);
 	}
 
 	if (teamsFetching || !publicTeamData) {
@@ -100,12 +125,7 @@ const Team = () => {
 	return (
 		<PageLayout
 			publicTeam={publicTeam}
-			breadcrumb={
-				<div className="flex gap-2 items-center min-w-0">
-					<Users className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-					<Breadcrumb paths={breadcrumb} className="min-w-0 text-sm" />
-				</div>
-			}
+			breadcrumb={breadcrumbBar}
 			mainHeaderSlot={
 				<div>
 					<div className="px-4">

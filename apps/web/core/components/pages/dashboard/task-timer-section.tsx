@@ -4,25 +4,33 @@ import { clsxm } from '@/core/lib/utils';
 import { useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { timerStatusState } from '@/core/stores';
-import { isOwnTrackingOffState } from '@/core/stores/timer/active-timer';
+import { isNotInActiveTeamState, isOwnTrackingOffState } from '@/core/stores/timer/active-timer';
 import { runOfAnotherTeamState, teamTimerStatusState } from '@/core/stores/timer/team-timer-status';
 import { RunOfAnotherTeam } from '@/core/components/timer/run-of-another-team';
 import { ChevronDown } from '@/core/components/icons';
 import { TimerSkeleton } from '@/core/components/common/skeleton/timer-skeleton';
 import { AuthUserTaskInputSkeleton } from '@/core/components/common/skeleton/auth-user-task-input-skeleton';
-import { TrackingOffNotice } from '@/core/components/timer/tracking-off-notice';
+import { NotInTeamNotice, TrackingOffNotice } from '@/core/components/timer/tracking-off-notice';
 
 /** The task block is the page's main surface: a larger radius and a two-step shadow, deeper than the member cards. */
 const TASK_BLOCK_ELEVATION =
 	'rounded-2xl shadow-[0_1px_2px_rgb(0_0_0/0.04),0_12px_32px_-16px_rgb(0_0_0/0.18)] dark:shadow-[0_12px_32px_-16px_rgb(0_0_0/0.6)]';
 
+/**
+ * The room the task block has, which the page's sidebar and the docked Ever SI panel narrow: the block sets the task
+ * field beside the timer only when that room fits both (56rem), never because the window is wide. Give it to the
+ * block's parent, and to its skeleton's.
+ */
+export const TASK_BLOCK_ROOM_CLASS_NAME = '@container/task-block';
+
 export const TASK_BLOCK_CLASS_NAME = clsxm(
-	'mb-3 flex w-full min-w-0 max-w-full flex-col-reverse items-start justify-center gap-4 py-4 md:justify-between lg:flex-row lg:gap-4 xl:gap-6',
+	'mb-3 flex w-full min-w-0 max-w-full flex-col-reverse items-start justify-center gap-4 py-4 md:justify-between @4xl/task-block:flex-row lg:gap-4 xl:gap-6',
 	'md:px-4',
 	TASK_BLOCK_ELEVATION
 );
 
-export const TASK_INPUT_COLUMN_CLASS_NAME = 'w-full grow max-w-[72%] lg:max-w-none lg:basis-0';
+export const TASK_INPUT_COLUMN_CLASS_NAME =
+	'w-full grow max-w-[72%] @4xl/task-block:max-w-none @4xl/task-block:basis-0';
 
 export const TASK_INPUT_FOLDED_CLASS_NAME = '!hidden md:!flex';
 
@@ -31,8 +39,13 @@ export const TASK_INPUT_WITHOUT_TIMER_CLASS_NAME = 'md:w-full';
 export const TASK_INPUT_TOGGLE_CLASS_NAME =
 	'w-full rounded-md p-1 md:hidden flex justify-center mt-2 cursor-pointer hairline-ring ring-border text-muted-foreground transition-colors hover:bg-foreground/5';
 
-/** The timer is as wide as its content in the pane, never the 260px minimum it has elsewhere. */
-export const TASK_BLOCK_TIMER_CLASS_NAME = 'min-w-0';
+/**
+ * The timer is as wide as its content in the pane, never the 260px minimum it has elsewhere. While the timer stands
+ * above the task field (phones, tablets, a page narrowed by a side panel), the pane's own padding frames it: the round
+ * controls sit 8px from every edge, and the row keeps room for the clock, its source glyph, the break button and Stop
+ * (#5702). Beside the task field it keeps its own padding inside the pane.
+ */
+export const TASK_BLOCK_TIMER_CLASS_NAME = 'min-w-0 px-0 @4xl/task-block:px-2';
 
 const TaskBlockInput = dynamic(
 	() => import('@/core/components/auth/auth-user-task-input').then((mod) => ({ default: mod.AuthUserTaskInput })),
@@ -87,9 +100,12 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 	const showsTimer = canShowTimer && !showsRunOfAnotherTeam;
 	// Where the timer would be, a member whose tracking is turned off reads why
 	const isOwnTrackingOff = useAtomValue(isOwnTrackingOffState);
+	// The notices take the pane only while neither the timer nor the run of another team stands in it
 	const isPaneFree = !showsTimer && !showsRunOfAnotherTeam;
 	const showsTrackingOff = isPaneFree && isOwnTrackingOff;
-	const hasPane = !isPaneFree || showsTrackingOff;
+	const isNotInTeam = useAtomValue(isNotInActiveTeamState);
+	const showsNotInTeam = isPaneFree && isNotInTeam;
+	const hasPane = !isPaneFree || showsTrackingOff || showsNotInTeam;
 	return (
 		<EverCard shadow="custom" className={TASK_BLOCK_CLASS_NAME}>
 			<TaskBlockInput
@@ -131,19 +147,28 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 					<TrackingOffNotice className={TRACKING_OFF_NOTICE_CLASS_NAME} />
 				</div>
 			)}
+			{showsNotInTeam && (
+				<div className={TIMER_PANE}>
+					<NotInTeamNotice className={TRACKING_OFF_NOTICE_CLASS_NAME} />
+				</div>
+			)}
 		</EverCard>
 	);
 }
 
 /** The reason stands where the timer would, at about its width, so the task input keeps its share of the block. */
-export const TRACKING_OFF_NOTICE_CLASS_NAME = 'max-w-72 py-2 lg:py-0';
+export const TRACKING_OFF_NOTICE_CLASS_NAME = 'max-w-72 py-2 @4xl/task-block:py-0';
 
 /**
- * The timer sits in the light well of the profile page. From lg it becomes the block's right pane: flush with the
- * card's top, bottom and right edges (cancelling the card padding), its corners inherited, a hairline on its left.
+ * The timer sits in the light well of the profile page. Beside the task field it becomes the block's end pane (the
+ * right one in a left-to-right page): flush with the card's top, bottom and end edges (cancelling the card padding),
+ * its corners inherited, a hairline on its start side.
  */
-export const TIMER_PANE =
-	'flex w-full max-w-fit shrink-0 items-center rounded-xl bg-foreground/[0.025] px-2 lg:-my-4 lg:-mr-4 lg:self-stretch lg:rounded-l-none lg:rounded-r-[inherit] lg:hairline-l lg:border-border lg:px-4';
+export const TIMER_PANE = clsxm(
+	'flex w-full max-w-fit shrink-0 items-center rounded-xl bg-foreground/[0.025] px-2',
+	'@4xl/task-block:-my-4 @4xl/task-block:-me-4 @4xl/task-block:self-stretch @4xl/task-block:rounded-s-none',
+	'@4xl/task-block:rounded-e-[inherit] @4xl/task-block:hairline-s @4xl/task-block:border-border @4xl/task-block:px-4'
+);
 
 /** While the timer runs the pane takes the brand tint, so the state reads from across the page. */
-const TIMER_PANE_RUNNING = 'bg-primary/[0.05] lg:border-primary/20';
+const TIMER_PANE_RUNNING = 'bg-primary/[0.05] @4xl/task-block:border-primary/20';

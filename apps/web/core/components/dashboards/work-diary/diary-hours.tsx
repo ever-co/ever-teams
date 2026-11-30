@@ -109,6 +109,15 @@ function EmptyPlace({ label }: Readonly<{ label: string }>) {
 	);
 }
 
+/** An hour row is made for its slots: its first one tells it from a second showing of the same hour of the clock. */
+function hourKeyOf(hour: DiaryHour) {
+	const firstSlot = hour.positions.find((slot) => slot !== null);
+	if (!firstSlot) {
+		return String(hour.hour);
+	}
+	return String(firstSlot.start.getTime());
+}
+
 function placeLabelOf(hour: number, index: number, timeFormat: Intl.DateTimeFormat) {
 	const date = new Date();
 	const minutes = index * 10;
@@ -226,7 +235,7 @@ export function DiaryBody({
 		<div className="flex flex-col gap-6">
 			{diary.hours.map((hour) => (
 				<HourGroup
-					key={hour.hour}
+					key={hourKeyOf(hour)}
 					hour={hour}
 					activities={activities}
 					timeFormat={timeFormat}

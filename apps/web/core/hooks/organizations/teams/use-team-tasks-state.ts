@@ -11,15 +11,18 @@ import { logErrorInDev } from '@/core/lib/helpers/error-message';
 import {
 	activeTeamState,
 	activeTeamTaskState,
+	keepsTaskPickedDuringRunState,
 	localTimerStatusState,
 	memberActiveTaskIdState,
+	runningLogIdState,
+	taskPickedDuringRunState,
 	tasksByTeamState,
 	teamTasksCompleteState,
 	teamTasksState,
 	timerStatusState,
 	timerTaskIdState
 } from '@/core/stores';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import isEqual from 'lodash/isEqual';
 import { useUpdateEmployeeActiveTask } from './use-organization-teams-employee';
@@ -82,6 +85,53 @@ function isTimerRunning(store: JotaiStore): boolean {
 	return isStarting || isRunning;
 }
 
+// A run the server status puts in another team than this tab's
+function isRunOfAnotherTeam(store: JotaiStore, teamId: string | undefined): boolean {
+	const status = store.get(timerStatusState);
+	const runTeamId = status?.lastLog?.organizationTeamId;
+	if (!status?.running || !runTeamId) {
+		return false;
+	}
+	return runTeamId !== teamId;
+}
+
+/**
+ * The task of the run going on, as this team's list holds it: every browser of the person shows it while the run goes
+ * on, whatever task the browser picked before (#5696). Not once the person picked a task in this tab during that run,
+ * and not for a run of another team or on a task the list leaves out.
+ */
+function runTaskToFollow(store: JotaiStore, tasks: TTask[], teamId: string | undefined): TTask | null {
+	const runTaskId = store.get(timerTaskIdState);
+	if (!runTaskId) {
+		return null;
+	}
+	const keepsPickedTask = store.get(keepsTaskPickedDuringRunState);
+	if (keepsPickedTask || isRunOfAnotherTeam(store, teamId)) {
+		return null;
+	}
+	return getValidActiveTask(tasks, runTaskId, teamId);
+}
+
+/**
+ * Makes the run's task this tab's active task, when the tab follows the run. Both cookies keep it, as the server sync
+ * does, so the tab still shows it once the run ends instead of going back to an older pick at its next list read.
+ */
+function followRunTask(
+	store: JotaiStore,
+	tasks: TTask[],
+	teamId: string | undefined,
+	userId: string | undefined
+): boolean {
+	const runTask = runTaskToFollow(store, tasks, teamId);
+	if (!runTask) {
+		return false;
+	}
+	setActiveTeamTaskIfChanged(store, runTask);
+	syncActiveTaskIdCookie(runTask.id);
+	syncActiveUserTaskCookie(activeUserTaskCookieValue(runTask, userId));
+	return true;
+}
+
 /**
  * setActiveTask and its local guard, without the server sync effects. The team, the tasks and the member's active
  * task id are read when the call runs, so the component holding it does not re-render on their refreshes.
@@ -115,6 +165,8 @@ function useActiveTaskSetter() {
 			try {
 				const previousTask = store.get(activeTeamTaskState);
 				const previousTaskId = getActiveTaskIdCookie();
+				// A task picked while a run goes on stays this tab's task until that run ends (#5696)
+				store.set(taskPickedDuringRunState, store.get(runningLogIdState));
 
 				// Set expected task ID BEFORE updating state/cookies.
 				expectedActiveTaskIdRef.current = task?.id || null;
@@ -287,9 +339,34 @@ export function useTeamTasksState() {
 		true
 	);
 
+	// The run's task reaches this tab with the timer status, often after the task list: the active task follows it then
+	const runTaskId = useAtomValue(timerTaskIdState);
+	const keepsTaskPickedDuringRun = useAtomValue(keepsTaskPickedDuringRunState);
+	// Another run on the same task, as one of another team replaced by one of this team, is followed too
+	const runLogId = useAtomValue(runningLogIdState);
+	useEffect(() => {
+		if (isUpdatingActiveTask) {
+			return;
+		}
+		followRunTask(store, tasks, activeTeam?.id, authUserRef.current?.id);
+	}, [
+		runTaskId,
+		runLogId,
+		keepsTaskPickedDuringRun,
+		tasks,
+		activeTeam?.id,
+		isUpdatingActiveTask,
+		store,
+		authUserRef
+	]);
+
 	// Get the active task from cookie and put on global store
 	useConditionalUpdateEffect(
 		() => {
+			// While a run goes on, the tab shows the run's task, also over a task it picked before the run (#5696)
+			if (followRunTask(store, tasks, activeTeam?.id, authUserRef.current?.id)) {
+				return;
+			}
 			// The task cookies are shared by every tab, and another tab may have picked another task. While a timer
 			// runs, a tab that holds an active task keeps it and only takes the list's newer copy of it, so a pick
 			// made in another tab never stops the timer here (#5120). A tab without an active task still takes one.

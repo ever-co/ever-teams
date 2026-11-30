@@ -23,6 +23,7 @@ import { ERoleName } from '@/core/types/generics/enums/role';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
 import { type EntryLabel, entryLabelsOf } from '@/core/lib/utils/time-log-labels';
 import { dateFormatOf, localeTagOf, type FormatLocale } from '@/core/lib/utils/workspace-formats';
+import { dayOfInstantIn } from '@/core/lib/utils/zoned-time';
 
 export const TIMESHEET_WEEK_START: WeekStart = 1;
 
@@ -137,13 +138,16 @@ export function editedAtOfLog(log: ITimeLog): Date | null {
 	return dateOf(log.editedAt);
 }
 
-/** The local calendar day the time was worked, which is the day a log belongs to in every view of the page. */
-export function workDayOfLog(log: ITimeLog): Date | null {
+/**
+ * The calendar day the time was worked, which is the day a log belongs to in every view of the page: its day in the
+ * zone the page counts days in (the profile's, #5725), the browser's own day without one.
+ */
+export function workDayOfLog(log: ITimeLog, zone: string | null = null): Date | null {
 	const candidates = [log.startedAt, log.timesheet?.startedAt, log.createdAt];
 	for (const candidate of candidates) {
 		const date = dateOf(candidate);
 		if (date) {
-			return startOfDay(date);
+			return dayOfInstantIn(date, zone);
 		}
 	}
 	return null;
@@ -192,11 +196,11 @@ function totalSecondsOf(logs: ReadonlyArray<ITimeLog>) {
 	return total;
 }
 
-/** One group per local day the time was worked, most recent day first, the logs of a day in the order they started. */
-export function groupLogsByWorkDay(logs: ReadonlyArray<ITimeLog>): TimesheetDay[] {
+/** One group per day the time was worked, most recent day first, the logs of a day in the order they started. */
+export function groupLogsByWorkDay(logs: ReadonlyArray<ITimeLog>, zone: string | null = null): TimesheetDay[] {
 	const byDay = new Map<string, { date: Date; logs: ITimeLog[] }>();
 	for (const log of logs) {
-		const day = workDayOfLog(log);
+		const day = workDayOfLog(log, zone);
 		if (!day) {
 			continue;
 		}
@@ -498,6 +502,11 @@ export function totalOfDays(days: ReadonlyArray<CalendarDay>, dayByKey: Readonly
 }
 
 export interface TimesheetFormatters {
+	/**
+	 * The zone the page counts its days in, which tells today and yesterday apart (#5725); the browser's when null or
+	 * left out. Times keep the browser's clock, as in every dialog that edits them.
+	 */
+	dayZone?: string | null;
 	time: (date: Date) => string;
 	dayDate: (date: Date) => string;
 	/** "Monday", capitalised for a label that starts with it. */
@@ -515,7 +524,11 @@ function dayDateOptions(showsYear: boolean): Intl.DateTimeFormatOptions {
 }
 
 /** One set of `Intl` formatters per locale, built once per page and shared by every row. */
-export function timesheetFormattersOf(locale: FormatLocale, now = new Date()): TimesheetFormatters {
+export function timesheetFormattersOf(
+	locale: FormatLocale,
+	now = new Date(),
+	dayZone: string | null = null
+): TimesheetFormatters {
 	const timeFormat = dateFormatOf(locale, { hour: '2-digit', minute: '2-digit' });
 	const currentYearFormat = dateFormatOf(locale, dayDateOptions(false));
 	const otherYearFormat = dateFormatOf(locale, dayDateOptions(true));
@@ -526,6 +539,7 @@ export function timesheetFormattersOf(locale: FormatLocale, now = new Date()): T
 	const tag = localeTagOf(locale);
 	const currentYear = now.getFullYear();
 	return {
+		dayZone,
 		time: (date) => timeFormat.format(date),
 		dayDate: (date) => {
 			const isCurrentYear = date.getFullYear() === currentYear;
@@ -543,11 +557,13 @@ export function timesheetFormattersOf(locale: FormatLocale, now = new Date()): T
 
 export type RelativeDay = 'today' | 'yesterday' | null;
 
-export function relativeDayOf(date: Date, now = new Date()): RelativeDay {
-	if (isSameDay(date, now)) {
+/** Whether a calendar day is today or yesterday in a zone (the browser's without one). */
+export function relativeDayOf(date: Date, now = new Date(), zone: string | null = null): RelativeDay {
+	const today = dayOfInstantIn(now, zone);
+	if (isSameDay(date, today)) {
 		return 'today';
 	}
-	const yesterday = subDays(now, 1);
+	const yesterday = subDays(today, 1);
 	if (isSameDay(date, yesterday)) {
 		return 'yesterday';
 	}
@@ -877,13 +893,19 @@ function byDateAscending(first: Date, second: Date) {
  * The columns of the sheet: every day of the period, plus any day a log fell on outside it (a log read in another
  * time zone than the browser's), so the row and day totals always add up to the member's total.
  */
-export function sheetDaysOf(period: Period, logs: ReadonlyArray<ITimeLog>, today = new Date()): SheetDay[] {
+export function sheetDaysOf(
+	period: Period,
+	logs: ReadonlyArray<ITimeLog>,
+	now = new Date(),
+	zone: string | null = null
+): SheetDay[] {
+	const today = dayOfInstantIn(now, zone);
 	const datesByKey = new Map<string, Date>();
 	for (const date of daysBetween(period.from, period.to)) {
 		datesByKey.set(localDayKeyOf(date), date);
 	}
 	for (const log of logs) {
-		const day = workDayOfLog(log);
+		const day = workDayOfLog(log, zone);
 		if (!day) {
 			continue;
 		}
@@ -1050,10 +1072,10 @@ function latestLogOf(logs: ReadonlyArray<ITimeLog>): ITimeLog | undefined {
 	return latest;
 }
 
-function cellsOf(logs: ReadonlyArray<ITimeLog>): Map<string, SheetCell> {
+function cellsOf(logs: ReadonlyArray<ITimeLog>, zone: string | null): Map<string, SheetCell> {
 	const cells = new Map<string, SheetCell>();
 	for (const log of logs) {
-		const day = workDayOfLog(log);
+		const day = workDayOfLog(log, zone);
 		if (!day) {
 			continue;
 		}
@@ -1120,8 +1142,11 @@ function bySheetRow(first: Pick<SheetRow, 'identity'>, second: Pick<SheetRow, 'i
 	return firstTask.localeCompare(secondTask, undefined, { numeric: true, sensitivity: 'base' });
 }
 
-/** One member's sheet: a row per task and project pair, its time per day, the totals of each day and of the period. */
-export function weekSheetOf(logs: ReadonlyArray<ITimeLog>): WeekSheet {
+/**
+ * One member's sheet: a row per task and project pair, its time per day (in the zone the page counts days in), the
+ * totals of each day and of the period.
+ */
+export function weekSheetOf(logs: ReadonlyArray<ITimeLog>, zone: string | null = null): WeekSheet {
 	const logsByRow = new Map<string, ITimeLog[]>();
 	for (const log of logs) {
 		const key = sheetRowKeyOf(log);
@@ -1138,7 +1163,7 @@ export function weekSheetOf(logs: ReadonlyArray<ITimeLog>): WeekSheet {
 		if (!sample) {
 			continue;
 		}
-		const cells = cellsOf(rowLogs);
+		const cells = cellsOf(rowLogs, zone);
 		const identitySource = latestLogOf(rowLogs) ?? sample;
 		rows.push({
 			key,

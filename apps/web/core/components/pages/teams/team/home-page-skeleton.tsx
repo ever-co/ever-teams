@@ -4,6 +4,8 @@ import { useAtomValue } from 'jotai';
 import { PageSkeletonFrame } from '@/core/components/layouts/page-skeleton';
 import { ViewSwitchSkeleton } from '@/core/components/teams/member-row-skeleton';
 import { TaskTimerSectionSkeleton } from '@/core/components/common/skeleton/task-timer-section-skeleton';
+import { TASK_BLOCK_ROOM_CLASS_NAME } from '@/core/components/pages/dashboard/task-timer-section';
+import { clsxm } from '@/core/lib/utils';
 import { TeamMemberHeaderSkeleton } from '@/core/components/common/skeleton/team-member-header-skeleton';
 import TeamMembersSkeleton from '@/core/components/common/skeleton/team-members-skeleton';
 import { NoTeamSkeleton } from '@/core/components/common/skeleton/no-team-skeleton';
@@ -21,7 +23,7 @@ type HomeSkeletonState = Readonly<{ view: IssuesView; isTeamMember: boolean; isT
 function HomeToolbarSkeleton({ view, isTeamMember, isTrackingEnabled }: HomeSkeletonState) {
 	return (
 		<div>
-			<div className="px-4">
+			<div className={clsxm('px-4', TASK_BLOCK_ROOM_CLASS_NAME)}>
 				<div className="flex flex-wrap items-center justify-between gap-3 py-3">
 					<TeamLiveSummarySkeleton />
 					<ViewSwitchSkeleton iconCount={HOME_VIEW_COUNT} />

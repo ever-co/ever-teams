@@ -35,7 +35,7 @@ export const PRESET_LABEL_KEYS: Record<PeriodPresetKey, DottedLanguageObjectStri
 };
 
 const STEP_BUTTON =
-	'inline-flex size-7 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25 [&_svg]:size-4';
+	'inline-flex size-7 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25 [&_svg]:size-4 rtl:[&_svg]:-scale-x-100';
 
 function completedPeriodOf(range: DateRange | undefined): Period | null {
 	const from = range?.from;

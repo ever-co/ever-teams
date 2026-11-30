@@ -41,6 +41,12 @@ function dateRangeKeyOf(list: ProjectsListState) {
 	return `${from}:${to}`;
 }
 
+/**
+ * The search and the filters applied take a line of their own on a phone, as on Clients: beside the date, Filter and
+ * Display controls the search was squeezed to a few letters.
+ */
+const PROJECTS_SEARCH_GROUP_CLASS_NAME = 'flex min-w-0 flex-1 flex-wrap items-center gap-2 max-sm:basis-full';
+
 export function ProjectsToolbar({
 	list,
 	categories,
@@ -94,7 +100,7 @@ export function ProjectsToolbar({
 				</div>
 			</div>
 			<div className="flex flex-wrap items-center justify-between gap-2 pb-3">
-				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+				<div className={PROJECTS_SEARCH_GROUP_CLASS_NAME}>
 					<ListSearchField
 						value={list.search}
 						onChange={list.setSearch}

@@ -32,6 +32,7 @@ export * from './teams/use-team-member-card';
 export * from './teams/use-member-active-task';
 export * from './teams/use-member-identity';
 export * from './teams/use-team-member-mutations';
+export * from './teams/use-row-team-member-mutations';
 export * from './teams/use-team-member-role-actions';
 export * from './teams/use-team-tasks';
 export * from './teams/use-team-tasks-query';

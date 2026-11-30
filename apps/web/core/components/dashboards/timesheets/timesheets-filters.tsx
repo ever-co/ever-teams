@@ -4,6 +4,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Avatar, AvatarFallback, AvatarImage } from '@/core/components/common/avatar';
 import { EntityTile } from '@/core/components/common/entity-tile';
+import { taskChoiceOfLog, taskFilterOptionsOf } from '@/core/components/dashboards/kit/task-filter-options';
 import { HiddenProjectMark } from '@/core/components/projects/hidden-project-mark';
 import { Building, DollarCircle, Folder, Tag, Task, Users, X } from '@/core/components/icons';
 import {
@@ -18,12 +19,7 @@ import {
 } from '@/core/hooks/dashboards/timesheets/use-timesheets-page';
 import { imgTitle } from '@/core/lib/helpers/index';
 import { BILLABLE_ONLY_VALUE, labelsOfLogs, type ReportClientChoice } from '@/core/lib/utils/dashboards/report-filters';
-import {
-	NO_PROJECT_VALUE,
-	NO_TASK_VALUE,
-	projectFilterValueOf,
-	taskValueOf
-} from '@/core/lib/utils/dashboards/timesheets';
+import { NO_PROJECT_VALUE, projectFilterValueOf } from '@/core/lib/utils/dashboards/timesheets';
 import { PRIVATE_PROJECTS_KEY } from '@/core/lib/utils/project-visibility';
 import { NO_CLIENT_FILTER_VALUE } from '@/core/lib/utils/project-list';
 import { NO_LABEL_VALUE, entryLabelsOfLogs } from '@/core/lib/utils/time-log-labels';
@@ -100,30 +96,6 @@ function projectOptionsOf(logs: ReadonlyArray<ITimeLog>, labels: ProjectChoiceLa
 	}
 	if (hasLogWithoutProject) {
 		options.push({ value: NO_PROJECT_VALUE, name: labels.noProject, icon: <Folder /> });
-	}
-	return options;
-}
-
-function taskOptionsOf(logs: ReadonlyArray<ITimeLog>, noTaskLabel: string): PropertyFilterOption[] {
-	const byTask = new Map<string, PropertyFilterOption>();
-	let hasLogWithoutTask = false;
-	for (const log of logs) {
-		const value = taskValueOf(log);
-		if (value === NO_TASK_VALUE) {
-			hasLogWithoutTask = true;
-			continue;
-		}
-		if (byTask.has(value)) {
-			continue;
-		}
-		const name = log.task?.title ?? value;
-		const icon = <TaskPropertyIcon kind="issueType" name={log.task?.issueType} />;
-		byTask.set(value, { value, name, icon });
-	}
-	const options = [...byTask.values()];
-	options.sort(byName);
-	if (hasLogWithoutTask) {
-		options.push({ value: NO_TASK_VALUE, name: noTaskLabel, icon: <Task /> });
 	}
 	return options;
 }
@@ -215,7 +187,7 @@ export function useTimesheetFilterCategories({
 				keepsCase: true,
 				icon: <Task />,
 				label: t('common.TASKS'),
-				options: taskOptionsOf(logs, t('dashboard.timesheets.NO_TASK'))
+				options: taskFilterOptionsOf(logs.map(taskChoiceOfLog), t('dashboard.timesheets.NO_TASK'))
 			}
 		);
 		if (showsClients) {

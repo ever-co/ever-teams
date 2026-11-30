@@ -231,6 +231,7 @@ const C = copyTable(
 		'COPY_ISSUE_LINK',
 		'COPY_TASK_ID',
 		'CREATE_TASK',
+		'DELETE',
 		'EDIT',
 		'EDIT_STATUS',
 		'EDIT_TASK',
@@ -750,15 +751,13 @@ const initialsOf = (fullName: string) =>
 		.join('')
 		.toUpperCase();
 /** The page's own calendar step (`moment().add(offset,'day')`, `use-plan-task-for-day.ts:41`): `setDate`, not 24 h. */
-const localDay = (offset: number) => {
-	const day = shiftedLocalDay(offset);
+const localDay = (offset: number, reference = new Date()) => {
+	const day = shiftedLocalDay(offset, reference);
 	const pad = (value: number) => String(value).padStart(2, '0');
 	return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
 };
-/** The same step as the number a calendar cell prints (`String(date.getDate())`, no padding — measured `p6.log` P11). */
-const localDayNumber = (offset: number) => String(shiftedLocalDay(offset).getDate());
-function shiftedLocalDay(offset: number) {
-	const day = new Date();
+function shiftedLocalDay(offset: number, reference = new Date()) {
+	const day = new Date(reference);
 	day.setDate(day.getDate() + offset);
 	return day;
 }
@@ -794,7 +793,8 @@ test('the card menu swaps Assign / Unassign by who holds the card and lists its 
 		P.PLAN_FOR_SOME_DAY,
 		C.COPY_ISSUE_LINK,
 		C.COPY_TASK_ID,
-		C.MAKE_A_COPY
+		C.MAKE_A_COPY,
+		C.DELETE
 	];
 
 	// the card the signed-in person holds: the menu offers the way out, not the way in
@@ -1279,6 +1279,13 @@ test('Plan for selected day opens the date dialog: Cancel writes nothing, pickin
 }) => {
 	const { script, tasks } = boardScript(fixture);
 	const api = await openBoard(page, fixture, script);
+	// Open on the first of a month so yesterday must be found on the previous month's page.
+	const today = new Date();
+	today.setMonth(today.getMonth() + 1, 1);
+	today.setHours(12, 0, 0, 0);
+	await page.clock.setFixedTime(today);
+	const yesterday = shiftedLocalDay(-1, today);
+	const monthName = new Intl.DateTimeFormat('en', { month: 'long' });
 	const target = tasks.free;
 	const dialog = dialogOf(page);
 	const planWrites = () => api.writesOf('POST', DAILY_PLAN_ROUTE);
@@ -1299,22 +1306,18 @@ test('Plan for selected day opens the date dialog: Cancel writes nothing, pickin
 
 	// the dialog's own default day is tomorrow (`useState(getTomorrowDate)` `:122` + `keepUpcomingDay` `:87-95`),
 	// measured as the `aria-selected` cell carrying that day's number (`p6.log` P11 `selected cells`)
-	await expect
-		.poll(
-			() =>
-				dialog
-					.locator('[aria-selected="true"]')
-					.evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? '').replace(/\s+/g, ' ').trim())),
-			{
-				timeout: 15_000
-			}
-		)
-		.toContain(localDayNumber(1));
-	// and every day before today is disabled in it (`disabled={[pastDays, …]}` `:333-365`; `p6.log` P11 `enabled gridcells`):
-	// the first cell of yesterday's number is always a day that already passed
-	await expect(dialog.getByRole('gridcell', { name: new RegExp(`^${localDayNumber(-1)}$`) }).first()).toBeDisabled({
-		timeout: 15_000
-	});
+	const shownMonth = dialog.getByRole('combobox', { name: 'Month', exact: true });
+	const shownYear = dialog.getByRole('combobox', { name: 'Year', exact: true });
+	await expect(shownMonth).toHaveText(monthName.format(today));
+	await expect(shownYear).toHaveText(String(today.getFullYear()));
+	await expect(dialog.locator('[role="gridcell"][aria-selected="true"]')).toHaveText('2');
+	await dialog.getByRole('button', { name: 'Last month', exact: true }).click();
+	await expect(shownMonth).toHaveText(monthName.format(yesterday));
+	await expect(shownYear).toHaveText(String(yesterday.getFullYear()));
+	// Trailing cells belong to the next month and cannot contain its 28th–31st.
+	await expect(
+		dialog.getByRole('gridcell', { name: String(yesterday.getDate()), exact: true }).last()
+	).toBeDisabled();
 
 	await dialog.getByRole('button', { name: C.CANCEL, exact: true }).click({ timeout: 15_000 });
 	await expect.poll(() => dialog.count(), { timeout: 20_000 }).toBe(0);
@@ -1322,14 +1325,13 @@ test('Plan for selected day opens the date dialog: Cancel writes nothing, pickin
 	await closeMenu(page);
 
 	// reopen and pick a day three calendar days ahead: react-day-picker's day is a `role=gridcell` button
-	const ahead = new Date();
-	ahead.setDate(ahead.getDate() + 3);
-	const aheadDay = String(ahead.getDate());
 	await openCardMenu(page, target.id);
 	await page.getByRole('menuitem', { name: P.PLAN_FOR_SOME_DAY, exact: true }).click({ timeout: 15_000 });
 	await expect.poll(() => dialog.count(), { timeout: 20_000 }).toBe(1);
-	// the last cell of that number is the one ahead of today; every day before today carries `disabled` (`:333-365`)
-	const cell = dialog.getByRole('gridcell', { name: new RegExp(`^${aheadDay}$`) }).last();
+	await expect(shownMonth).toHaveText(monthName.format(today));
+	await expect(shownYear).toHaveText(String(today.getFullYear()));
+	// Leading outside cells are late in the previous month, so the first 4 is in the displayed month.
+	const cell = dialog.getByRole('gridcell', { name: '4', exact: true }).first();
 	await expect(cell).toBeVisible({ timeout: 15_000 });
 	await expect(cell).toBeEnabled({ timeout: 15_000 });
 	await cell.click({ timeout: 15_000 });
@@ -1337,7 +1339,7 @@ test('Plan for selected day opens the date dialog: Cancel writes nothing, pickin
 	await expect.poll(() => planWrites().length, { timeout: 30_000 }).toBe(1);
 	const body = planWrites()[0].body as Record<string, unknown>;
 	report('selected day write', JSON.stringify(body));
-	expect(body.date).toBe(localDay(3));
+	expect(body.date).toBe(localDay(3, today));
 	expect(body.taskId).toBe(target.id);
 	await expect.poll(() => dialog.count(), { timeout: 20_000 }).toBe(0);
 	// quiet window 3 s: proves this submit shows no "Task planned" toast — the dialog calls `createDailyPlan`

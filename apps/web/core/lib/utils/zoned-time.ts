@@ -1,6 +1,10 @@
+import { addDays, startOfDay } from 'date-fns';
+import { localDayKeyOf } from './dashboard-export';
+
 /**
  * Dates and times on the clocks of a time zone (an IANA name such as "Europe/London"), for forms that let the person
- * type a time in a zone other than the browser's. Intl knows every zone's rules, so no time zone data ships here.
+ * type a time in a zone other than the browser's, and for the pages that count days in the profile's zone. Intl knows
+ * every zone's rules, so no time zone data ships here.
  */
 
 /** A date and a time as date and time inputs hold them: "2026-11-12" and "14:30". */
@@ -75,6 +79,44 @@ export function instantOf(date: string, time: string, zone: string): Date {
 		return clock.date === date && clock.time === time;
 	});
 	return new Date(shown.length > 0 ? Math.min(...shown) : Math.max(...candidates));
+}
+
+/**
+ * The calendar day an instant falls on in a zone, held the way the app holds a day: that date at the browser's
+ * midnight. Without a zone, the browser's own day.
+ */
+export function dayOfInstantIn(instant: Date, zone: string | null): Date {
+	if (!zone) {
+		return startOfDay(instant);
+	}
+	const { date } = wallClockOf(instant, zone);
+	const [year, month, day] = date.split('-').map(Number);
+	return new Date(year, month - 1, day);
+}
+
+/** The 'YYYY-MM-DD' key of the day an instant falls on in a zone; without a zone, of the browser's day. */
+export function dayKeyOfInstantIn(instant: Date, zone: string | null): string {
+	if (!zone) {
+		return localDayKeyOf(instant);
+	}
+	return wallClockOf(instant, zone).date;
+}
+
+/**
+ * The instant a calendar day (held at the browser's midnight) starts at in a zone: its midnight there, or the first
+ * time the clocks show when they skip midnight. Without a zone, the browser's midnight.
+ */
+export function dayStartIn(day: Date, zone: string | null): Date {
+	if (!zone) {
+		return startOfDay(day);
+	}
+	return instantOf(localDayKeyOf(day), '00:00', zone);
+}
+
+/** The instant the calendar day after `day` starts at in a zone: where `day` ends. */
+export function nextDayStartIn(day: Date, zone: string | null): Date {
+	const nextDay = addDays(startOfDay(day), 1);
+	return dayStartIn(nextDay, zone);
 }
 
 /** The calendar date so many days after a date input's value. */

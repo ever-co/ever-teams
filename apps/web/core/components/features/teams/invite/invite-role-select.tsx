@@ -13,6 +13,7 @@ import {
 } from '@/core/components/common/select';
 import { HueIconTile, type GlyphHue } from '@/core/components/common/value-glyphs';
 import { ERoleName } from '@/core/types/generics/enums/role';
+import type { InvitableRole } from '@/core/lib/utils/invite-role';
 
 interface RoleLook {
 	labelKey: DottedLanguageObjectStringPaths;
@@ -41,11 +42,6 @@ const ROLE_LOOKS: Partial<Record<string, RoleLook>> = {
 		hue: 'warning'
 	}
 };
-
-interface InvitableRole {
-	id: string;
-	name: string;
-}
 
 function RoleOption({ role }: Readonly<{ role: InvitableRole }>) {
 	const t = useTranslations();

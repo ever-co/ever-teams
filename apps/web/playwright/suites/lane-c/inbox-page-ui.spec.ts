@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN, overrideRuntimeEnv, signInAndVisit } from '../../helpers';
+import { APP_ORIGIN, mockRequestsWhen, overrideRuntimeEnv, signInAndVisit } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -655,22 +655,25 @@ test.describe('lane-c inbox', () => {
 	test('with the switch on the lane runs the inbox extension: the mock answers its own probe', async ({
 		page,
 		fixture,
-		mock,
 		shield
 	}) => {
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INBOX_ENABLED: 'true' });
 		await signInAndVisit(page, fixture, INBOX_PATH);
 		await expect(page.getByRole('heading', { name: T.TITLE, exact: true })).toBeVisible({ timeout: 30_000 });
 		// The mock catch-all answers the counts probe with a 200 → 'available' (`use-inbox-availability.ts:36-38`).
-		await expect
-			.poll(async () => (await mock.requests()).filter((r) => r.path === `${INBOX_API}/items/counts`).length, {
-				timeout: 30_000
-			})
-			.toBeGreaterThan(0);
-		const inboxLog = (await mock.requests()).filter((r) => r.path.startsWith(INBOX_API));
-		expect(
-			inboxLog.some((r) => r.path === `${INBOX_API}/items` && r.query === 'tab=all&limit=40' && r.status === 200)
-		).toBe(true);
+		const requests = await mockRequestsWhen(
+			(log) =>
+				log.some(
+					(r) =>
+						r.method === 'GET' &&
+						r.path === `${INBOX_API}/items` &&
+						r.query === 'tab=all&limit=40' &&
+						r.status === 200
+				),
+			{ tries: 120 }
+		);
+		const inboxLog = requests.filter((r) => r.path.startsWith(INBOX_API));
+		expect(inboxLog.some((r) => r.method === 'GET' && r.path === `${INBOX_API}/items/counts`)).toBe(true);
 		expect(inboxLog.every((r) => r.status === 200)).toBe(true);
 		// Empty All tab: `inbox-page.tsx:775-779` + `EMPTY_KEYS.all`.
 		await expect(page.getByText(T.EMPTY.ALL_TITLE, { exact: true })).toBeVisible();

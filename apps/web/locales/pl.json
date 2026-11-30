@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "Tu pojawia się czas śledzony przez członków zespołu wraz z kwotą należną według ich stawki.",
 			"EMPTY_FILTERED_TITLE": "Żaden wpis nie pasuje do tych filtrów",
 			"EMPTY_FILTERED_MESSAGE": "Wybrani członkowie nie śledzili czasu w tym okresie.",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "W tym okresie nie śledzono czasu w wybranych projektach.",
 			"NO_MEMBERS_TITLE": "Ten zespół nie ma jeszcze członków",
 			"NO_MEMBERS_MESSAGE": "Należne płatności pokazują czas każdego członka według jego stawki.",
 			"NO_RATES_TITLE": "Żaden członek, który śledził czas w tym okresie, nie ma stawki.",
@@ -1777,6 +1778,7 @@
 			"FIGURE_ENTRIES": "Wpisy",
 			"SHARE_OF_TRACKED": "z {tracked} zarejestrowanych",
 			"SHARE_NO_BILLABLE_SPLIT": "Zarejestrowany czas nie jest podzielony według rozliczalności",
+			"SHARE_NO_TASK_SPLIT": "Zarejestrowany czas bez zadania nie jest liczony osobno",
 			"SHARE_NO_TRACKED_TIME": "Brak zarejestrowanego czasu w tym okresie",
 			"SHARE_UNAVAILABLE": "Nie udało się wczytać zarejestrowanego czasu",
 			"CHART_TITLE": "Czas ręczny według dnia",
@@ -3078,6 +3080,7 @@
 		"RUN_OF_ANOTHER_TEAM": "Trwa w zespole {team}",
 		"RUN_OF_ANOTHER_TEAM_UNNAMED": "Trwa w innym z twoich zespołów",
 		"TRACKING_DISABLED_MESSAGE": "Śledzenie czasu jest dla Ciebie wyłączone. Administrator organizacji może je włączyć.",
+		"NOT_IN_TEAM_MESSAGE": "Nie możesz tu śledzić czasu. Nie jesteś członkiem tego zespołu.",
 		"DAILY_PLAN_REQUIRED_MESSAGE": "Twój zespół wymaga planu dnia przed śledzeniem czasu. Zaplanuj dzień, a potem uruchom ponownie.",
 		"TRACKING_OFF": "Śledzenie wyłączone",
 		"REQUIRED_TEAM_MESSAGE": "Twoja organizacja wymaga zespołu przy każdym timerze. Otwórz jeden ze swoich zespołów i uruchom ponownie.",
@@ -3485,6 +3488,8 @@
 	"team": {
 		"BACK_LABEL": "Powrót do Zespołu",
 		"PUBLIC_TEAM": "Publiczny Zespół",
+		"LOAD_ERROR_TITLE": "Nie udało się wczytać zespołu",
+		"LOAD_ERROR_MESSAGE": "Sprawdź połączenie i spróbuj ponownie.",
 		"PRIVATE_TEAM": "Prywatny Zespół",
 		"creation": {
 			"NEW": "Utwórz nowy zespół"
@@ -3796,7 +3801,7 @@
 				"member": "Członek",
 				"memberHint": "Śledzi czas i pracuje nad zadaniami",
 				"manager": "Menedżer",
-				"managerHint": "Zarządza zespołami, ich członkami i zadaniami",
+				"managerHint": "Zarządza tym zespołem, jego członkami i zadaniami",
 				"admin": "Admin",
 				"adminHint": "Zarządza organizacją i jej ustawieniami"
 			},
@@ -5797,7 +5802,7 @@
 			"LANGUAGE_LOAD_FAILED": "Nie udało się wczytać języków.",
 			"LANGUAGE_EMPTY": "Brak dostępnych języków.",
 			"TIME_ZONE": "Strefa czasowa",
-			"TIME_ZONE_DESCRIPTION": "Karty czasu i raporty liczą twoje dni w tej strefie.",
+			"TIME_ZONE_DESCRIPTION": "Karty czasu, Mój tydzień i Dziennik pracy liczą twoje dni w tej strefie.",
 			"TIME_ZONE_PICK": "Wybierz strefę czasową",
 			"TIME_ZONE_SEARCH": "Szukaj według miasta lub regionu",
 			"TIME_ZONE_EMPTY": "Brak pasującej strefy czasowej.",
@@ -6837,7 +6842,7 @@
 		"RESERVED": "Przeglądarka zachowuje tę kombinację dla siebie.",
 		"SINGLE_KEY_ONLY": "Klawisz listy zadań to jeden klawisz, nie sekwencja.",
 		"NO_MOD_KEY": "Klawisz listy zadań nie może używać ⌘ ani Ctrl.",
-		"LIST_KEY": "Lista zadań zachowuje ↑, ↓, Enter, O i Esc dla siebie.",
+		"LIST_KEY": "Lista zadań zachowuje ↑, ↓, Enter, O, Esc i ⌘/Ctrl+A dla siebie.",
 		"CONFLICT": "Już używane przez {commands}.",
 		"SAVED": "Skrót zapisany.",
 		"SAVE_FAILED": "Nie udało się zapisać skrótu.",
@@ -6894,7 +6899,8 @@
 			"taskProject": "Zmień projekt",
 			"taskAssignee": "Zmień przypisane osoby",
 			"sidebarToggle": "Pokaż lub ukryj pasek boczny",
-			"taskSearchFocus": "Szukaj na liście"
+			"taskSearchFocus": "Szukaj na liście",
+			"listSelectAll": "Zaznacz wszystkie zadania"
 		},
 		"CHAT_SINGLE_KEY": "Klawisz czatu to jeden klawisz, nie sekwencja.",
 		"CHAT_TAKEN": "Czat już używa tego klawisza (formatowanie, wysyłanie, przechodzenie lub przewijanie).",
@@ -8518,7 +8524,7 @@
 	},
 	"timeZoneNotice": {
 		"TITLE": "Twój profil używa strefy {profileZone} ({profileOffset}). Ta przeglądarka jest w strefie {browserZone} ({browserOffset}).",
-		"DESCRIPTION": "Karty czasu liczą twoje dni w strefie z twojego profilu, a pozostałe raporty w strefie tej przeglądarki, więc wpis blisko północy może trafić na inny dzień.",
+		"DESCRIPTION": "Karty czasu, Mój tydzień i Dziennik pracy liczą twoje dni w strefie z twojego profilu, a pozostałe raporty w strefie tej przeglądarki, więc wpis blisko północy może trafić na inny dzień.",
 		"TITLE_NO_PROFILE_ZONE": "Twój profil nie ma strefy czasowej. Ta przeglądarka jest w strefie {browserZone} ({browserOffset}).",
 		"DESCRIPTION_NO_PROFILE_ZONE": "Dopóki jej nie wybierzesz, karty czasu liczą twoje dni w UTC, a pozostałe raporty w strefie tej przeglądarki.",
 		"USE": "Użyj {zone}",

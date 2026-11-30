@@ -479,19 +479,34 @@ function emptyTitleOf(period: Period, locale: FormatLocale, t: Translate) {
 	return t('dashboard.paymentsDue.EMPTY_RANGE', { from, to });
 }
 
+/** A picked project may be what leaves the report empty, so the members alone are not blamed for it. */
+function filteredEmptyMessageOf(hasProjectFilter: boolean, t: Translate) {
+	if (hasProjectFilter) {
+		return t('dashboard.paymentsDue.EMPTY_FILTERED_PROJECTS_MESSAGE');
+	}
+	return t('dashboard.paymentsDue.EMPTY_FILTERED_MESSAGE');
+}
+
 export function PaymentsDueEmpty({
 	period,
 	isFiltered,
+	hasProjectFilter = false,
 	onClearFilters,
 	onPreviousPeriod
-}: Readonly<{ period: Period; isFiltered: boolean; onClearFilters: () => void; onPreviousPeriod: () => void }>) {
+}: Readonly<{
+	period: Period;
+	isFiltered: boolean;
+	hasProjectFilter?: boolean;
+	onClearFilters: () => void;
+	onPreviousPeriod: () => void;
+}>) {
 	const t = useTranslations();
 	const locale = useWorkspaceLocale();
 	if (isFiltered) {
 		return (
 			<BlockEmptyMessage
 				title={t('dashboard.paymentsDue.EMPTY_FILTERED_TITLE')}
-				message={t('dashboard.paymentsDue.EMPTY_FILTERED_MESSAGE')}
+				message={filteredEmptyMessageOf(hasProjectFilter, t)}
 				action={
 					<Button type="button" variant="outline" size="default" onClick={onClearFilters}>
 						{t('common.CLEAR_FILTERS')}

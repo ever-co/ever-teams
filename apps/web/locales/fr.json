@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "Le temps suivi par les membres de l'équipe apparaît ici, avec le montant dû à leur taux.",
 			"EMPTY_FILTERED_TITLE": "Aucune entrée ne correspond à ces filtres",
 			"EMPTY_FILTERED_MESSAGE": "Les membres choisis n'ont suivi aucun temps sur cette période.",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "Aucun temps n'a été suivi sur les projets choisis pendant cette période.",
 			"NO_MEMBERS_TITLE": "Cette équipe n'a encore aucun membre",
 			"NO_MEMBERS_MESSAGE": "Les paiements dus listent le temps suivi par chaque membre, à son taux.",
 			"NO_RATES_TITLE": "Aucun membre ayant suivi du temps sur cette période n'a de taux.",
@@ -1777,6 +1778,7 @@
 			"FIGURE_ENTRIES": "Entrées",
 			"SHARE_OF_TRACKED": "sur {tracked} suivies",
 			"SHARE_NO_BILLABLE_SPLIT": "Le temps suivi n'est pas réparti par facturation",
+			"SHARE_NO_TASK_SPLIT": "Le temps suivi sans tâche n'est pas compté à part",
 			"SHARE_NO_TRACKED_TIME": "Aucun temps suivi sur cette période",
 			"SHARE_UNAVAILABLE": "Le temps suivi n'a pas pu être chargé",
 			"CHART_TITLE": "Temps manuel par jour",
@@ -3078,6 +3080,7 @@
 		"RUN_OF_ANOTHER_TEAM": "En cours dans {team}",
 		"RUN_OF_ANOTHER_TEAM_UNNAMED": "En cours dans une autre de vos équipes",
 		"TRACKING_DISABLED_MESSAGE": "Le suivi du temps est désactivé pour vous. Un administrateur de l'organisation peut le réactiver.",
+		"NOT_IN_TEAM_MESSAGE": "Vous ne pouvez pas suivre le temps ici. Vous n'êtes pas membre de cette équipe.",
 		"DAILY_PLAN_REQUIRED_MESSAGE": "Votre équipe demande un plan du jour avant de suivre le temps. Planifiez votre journée, puis relancez.",
 		"TRACKING_OFF": "Suivi désactivé",
 		"REQUIRED_TEAM_MESSAGE": "Votre organisation exige une équipe pour chaque minuteur. Ouvrez l'une de vos équipes, puis relancez.",
@@ -3481,6 +3484,8 @@
 	"team": {
 		"BACK_LABEL": "Retour à l'équipe",
 		"PUBLIC_TEAM": "Équipe publique",
+		"LOAD_ERROR_TITLE": "L’équipe n’a pas pu être chargée",
+		"LOAD_ERROR_MESSAGE": "Vérifiez votre connexion, puis réessayez.",
 		"PRIVATE_TEAM": "Équipe privée",
 		"creation": {
 			"NEW": "Créer une nouvelle équipe"
@@ -3796,7 +3801,7 @@
 				"member": "Membre",
 				"memberHint": "Suit son temps et travaille sur les tâches",
 				"manager": "Manager",
-				"managerHint": "Gère les équipes, leurs membres et les tâches",
+				"managerHint": "Gère cette équipe, ses membres et ses tâches",
 				"admin": "Admin",
 				"adminHint": "Gère l’organisation et ses réglages"
 			},
@@ -5797,7 +5802,7 @@
 			"LANGUAGE_LOAD_FAILED": "Les langues n'ont pas pu être chargées.",
 			"LANGUAGE_EMPTY": "Aucune langue n'est disponible.",
 			"TIME_ZONE": "Fuseau horaire",
-			"TIME_ZONE_DESCRIPTION": "Les feuilles de temps et les rapports comptent vos journées dans ce fuseau.",
+			"TIME_ZONE_DESCRIPTION": "Les feuilles de temps, Ma semaine et le Journal de travail comptent vos journées dans ce fuseau.",
 			"TIME_ZONE_PICK": "Choisir un fuseau horaire",
 			"TIME_ZONE_SEARCH": "Rechercher une ville ou une région",
 			"TIME_ZONE_EMPTY": "Aucun fuseau horaire ne correspond.",
@@ -6837,7 +6842,7 @@
 		"RESERVED": "Le navigateur garde cette combinaison pour lui.",
 		"SINGLE_KEY_ONLY": "Une touche de la liste des tâches est une seule touche, pas une séquence.",
 		"NO_MOD_KEY": "Une touche de la liste des tâches ne peut pas utiliser ⌘ ni Ctrl.",
-		"LIST_KEY": "La liste des tâches garde ↑, ↓, Enter, O et Esc pour elle.",
+		"LIST_KEY": "La liste des tâches garde ↑, ↓, Enter, O, Esc et ⌘/Ctrl+A pour elle.",
 		"CONFLICT": "Déjà utilisé par {commands}.",
 		"SAVED": "Raccourci enregistré.",
 		"SAVE_FAILED": "Le raccourci n'a pas pu être enregistré.",
@@ -6894,7 +6899,8 @@
 			"taskProject": "Changer le projet",
 			"taskAssignee": "Changer les personnes assignées",
 			"sidebarToggle": "Afficher ou masquer la barre latérale",
-			"taskSearchFocus": "Rechercher dans la liste"
+			"taskSearchFocus": "Rechercher dans la liste",
+			"listSelectAll": "Sélectionner toutes les tâches"
 		},
 		"CHAT_SINGLE_KEY": "Une touche du chat est une seule touche, pas une séquence.",
 		"CHAT_TAKEN": "Le chat utilise déjà cette touche (mise en forme, envoi, déplacement ou défilement).",
@@ -8518,7 +8524,7 @@
 	},
 	"timeZoneNotice": {
 		"TITLE": "Votre profil utilise {profileZone} ({profileOffset}). Ce navigateur est sur {browserZone} ({browserOffset}).",
-		"DESCRIPTION": "Les feuilles de temps comptent vos journées dans le fuseau de votre profil et les autres rapports dans celui de ce navigateur : une entrée proche de minuit peut tomber un autre jour.",
+		"DESCRIPTION": "Les feuilles de temps, Ma semaine et le Journal de travail comptent vos journées dans le fuseau de votre profil et les autres rapports dans celui de ce navigateur : une entrée proche de minuit peut tomber un autre jour.",
 		"TITLE_NO_PROFILE_ZONE": "Votre profil n'a pas de fuseau horaire. Ce navigateur est sur {browserZone} ({browserOffset}).",
 		"DESCRIPTION_NO_PROFILE_ZONE": "Tant que vous n'en choisissez pas, les feuilles de temps comptent vos journées en UTC et les autres rapports dans le fuseau de ce navigateur.",
 		"USE": "Utiliser {zone}",

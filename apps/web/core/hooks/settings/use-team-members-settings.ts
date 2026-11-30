@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { toast } from 'sonner';
 import { useTranslations, type DottedLanguageObjectStringPaths } from 'next-intl';
 import { activeTeamState, isTeamManagerMember, organizationTeamsState } from '@/core/stores';
@@ -225,6 +225,7 @@ export function useTeamMembersSettings() {
 	const { data: user } = useUserQuery();
 	const activeTeam = useAtomValue(activeTeamState);
 	const setTeams = useSetAtom(organizationTeamsState);
+	const store = useStore();
 	const getActiveTeam = useGetActiveTeam();
 	const { editOrganizationTeam } = useEditOrganizationTeam({ toastOnError: false });
 	const { deleteEmployeeFromTasks } = useDeleteTask();
@@ -240,6 +241,7 @@ export function useTeamMembersSettings() {
 	const [roleOverrides, setRoleOverrides] = useState<Overrides<TeamRole>>({});
 	// The same roles, read by a change while the state of an earlier one has not rendered yet
 	const chosenRolesRef = useRef<Overrides<TeamRole>>({});
+	// The team writes of this page, role changes and removals, one after another
 	const roleWritesRef = useRef<Promise<void>>(Promise.resolve());
 	const [trackingOverrides, setTrackingOverrides] = useState<Overrides<boolean>>({});
 	const [workspaceRoleOverrides, setWorkspaceRoleOverrides] = useState<Overrides<string>>({});
@@ -448,7 +450,7 @@ export function useTeamMembersSettings() {
 
 	const removeMember = useCallback(
 		async (rowId: string) => {
-			const { member, employeeId } = findMember(rowId);
+			const { team: selectedTeam, member, employeeId } = findMember(rowId);
 			const name = memberNameOf(member);
 			try {
 				await deleteEmployeeFromTasks(employeeId);
@@ -456,19 +458,34 @@ export function useTeamMembersSettings() {
 				// As before: the team update below still removes the member, and Gauzy unassigns their tasks itself
 				logErrorInDev('Unassigning the removed member from the team tasks failed:', error);
 			}
-			const team = getActiveTeam();
-			if (!team) {
-				throw new Error('No active team');
-			}
-			const roster = rosterWithout(teamRosterOf(team.members ?? [], isTeamManagerMember), employeeId);
-			try {
-				await editOrganizationTeam({ ...team, ...roster });
-			} catch (error) {
-				showFailure('settings.members.REMOVE_FAILED', { name }, error);
-				throw error;
-			}
+			// Behind the role writes still unanswered, with the roles chosen on this page: sent at once from the team as
+			// read, the removal carried a member whose role change was in flight with their old role, and the server
+			// dropped that change while the row still printed the new one
+			const write = roleWritesRef.current.then(async () => {
+				try {
+					// The team the member was removed from, as the writes before left it: never the team active by
+					// then, which may hold the same employee
+					const team = store
+						.get(organizationTeamsState)
+						.find((candidate) => candidate.id === selectedTeam.id);
+					if (!team) {
+						throw new Error('Team not found');
+					}
+					const roster = rosterWithout(
+						rosterWithChosenRoles(team.members ?? [], chosenRolesRef.current),
+						employeeId
+					);
+					await editOrganizationTeam({ ...team, ...roster });
+				} catch (error) {
+					showFailure('settings.members.REMOVE_FAILED', { name }, error);
+					throw error;
+				}
+			});
+			// A refused removal does not hold up the next write; the caller still gets the refusal
+			roleWritesRef.current = write.catch(() => undefined);
+			return write;
 		},
-		[deleteEmployeeFromTasks, editOrganizationTeam, findMember, getActiveTeam, showFailure]
+		[deleteEmployeeFromTasks, editOrganizationTeam, findMember, showFailure, store]
 	);
 
 	const renameMember = useCallback(

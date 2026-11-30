@@ -57,6 +57,16 @@ describe('useShortcutSheet', () => {
 		expect(lineOf(sections, 'taskSearchFocus')).toBeUndefined();
 	});
 
+	it("lists select all (the list's ⌘/Ctrl+A) only on a page whose list answers it", () => {
+		expect(lineOf(sheet(), 'listSelectAll')).toBeUndefined();
+
+		mockAnswered = new Set(['listSelectAll']);
+		const line = lineOf(sheet(), 'listSelectAll');
+
+		expect(line?.keys).toEqual([[['Ctrl', 'A']]]);
+		expect(line?.group).toBe('tasks');
+	});
+
 	it('lists a legacy hotkey from its declaration, only while a component has it bound', () => {
 		expect(lineOf(sheet(), 'hotkey:START_TIMER')).toBeUndefined();
 

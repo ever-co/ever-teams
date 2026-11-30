@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "Hier verschijnt de tijd die teamleden registreren, met het bedrag dat hun tegen hun tarief toekomt.",
 			"EMPTY_FILTERED_TITLE": "Geen items komen overeen met deze filters",
 			"EMPTY_FILTERED_MESSAGE": "De gekozen leden hebben in deze periode geen tijd geregistreerd.",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "Op de gekozen projecten is in deze periode geen tijd geregistreerd.",
 			"NO_MEMBERS_TITLE": "Dit team heeft nog geen leden",
 			"NO_MEMBERS_MESSAGE": "Te betalen toont de tijd van elk lid tegen zijn tarief.",
 			"NO_RATES_TITLE": "Geen enkel lid dat in deze periode tijd registreerde, heeft een tarief.",
@@ -1777,6 +1778,7 @@
 			"FIGURE_ENTRIES": "Items",
 			"SHARE_OF_TRACKED": "van {tracked} geregistreerd",
 			"SHARE_NO_BILLABLE_SPLIT": "Geregistreerde tijd is niet gesplitst op factureerbaarheid",
+			"SHARE_NO_TASK_SPLIT": "Geregistreerde tijd zonder taak wordt niet apart geteld",
 			"SHARE_NO_TRACKED_TIME": "Geen tijd geregistreerd in deze periode",
 			"SHARE_UNAVAILABLE": "Geregistreerde tijd kon niet worden geladen",
 			"CHART_TITLE": "Handmatige tijd per dag",
@@ -3078,6 +3080,7 @@
 		"RUN_OF_ANOTHER_TEAM": "Loopt in {team}",
 		"RUN_OF_ANOTHER_TEAM_UNNAMED": "Loopt in een ander team van je",
 		"TRACKING_DISABLED_MESSAGE": "Tijdregistratie staat voor jou uit. Een beheerder van de organisatie kan het inschakelen.",
+		"NOT_IN_TEAM_MESSAGE": "Je kunt hier geen tijd bijhouden. Je bent geen lid van dit team.",
 		"DAILY_PLAN_REQUIRED_MESSAGE": "Je team vraagt om een dagplan voordat je tijd bijhoudt. Plan je dag en start daarna opnieuw.",
 		"TRACKING_OFF": "Tijdregistratie uit",
 		"REQUIRED_TEAM_MESSAGE": "Je organisatie vereist een team bij elke timer. Open een van je teams en start opnieuw.",
@@ -3485,6 +3488,8 @@
 	"team": {
 		"BACK_LABEL": "Terug naar team",
 		"PUBLIC_TEAM": "Openbaar team",
+		"LOAD_ERROR_TITLE": "Het team kon niet worden geladen",
+		"LOAD_ERROR_MESSAGE": "Controleer je verbinding en probeer het opnieuw.",
 		"PRIVATE_TEAM": "Privéteam",
 		"creation": {
 			"NEW": "Nieuw team maken"
@@ -3796,7 +3801,7 @@
 				"member": "Lid",
 				"memberHint": "Registreert tijd en werkt aan taken",
 				"manager": "Manager",
-				"managerHint": "Beheert teams, hun leden en taken",
+				"managerHint": "Beheert dit team, de leden en de taken",
 				"admin": "Admin",
 				"adminHint": "Beheert de organisatie en haar instellingen"
 			},
@@ -5797,7 +5802,7 @@
 			"LANGUAGE_LOAD_FAILED": "De talen konden niet worden geladen.",
 			"LANGUAGE_EMPTY": "Er is geen taal beschikbaar.",
 			"TIME_ZONE": "Tijdzone",
-			"TIME_ZONE_DESCRIPTION": "Urenstaten en rapporten tellen je dagen in deze tijdzone.",
+			"TIME_ZONE_DESCRIPTION": "Urenstaten, Mijn week en het Werkdagboek tellen je dagen in deze tijdzone.",
 			"TIME_ZONE_PICK": "Kies een tijdzone",
 			"TIME_ZONE_SEARCH": "Zoek op stad of regio",
 			"TIME_ZONE_EMPTY": "Geen tijdzone gevonden.",
@@ -6837,7 +6842,7 @@
 		"RESERVED": "De browser houdt die combinatie voor zichzelf.",
 		"SINGLE_KEY_ONLY": "Een toets van de takenlijst is één toets, geen reeks.",
 		"NO_MOD_KEY": "Een toets van de takenlijst kan ⌘ of Ctrl niet gebruiken.",
-		"LIST_KEY": "De takenlijst houdt ↑, ↓, Enter, O en Esc voor zichzelf.",
+		"LIST_KEY": "De takenlijst houdt ↑, ↓, Enter, O, Esc en ⌘/Ctrl+A voor zichzelf.",
 		"CONFLICT": "Al in gebruik door {commands}.",
 		"SAVED": "Sneltoets opgeslagen.",
 		"SAVE_FAILED": "De sneltoets kon niet worden opgeslagen.",
@@ -6894,7 +6899,8 @@
 			"taskProject": "Project wijzigen",
 			"taskAssignee": "Toegewezen personen wijzigen",
 			"sidebarToggle": "Zijbalk tonen of verbergen",
-			"taskSearchFocus": "In de lijst zoeken"
+			"taskSearchFocus": "In de lijst zoeken",
+			"listSelectAll": "Alle taken selecteren"
 		},
 		"CHAT_SINGLE_KEY": "Een chattoets is één toets, geen reeks.",
 		"CHAT_TAKEN": "De chat gebruikt die toets al (opmaak, verzenden, verplaatsen of scrollen).",
@@ -8518,7 +8524,7 @@
 	},
 	"timeZoneNotice": {
 		"TITLE": "Je profiel gebruikt {profileZone} ({profileOffset}). Deze browser staat in {browserZone} ({browserOffset}).",
-		"DESCRIPTION": "Urenstaten tellen je dagen in de tijdzone van je profiel en de andere rapporten in die van deze browser, dus een registratie rond middernacht kan op een andere dag vallen.",
+		"DESCRIPTION": "Urenstaten, Mijn week en het Werkdagboek tellen je dagen in de tijdzone van je profiel en de andere rapporten in die van deze browser, dus een registratie rond middernacht kan op een andere dag vallen.",
 		"TITLE_NO_PROFILE_ZONE": "Je profiel heeft geen tijdzone. Deze browser staat in {browserZone} ({browserOffset}).",
 		"DESCRIPTION_NO_PROFILE_ZONE": "Tot je er een kiest, tellen urenstaten je dagen in UTC en de andere rapporten in de tijdzone van deze browser.",
 		"USE": "{zone} gebruiken",

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { Locator, Page, Route } from '@playwright/test';
+import type { Locator, Page, Request, Route } from '@playwright/test';
 
 import { expect, test } from '../../fixtures';
 import { APP_ORIGIN, signInAndVisit, type BootstrapFixture } from '../../helpers';
@@ -385,7 +385,13 @@ type BoardScript = {
 	noStatuses?: boolean;
 };
 
-type ServedCall = { method: string; path: string; search: string; body: Record<string, unknown> | null };
+type ServedCall = {
+	method: string;
+	path: string;
+	pagePath: string;
+	search: string;
+	body: Record<string, unknown> | null;
+};
 
 type BoardApi = {
 	calls: ServedCall[];
@@ -433,7 +439,13 @@ async function serveBoard(page: Page, script: BoardScript): Promise<BoardApi> {
 			return answer(route, 204);
 		}
 		const body = request.postData() ? (JSON.parse(request.postData() as string) as Record<string, unknown>) : null;
-		calls.push({ method, path: url.pathname, search: decodeURIComponent(url.search), body });
+		calls.push({
+			method,
+			path: url.pathname,
+			pagePath: new URL(page.url()).pathname,
+			search: decodeURIComponent(url.search),
+			body
+		});
 
 		if (url.pathname === BOOTSTRAP_ROUTE && method === 'GET') {
 			const pagination = <T>(items: T[]) => ({ items, total: items.length });
@@ -548,7 +560,10 @@ async function serveBoard(page: Page, script: BoardScript): Promise<BoardApi> {
  * `dayOffsets` (in days from now, one per task) is how the creation-day switch gets something to narrow to; the test
  * process and the browser share this machine's clock, so a task at "now − 1 day" is on yesterday for both.
  */
-function boardScript(fixture: BootstrapFixture, options: { count?: number; dayOffsets?: number[] } = {}): BoardScript {
+function boardScript(
+	fixture: BootstrapFixture,
+	options: { count?: number; dayOffsets?: number[]; today?: Date } = {}
+): BoardScript {
 	const taskCount = options.count ?? 5;
 	const { ids, names } = fixture;
 	const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
@@ -580,9 +595,12 @@ function boardScript(fixture: BootstrapFixture, options: { count?: number; dayOf
 	});
 	// Distinct `createdAt` values, oldest first, so the read's `order[createdAt]=DESC` decides the list deterministically.
 	// Calendar days, not 24-hour steps: `setDate` keeps the local time of day across a daylight-saving change.
+	const noon = new Date(options.today ?? Date.now());
+	noon.setHours(12, 0, 0, 0);
 	const createdOf = (index: number) => {
-		const at = new Date(Date.now() - (taskCount - index) * 60_000);
+		const at = new Date(noon);
 		at.setDate(at.getDate() + (options.dayOffsets?.[index - 1] ?? 0));
+		at.setMinutes(at.getMinutes() + index);
 		return at.toISOString();
 	};
 	const taskOf = (index: number, title: string, extra: Partial<ServedTask>): ServedTask => ({
@@ -803,7 +821,7 @@ test('the board prints one lane per status, a rail for the collapsed one, and th
 	await expect(card).toContainText('0h 0m');
 
 	// the metadata all arrives from one call; the per-section reads never happen (`use-task-statuses-query.ts:41-47`)
-	const taskReads = api.reads().filter((call) => call.path.startsWith('/api/task'));
+	const taskReads = api.reads().filter((call) => call.pagePath === KANBAN_PATH && call.path.startsWith('/api/task'));
 	report('board reads', sorted([...new Set(taskReads.map((call) => call.path))]));
 	expect(sorted([...new Set(taskReads.map((call) => call.path))])).toEqual([BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE]);
 	const bootstrapRead = taskReads.find((call) => call.path === BOOTSTRAP_ROUTE);
@@ -972,7 +990,7 @@ const cardMenuButton = (page: Page, taskId: string) =>
 /** Opens the card's `Move to` submenu, which lists one row per lane status (`kanban-task-menu.tsx:126-137`). */
 const openMoveSubmenu = async (page: Page, taskId: string) => {
 	await cardMenuButton(page, taskId).click({ timeout: 15_000 });
-	await page.getByRole('menuitem', { name: C.MOVE_TO }).click({ timeout: 15_000 });
+	await page.getByRole('menuitem', { name: C.MOVE_TO }).press('ArrowRight', { timeout: 15_000 });
 	await expect(page.locator('[role="menuitemcheckbox"]').first()).toBeVisible({ timeout: 15_000 });
 };
 
@@ -1367,30 +1385,51 @@ const boardCardIds = (page: Page) =>
 		.locator('section[aria-label] [data-task-id]')
 		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-task-id') ?? ''));
 
-/**
- * The tasks this file served whose `createdAt` falls on the local calendar day `Date.now() + offset` days — the day
- * the switch calls `Yesterday` (-1), `Today` (0) and `Tomorrow` (1) (`core/lib/utils/kanban-board.ts:35-39,63-72`).
- */
-const tasksCreatedOn = (script: BoardScript, offset: number) => {
-	const day = new Date();
-	day.setDate(day.getDate() + offset);
-	const target = day.toDateString();
-	return script.tasks.filter((task) => new Date(task.createdAt).toDateString() === target);
-};
+// cspell:words requestfinished
+function watchBoardReads(page: Page) {
+	const pending = new Set<Request>();
+	let lastActivity = 0;
+	const started = (request: Request) => {
+		const url = new URL(request.url());
+		if (
+			request.method() === 'GET' &&
+			url.origin === MOCK_API_ORIGIN &&
+			[BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE].includes(url.pathname)
+		) {
+			pending.add(request);
+			lastActivity = performance.now();
+		}
+	};
+	const finished = (request: Request) => {
+		if (pending.delete(request)) lastActivity = performance.now();
+	};
+	page.on('request', started);
+	page.on('requestfinished', finished);
+	page.on('requestfailed', finished);
+	return async () => {
+		// Start a fresh quiet window at each boundary, including after the return to All.
+		const ready = performance.now();
+		await expect
+			.poll(() => pending.size === 0 && performance.now() - Math.max(ready, lastActivity) >= 500, {
+				message: 'waiting for the board reads to settle',
+				timeout: 15_000
+			})
+			.toBe(true);
+	};
+}
 
 test('the creation-day switch keeps exactly the tasks created on the day picked, and counts what it hid', async ({
 	page,
 	fixture,
 	shield
 }) => {
-	// One task on yesterday, one on tomorrow, the rest today: `wasCreatedOn` compares local calendar days
-	// (`core/lib/utils/kanban-board.ts:55-72`), so the ±1 calendar-day offsets work in every timezone and across a
-	// daylight-saving change. The kept sets are rebuilt from the served `createdAt` values when each day is checked
-	// (`tasksCreatedOn`), so a run just after midnight (a "today" task a few minutes into yesterday) still holds; only a
-	// midnight that passes during the test itself would not.
-	const script = boardScript(fixture, { count: 6, dayOffsets: [0, 0, -1, 1, 0, 0] });
+	const today = new Date(2026, 0, 1, 0, 1);
+	const dayOffsets = [0, 0, -1, 1, 0, 0];
+	const script = boardScript(fixture, { count: dayOffsets.length, dayOffsets, today });
+	const waitForBoardReads = watchBoardReads(page);
 	const api = await openBoard(page, fixture, script);
 	const open = await openLaneReady(page);
+	await page.clock.setFixedTime(today);
 	const doing = laneLabel(LANE_STATUS_NAMES[1]);
 	const review = laneLabel(LANE_STATUS_NAMES[2]);
 	const [openStatus, doingStatus, reviewStatus] = script.statuses;
@@ -1408,10 +1447,18 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 		await expect(daySwitch.getByRole('tab', { name: label })).toBeVisible({ timeout: 10_000 });
 	}
 	await expect(daySwitch.getByRole('tab', { name: C.FILTER_ALL })).toHaveAttribute('aria-selected', 'true');
+	await waitForBoardReads();
+	const startupReads = api.reads();
+	const boardPaths = startupReads.filter((call) => call.pagePath === KANBAN_PATH).map((call) => call.path);
+	expect(new Set(boardPaths)).toEqual(new Set([BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE]));
+	report(
+		'reads before the day switch',
+		startupReads.map(({ pagePath, path }) => ({ pagePath, path }))
+	);
 
 	const expectDay = async (label: string, offset: number) => {
 		await daySwitch.getByRole('tab', { name: label }).click({ timeout: 15_000 });
-		const kept = tasksCreatedOn(script, offset);
+		const kept = script.tasks.filter((_, index) => dayOffsets[index] === offset);
 		report(`cards kept on ${label}`, visibleIds(kept));
 		await expect.poll(async () => sorted(await boardCardIds(page)), { timeout: 15_000 }).toEqual(visibleIds(kept));
 		await expect(laneCountChip(page, open)).toHaveText(String(idsIn(kept, openStatus.id).length));
@@ -1440,10 +1487,9 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 		.toEqual(visibleIds(script.tasks));
 	await expect(anyHiddenBar(page)).toHaveCount(0);
 
-	// the day lives in the filter state only: the board never asked the platform again (`p4.log` R4 logged 2 reads)
-	expect(sorted(api.reads().map((call) => `${call.method} ${call.path}`))).toEqual(
-		sorted([`GET ${BOOTSTRAP_ROUTE}`, `GET ${TEAM_TASKS_ROUTE}`])
-	);
+	// Every filter, including the return to All, uses the data already loaded when the board was ready.
+	await waitForBoardReads();
+	expect(api.reads().slice(startupReads.length), 'a day filter issued an additional board read').toEqual([]);
 	report('url after the day switch', page.url());
 	expect(new URL(page.url()).search).toBe('');
 

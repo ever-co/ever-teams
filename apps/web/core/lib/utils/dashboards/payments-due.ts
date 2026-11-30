@@ -31,6 +31,11 @@ export interface PaymentsMember {
 	imageUrl: string | null;
 }
 
+/** The report's two filters (#3176): the team's members, and the organization's projects. */
+export type PaymentsFilterField = 'members' | 'projects';
+
+export type PaymentsFilterSelection = Partial<Record<PaymentsFilterField, string[]>>;
+
 /** One member on one day, as Gauzy returned it. `amount` is null when the member has no rate. */
 export interface OwedLine {
 	key: string;

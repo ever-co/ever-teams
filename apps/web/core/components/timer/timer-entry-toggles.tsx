@@ -28,7 +28,7 @@ export function TimerEntryToggles({
 		<div className={cn('flex shrink-0 items-center gap-1', className)}>
 			<TimerNotesButton className={toggleClassName} />
 			<TimerLabelsControl className={cn(toggleClassName, labelsClassName)} />
-			<TimerBillableToggle locked={locked} className={cn(toggleClassName, billableClassName)} />
+			<TimerBillableToggle locked={locked} className={toggleClassName} slotClassName={billableClassName} />
 		</div>
 	);
 }

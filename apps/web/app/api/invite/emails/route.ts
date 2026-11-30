@@ -6,6 +6,7 @@ import {
 	inviteByEmailsRequest
 } from '@/core/services/server/requests';
 import { inviteEmailsBodySchema, MAX_EMAILS_PER_INVITE } from '@/core/lib/validation/invite';
+import type { IInviteCreate } from '@/core/types/interfaces/user/invite';
 import { NextResponse } from 'next/server';
 import { refuseForeignOrigin } from '@/core/services/server/same-origin-request';
 
@@ -42,24 +43,27 @@ export async function POST(req: Request) {
 	const date = new Date();
 	date.setDate(date.getDate() - 1);
 
-	await inviteByEmailsRequest(
-		{
-			emailIds: parsed.data.emails,
-			projectIds: [],
-			departmentIds: [],
-			organizationContactIds: [],
-			teamIds: [teamId],
-			roleId,
-			invitationExpirationPeriod: 'Never',
-			inviteType: 'TEAM',
-			appliedDate: null,
-			callbackUrl: INVITE_CALLBACK_URL || callbackUrl,
-			organizationId,
-			tenantId,
-			startedWorkOn: date.toISOString()
-		},
-		access_token
-	);
+	const invitation: IInviteCreate & { tenantId: string } = {
+		emailIds: parsed.data.emails,
+		projectIds: [],
+		departmentIds: [],
+		organizationContactIds: [],
+		teamIds: [teamId],
+		roleId,
+		invitationExpirationPeriod: 'Never',
+		inviteType: 'TEAM',
+		appliedDate: null,
+		callbackUrl: INVITE_CALLBACK_URL || callbackUrl,
+		organizationId,
+		tenantId,
+		startedWorkOn: date.toISOString()
+	};
+	// The people become managers of the team when they accept; sent only when asked, as direct mode sends it
+	if (parsed.data.isTeamManager) {
+		invitation.isTeamManager = true;
+	}
+
+	await inviteByEmailsRequest(invitation, access_token);
 
 	// WORKAROUND: Use combined request to get all invitations (EMPLOYEE + non-EMPLOYEE)
 	// This is needed due to Gauzy API bug where no role filter excludes EMPLOYEE by default
