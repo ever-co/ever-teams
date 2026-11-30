@@ -202,7 +202,8 @@ class TimerService extends APIService {
 		startedAt,
 		stoppedAt,
 		description,
-		timeLogId
+		timeLogId,
+		taskId: runTaskId
 	}: {
 		source: ETimeLogSource;
 		startedAt?: Date | string;
@@ -213,8 +214,13 @@ class TimerService extends APIService {
 		 * when another log is the running one by then. A stop that names none ends whatever runs, as before.
 		 */
 		timeLogId?: string;
+		/**
+		 * The task of the run the stop ends. This browser's own active task may be another one, picked here before
+		 * the run started elsewhere (#5696); a stop that names none sends that active task, as before.
+		 */
+		taskId?: string;
 	}) => {
-		const taskId = getActiveTaskIdCookie();
+		const taskId = runTaskId || getActiveTaskIdCookie();
 		const notesField = notesFieldOf(description);
 		const range = { ...(startedAt ? { startedAt } : {}), ...(stoppedAt ? { stoppedAt } : {}) };
 		const namedLog = timeLogId ? { timeLogId } : {};
@@ -237,6 +243,7 @@ class TimerService extends APIService {
 		const api = await getFallbackAPI();
 		const stopped = await api.post<ITimerStatus>(`/timer/stop?${getTodayRangeQuery()}`, {
 			source,
+			...(runTaskId ? { taskId: runTaskId } : {}),
 			...range,
 			...namedLog,
 			...notesField

@@ -122,6 +122,12 @@ const ACTIVITY_TOGGLE =
 
 const ACTIVITY_TOGGLE_OPEN = 'bg-foreground/5 ring-foreground/15 hover:bg-foreground/5';
 
+/**
+ * The name and e-mail take the room the card's total leaves them, three quarters at most as before, and truncate there:
+ * on a phone a fixed three quarters left the total too narrow, and "Total time:" broke over three lines.
+ */
+const STACKED_USER_INFO_CLASS_NAME = 'min-w-0 max-w-9/12 flex-1';
+
 export const UserTeamCard = React.memo(function UserTeamCard({
 	className,
 	active,
@@ -387,8 +393,8 @@ export const UserTeamCard = React.memo(function UserTeamCard({
 				)}
 			</div>
 			<div className={clsxm('relative flex flex-col px-3 py-3', MEMBER_STACK_UNTIL, className)}>
-				<div className="mb-3 flex items-center justify-between">
-					<UserInfo memberInfo={identity} publicTeam={publicTeam} className="w-9/12" />
+				<div className="mb-3 flex items-center justify-between gap-2">
+					<UserInfo memberInfo={identity} publicTeam={publicTeam} className={STACKED_USER_INFO_CLASS_NAME} />
 					{identity.isAuthUser && <AuthUserTotalWork member={member} />}
 				</div>
 
@@ -445,7 +451,7 @@ function AuthUserTotalWork({ member }: Readonly<{ member: IUserTeamCard['member'
 	);
 
 	return (
-		<div className="mr-10 flex flex-col items-end gap-0.5 font-normal">
+		<div className="mr-10 flex shrink-0 flex-col items-end gap-0.5 whitespace-nowrap font-normal">
 			<span className="text-xs text-muted-foreground">{t('common.TOTAL_TIME')}:</span>
 			<Text className="text-xs font-medium tabular-nums">
 				{h}h : {m}m

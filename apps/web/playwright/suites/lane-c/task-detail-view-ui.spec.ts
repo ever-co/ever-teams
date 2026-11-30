@@ -1007,9 +1007,11 @@ test('1 · a fully served task: the band, the title, the byline, every property,
 }) => {
 	const ids = fixture.ids;
 	await page.setViewportSize({ width: 1280, height: 900 });
+	const created = day(-9);
+	const updated = day(-1);
 	const served = await serveTaskDetail(page, ids, {
 		...relativesOf(ids),
-		task: { parentId: PARENT_ID, description: RICH_DESCRIPTION, createdAt: day(-9), updatedAt: day(-1) },
+		task: { parentId: PARENT_ID, description: RICH_DESCRIPTION, createdAt: created, updatedAt: updated },
 		files: filesServed(ids),
 		comments: commentsServed(ids),
 		activities: activitiesServed(ids),
@@ -1056,8 +1058,6 @@ test('1 · a fully served task: the band, the title, the byline, every property,
 
 	// the byline: the creator, and the two served dates carried as machine-readable <time>
 	await expect(page.getByText('Fixture Teammate').first()).toBeVisible();
-	const created = day(-9);
-	const updated = day(-1);
 	const times = await page
 		.locator('time')
 		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('datetime') ?? ''));
@@ -1832,8 +1832,8 @@ test('13 · the side rail: at 620 px there is no rail and its parts print as sec
 	await signInAndLoad(page, fixture, taskPage(ids.task));
 	await expect(page.locator('h1')).toHaveText(TASK_TITLE);
 	await expect(page.locator(`aside[aria-label="${C.DETAILS}"]`)).toHaveCount(0);
-	const narrowHeadings = await textOf(page, 'h2');
-	expect(narrowHeadings).toEqual([
+	const taskHeadings = page.getByRole('main').getByRole('heading', { level: 2 });
+	await expect(taskHeadings).toHaveText([
 		C.DESCRIPTION,
 		C.CHILD_ISSUES,
 		C.RELATED_ISSUES,
@@ -1843,7 +1843,7 @@ test('13 · the side rail: at 620 px there is no rail and its parts print as sec
 		EN.common.timesheets.SINGULAR,
 		C.ACTIVITY
 	]);
-	report('narrow 620', { asideCount: 0, h2: narrowHeadings });
+	report('narrow 620', { asideCount: 0, h2: await taskHeadings.allTextContents() });
 
 	// wide: `WIDE_LAYOUT_QUERY` (task-detail-page-body.tsx:20) puts those parts into the rail beside the task
 	await page.setViewportSize({ width: 1280, height: 900 });
@@ -1857,8 +1857,7 @@ test('13 · the side rail: at 620 px there is no rail and its parts print as sec
 			`the rail prints ${railSection}`
 		).toBeVisible();
 	}
-	const wideHeadings = await textOf(page, 'h2');
-	expect(wideHeadings).toEqual([
+	await expect(taskHeadings).toHaveText([
 		C.DESCRIPTION,
 		C.CHILD_ISSUES,
 		C.RELATED_ISSUES,
@@ -1867,7 +1866,7 @@ test('13 · the side rail: at 620 px there is no rail and its parts print as sec
 	]);
 	report('wide 1280', {
 		asideLabel: await rail.getAttribute('aria-label'),
-		h2: wideHeadings,
+		h2: await taskHeadings.allTextContents(),
 		railText: await rail.innerText().then(flat)
 	});
 

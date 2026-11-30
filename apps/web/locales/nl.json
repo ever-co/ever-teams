@@ -3483,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "Terug naar team",
 		"PUBLIC_TEAM": "Openbaar team",
+		"LOAD_ERROR_TITLE": "Het team kon niet worden geladen",
+		"LOAD_ERROR_MESSAGE": "Controleer je verbinding en probeer het opnieuw.",
 		"PRIVATE_TEAM": "Privéteam",
 		"creation": {
 			"NEW": "Nieuw team maken"

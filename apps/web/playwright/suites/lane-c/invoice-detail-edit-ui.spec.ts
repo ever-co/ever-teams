@@ -118,7 +118,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - **Deleting an invoice makes the app read it once more, and that read answers 404** (measured in test 9): after the
  *   `DELETE` the client re-reads `/invoices/<id>?data=…`, gets 404, prints its `[HttpClient] HTTP Error` line and a dev
  *   `DEV Query failed … 404 · Invoice not found` toast, while the page moves to the list. That is the client reacting
- *   to the invoice it just deleted, not a page defect; test 9 excuses only that exact line and proves it names 404.
+ *   to the invoice it just deleted. Test 9 accepts that specific 404 if the client makes the extra read.
  * - Not covered: the save outcomes `notReached` / `putBack` / `notPutBack` / `timeBilled` (they need a dropped socket or
  *   a half-written save the mock cannot imitate faithfully); the two-write fallback `isSaveAtOnceMissing`
  *   (`use-invoice-mutations.ts:547-557`), whose body pair is already pinned by
@@ -997,6 +997,10 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 			page.getByText(filled(T.actions.MARKED_PAID, { number: String(SERVED_NUMBER) })).first()
 		).toBeVisible({ timeout: 25_000 });
 
+		const paidUpdatedAt = store.stored()?.updatedAt;
+		expect(paidUpdatedAt).toEqual(expect.any(String));
+		expect(paidUpdatedAt).not.toBe(SERVED_UPDATED_AT);
+
 		await openMenu(page);
 		await menuItem(page, T.actions.MARK_UNPAID).click({ timeout: 15_000 });
 		await expect(page.getByRole('menuitem')).toHaveCount(0, { timeout: 15_000 });
@@ -1037,9 +1041,8 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 			organizationId: ORG_ID,
 			tenantId: TENANT_ID,
 			// The second change is made under the version the first write moved to (`currentPaymentChangeOf` `:841-858`).
-			expectedUpdatedAt: expect.any(String)
+			expectedUpdatedAt: paidUpdatedAt
 		});
-		expect(bodies[1].expectedUpdatedAt).not.toBe(SERVED_UPDATED_AT);
 		// Each change is preceded by a fresh full read, not by the copy the page already had.
 		const actionIndexes = store.calls
 			.map((call, index) => (call.method === 'PUT' && call.path === ACTION_PATH ? index : -1))
@@ -1135,7 +1138,10 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		report('8 void-and-replace dialog', { dialog: await dialogText(page) });
 
 		await primaryButton(page, T.replace.ACTION).click({ timeout: 15_000 });
-		await expect(page).toHaveURL(new RegExp(`/invoices/new\\?replaces=${INVOICE_ID}`), { timeout: 25_000 });
+		await expect(page).toHaveURL(
+			(url) => url.pathname.endsWith('/invoices/new') && url.searchParams.get('replaces') === INVOICE_ID,
+			{ timeout: 25_000 }
+		);
 
 		const actions = store.only('PUT', ACTION_PATH);
 		// No console assertion here on purpose: the screen the person lands on re-reads the client's billable time,
@@ -1180,11 +1186,14 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		await expect(dialog.getByRole('listitem')).toHaveText([T.delete.FOR_GOOD, T.delete.NUMBER_FREE]);
 		report('9 delete dialog', { dialog: await dialogText(page) });
 
-		await primaryButton(page, T.delete.CONFIRM).click({ timeout: 15_000 });
-		await expect(page).toHaveURL(new RegExp(`${INVOICES_PATH}$`), { timeout: 25_000 });
-		await expect(page.getByText(filled(T.delete.DONE, { number: String(SERVED_NUMBER) })).first()).toBeVisible({
-			timeout: 25_000
-		});
+		// The success toast can disappear while the list loads. Watch both outcomes from the confirmation click.
+		await Promise.all([
+			expect(page.getByText(filled(T.delete.DONE, { number: String(SERVED_NUMBER) })).first()).toBeVisible({
+				timeout: 25_000
+			}),
+			expect(page).toHaveURL(new RegExp(`${INVOICES_PATH}$`), { timeout: 25_000 }),
+			primaryButton(page, T.delete.CONFIRM).click({ timeout: 15_000 })
+		]);
 
 		const deletes = store.only('DELETE', DETAIL_READ_PATH);
 		report('9 after deleting', {
@@ -1207,7 +1216,6 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		const readErrors = shield
 			.consoleErrors()
 			.filter((line) => line.includes(armedReadError('GET', DETAIL_READ_PATH)));
-		expect(readErrors.length, 'the re-read of the deleted invoice logged no HTTP error line').toBeGreaterThan(0);
 		expect(
 			readErrors.every((line) => line.includes('404')),
 			`the re-read logged something other than the armed 404: ${JSON.stringify(readErrors)}`

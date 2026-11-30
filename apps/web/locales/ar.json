@@ -3483,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "العودة إلى الفريق",
 		"PUBLIC_TEAM": "فريق عام",
+		"LOAD_ERROR_TITLE": "تعذّر تحميل الفريق",
+		"LOAD_ERROR_MESSAGE": "تحقق من اتصالك ثم حاول مرة أخرى.",
 		"PRIVATE_TEAM": "فريق خاص",
 		"creation": {
 			"NEW": "إنشاء فريق جديد"

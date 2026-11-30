@@ -3479,6 +3479,8 @@
 	"team": {
 		"BACK_LABEL": "Retour à l'équipe",
 		"PUBLIC_TEAM": "Équipe publique",
+		"LOAD_ERROR_TITLE": "L’équipe n’a pas pu être chargée",
+		"LOAD_ERROR_MESSAGE": "Vérifiez votre connexion, puis réessayez.",
 		"PRIVATE_TEAM": "Équipe privée",
 		"creation": {
 			"NEW": "Créer une nouvelle équipe"

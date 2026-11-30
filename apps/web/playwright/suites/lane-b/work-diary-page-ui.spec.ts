@@ -1985,7 +1985,9 @@ test('11 · a refused slots read prints its notice in the screenshots section an
 }) => {
 	const store = newStore(fixture, { refusals: { [`GET ${SLOTS_PATH}`]: 500 } });
 	await serveDiaryApi(page, store);
-	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`);
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`, {
+		scenario: { planDate: localDayKey(OTHER_DAY) }
+	});
 
 	const shots = shotsRegionOf(page);
 	// finding 4: the notice appears when the retries end, so the notice is polled, never the request count.
@@ -2033,7 +2035,9 @@ test('12 · a refused logs read prints its notice in the tasks section and leave
 }) => {
 	const store = newStore(fixture, { refusals: { [`GET ${LOGS_PATH}`]: 500 } });
 	await serveDiaryApi(page, store);
-	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`);
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`, {
+		scenario: { planDate: localDayKey(OTHER_DAY) }
+	});
 
 	// finding 4 again: polled, because the notice only replaces the loading place after the retries.
 	await expect.poll(() => page.getByText(STATES.ERROR_TITLE).count(), { timeout: 40_000 }).toBeGreaterThan(0);
