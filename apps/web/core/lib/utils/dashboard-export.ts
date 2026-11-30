@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import type { DocumentProps } from '@react-pdf/renderer';
+import { exportToXLSX } from '@/core/lib/utils/export-utils';
 
 export interface CsvColumn<Row> {
 	header: string;
@@ -57,6 +58,19 @@ export function downloadCsv<Row>(rows: ReadonlyArray<Row>, columns: ReadonlyArra
 	const content = UTF8_BOM + csvOf(rows, columns);
 	const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
 	downloadBlob(blob, fileName);
+}
+
+/**
+ * The CSV's columns written as an Excel file, where numbers stay numbers a sheet can add up. The writer is loaded on
+ * the click (`exportToXLSX`), so no report page carries it.
+ */
+export async function downloadXlsx<Row>(
+	rows: ReadonlyArray<Row>,
+	columns: ReadonlyArray<CsvColumn<Row>>,
+	fileName: string
+): Promise<void> {
+	const sheetColumns = columns.map((column) => ({ header: column.header, value: column.valueOf }));
+	await exportToXLSX([...rows], sheetColumns, fileName);
 }
 
 /**

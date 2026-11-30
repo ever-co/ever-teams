@@ -178,6 +178,23 @@ const LIST_BUILT_IN_KEYS: ReadonlyMap<string, string> = new Map([
 	['escape', 'listClear']
 ]);
 
+/**
+ * The id the shortcuts sheet and the answered-keys list know the list's "select every task" key by. It is a fixed key
+ * of the list (⌘/Ctrl+A on a focused row), not a registry command: the person cannot rebind it.
+ */
+export const LIST_SELECT_ALL_KEY_ID = 'listSelectAll';
+
+/** The binding of that key, in the registry's syntax (`mod` is ⌘ on a Mac, Ctrl elsewhere). */
+export const LIST_SELECT_ALL_BINDING = 'mod+a';
+
+/**
+ * Whether a key press is the list's "select every task" chord: ⌘/Ctrl+A, with no Shift (⌘/Ctrl+Shift+A is the chat's
+ * "unreads") and no Alt.
+ */
+export function isListSelectAllChord(chord: ShortcutChord): boolean {
+	return chord.key === 'a' && chord.mod && !chord.shift && !chord.alt;
+}
+
 /** The key `+` is written `plus` in a binding, since `+` separates the keys of a chord. */
 const PLUS_KEY_NAME = 'plus';
 
@@ -293,7 +310,8 @@ function isListBuiltInKey(chord: ShortcutChord): boolean {
  * own those chords — copy, select all, the sidebar's `Mod+B` — and would run as well); for a command of the chat page,
  * which matches one chord, a sequence (`chatSequence`) or a chord the page already answers (`chatTaken`: formatting,
  * editing, sending, moving in the composer, scrolling); or one starting with a key the list keeps for itself
- * (`listKey`), which would never reach the command while a row has the focus.
+ * (`listKey`: ↑, ↓, Enter, O, Esc, or its select all, ⌘/Ctrl+A), which would never reach the command while a row has
+ * the focus.
  */
 export function refusalOf(
 	command: ShortcutCommand,
@@ -305,7 +323,8 @@ export function refusalOf(
 	if (SINGLE_CHORD_CONTEXTS.has(command.context) && binding.length === 1 && CHAT_TAKEN_CHORDS.has(formatBinding(binding))) return 'chatTaken';
 	if (command.chordOnly && binding.some((chord) => chord.mod)) return 'modifier';
 	// The list's own keys only shadow a command that can reach a focused row; the chat page has no rows of tasks.
-	if (binding.length > 0 && isListBuiltInKey(binding[0]) && !SINGLE_CHORD_CONTEXTS.has(command.context)) return 'listKey';
+	const isListOwnKey = binding.length > 0 && (isListBuiltInKey(binding[0]) || isListSelectAllChord(binding[0]));
+	if (isListOwnKey && !SINGLE_CHORD_CONTEXTS.has(command.context)) return 'listKey';
 	return null;
 }
 

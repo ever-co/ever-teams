@@ -1,9 +1,11 @@
 'use client';
 
-import { type ReactNode, useCallback, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useMemo } from 'react';
 import { useTranslations } from 'next-intl';
 import { SegmentedControl } from '@/core/components/common/segmented-control';
-import { Clock, DollarCircle, Folder, StatusCircle, Wallet, X } from '@/core/components/icons';
+import { AppliedPropertyFilters } from '@/core/components/dashboards/kit/applied-property-filters';
+import { usePickedOptionNames } from '@/core/components/dashboards/kit/use-picked-option-names';
+import { Clock, DollarCircle, Folder, StatusCircle, Wallet } from '@/core/components/icons';
 import {
 	PropertyFilterMenu,
 	type PropertyFilterCategory,
@@ -124,41 +126,6 @@ function useBudgetFilterCategories(options: BudgetFilterOptions, scope: BudgetSc
 	);
 }
 
-interface AppliedFilter {
-	field: BudgetFilterField;
-	value: string;
-	fieldLabel: string;
-	name: string;
-	icon: PropertyFilterOption['icon'];
-}
-
-function appliedFiltersOf(
-	filters: BudgetFilters,
-	categories: ReadonlyArray<PropertyFilterCategory<BudgetFilterField>>,
-	knownNames: Readonly<Record<string, string>>
-): AppliedFilter[] {
-	const applied: AppliedFilter[] = [];
-	for (const category of categories) {
-		for (const value of filters[category.field]) {
-			const option = category.options.find((candidate) => candidate.value === value);
-			const name = option?.name ?? knownNames[value] ?? value;
-			applied.push({ field: category.field, value, fieldLabel: category.label, name, icon: option?.icon });
-		}
-	}
-	return applied;
-}
-
-function pickedNamesOf(category: PropertyFilterCategory<BudgetFilterField> | undefined, values: string[]) {
-	const pickedNames: Record<string, string> = {};
-	for (const option of category?.options ?? []) {
-		const isPicked = values.includes(option.value);
-		if (isPicked) {
-			pickedNames[option.value] = option.name ?? option.value;
-		}
-	}
-	return pickedNames;
-}
-
 /**
  * The filter menu and the chips of what it applies. Filters narrow the loaded projects on the page, so picking one
  * is instant; a project picked in one scope keeps its name on its chip in a scope where it has no row, and so does
@@ -183,58 +150,27 @@ export function useBudgetFilterControls({
 }>) {
 	const t = useTranslations();
 	const categories = useBudgetFilterCategories(options, scope);
-	const [knownNames, setKnownNames] = useState<Record<string, string>>({});
-
-	const handleChange = useCallback(
-		(field: BudgetFilterField, values: string[]) => {
-			const category = categories.find((candidate) => candidate.field === field);
-			const pickedNames = pickedNamesOf(category, values);
-			setKnownNames((current) => ({ ...current, ...pickedNames }));
-			onChange(field, values);
-		},
-		[categories, onChange]
-	);
+	const { knownNames, handleChange } = usePickedOptionNames(categories, onChange);
 
 	const chipNames = useMemo(() => ({ ...projectNames, ...knownNames }), [knownNames, projectNames]);
-	const applied = appliedFiltersOf(filters, categories, chipNames);
-	const hasApplied = applied.length > 0;
+	const removeLabelOf = useCallback(
+		(name: string) => t('dashboard.projectBudget.REMOVE_FILTER', { value: name }),
+		[t]
+	);
 
 	const menu = (
 		<PropertyFilterMenu categories={categories} selection={filters} onChange={handleChange} onClear={onClear} />
 	);
 
-	const chips = hasApplied && (
-		<div className="flex min-w-0 flex-wrap items-center gap-1.5 pb-3">
-			{applied.map((filter) => (
-				<span
-					key={`${filter.field}:${filter.value}`}
-					className="inline-flex h-7 max-w-64 items-center gap-1.5 rounded-full bg-card pr-1 pl-2.5 text-xs hairline-ring ring-foreground/10"
-				>
-					<span className="shrink-0 text-muted-foreground">{filter.fieldLabel}:</span>
-					{filter.icon && (
-						<span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-3.5">
-							{filter.icon}
-						</span>
-					)}
-					<span className="truncate font-medium text-foreground">{filter.name}</span>
-					<button
-						type="button"
-						aria-label={t('dashboard.projectBudget.REMOVE_FILTER', { value: filter.name })}
-						onClick={() => onRemove(filter.field, filter.value)}
-						className="flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25"
-					>
-						<X className="size-3" />
-					</button>
-				</span>
-			))}
-			<button
-				type="button"
-				onClick={onClear}
-				className="h-7 rounded-md px-2 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25"
-			>
-				{t('common.CLEAR_FILTERS')}
-			</button>
-		</div>
+	const chips = (
+		<AppliedPropertyFilters
+			categories={categories}
+			selection={filters}
+			knownNames={chipNames}
+			removeLabelOf={removeLabelOf}
+			onRemove={onRemove}
+			onClear={onClear}
+		/>
 	);
 
 	return { menu, chips };

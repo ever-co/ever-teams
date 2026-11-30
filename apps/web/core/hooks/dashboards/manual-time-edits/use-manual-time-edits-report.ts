@@ -21,7 +21,7 @@ import {
 	shiftPeriod,
 	type WeekStart
 } from '@/core/lib/utils/dashboard-period';
-import { isOrganizationRole, timesheetFormattersOf } from '@/core/lib/utils/dashboards/timesheets';
+import { isOrganizationRole, NO_TASK_VALUE, timesheetFormattersOf } from '@/core/lib/utils/dashboards/timesheets';
 import {
 	type ChangeAction,
 	type ChartDayLabels,
@@ -75,6 +75,7 @@ export type TrackedShare =
 	| { status: 'loading' }
 	| { status: 'unavailable' }
 	| { status: 'billable-filter' }
+	| { status: 'no-task-filter' }
 	| { status: 'no-time' }
 	| { status: 'ready'; percent: number; trackedSeconds: number };
 
@@ -107,8 +108,15 @@ function changedLogsRequestOf(input: RequestInput): ChangedLogsRequest {
 	};
 }
 
-/** The same members and period as the changed logs, the request Time and activity sends (so its cache is shared). */
-function trackedRequestOf(input: RequestInput, isEnabled: boolean): TimeActivityRequest | null {
+/**
+ * The same members and period as the changed logs, the request Time and activity sends (so its cache is shared), for
+ * the picked tasks only when some are picked.
+ */
+function trackedRequestOf(
+	input: RequestInput,
+	isEnabled: boolean,
+	taskIds: ReadonlyArray<string>
+): TimeActivityRequest | null {
 	if (!isEnabled) {
 		return null;
 	}
@@ -121,8 +129,14 @@ function trackedRequestOf(input: RequestInput, isEnabled: boolean): TimeActivity
 		employeeIds: input.employeeIds,
 		teamIds: [],
 		projectIds: [],
-		taskIds: []
+		taskIds: [...taskIds]
 	};
+}
+
+/** The picked tasks Gauzy can be asked for by id, in a stable order for the request's cache key. */
+export function trackedTaskIdsOf(tasks: ReadonlyArray<string>) {
+	const taskIds = tasks.filter((value) => value !== NO_TASK_VALUE);
+	return taskIds.sort((first, second) => first.localeCompare(second));
 }
 
 function reportedEmployeeIdsOf(appliedIds: string[], allIds: string[]) {
@@ -149,11 +163,7 @@ function chartLabelsOf(locale: FormatLocale, dayCount: number): ChartDayLabels {
 }
 
 function hasAnyFilter(filters: EditsFilters) {
-	const hasMembers = filters.members.length > 0;
-	const hasProjects = filters.projects.length > 0;
-	const hasBillable = filters.billable.length > 0;
-	const hasKinds = filters.kinds.length > 0;
-	return hasMembers || hasProjects || hasBillable || hasKinds;
+	return Object.values(filters).some((values) => values.length > 0);
 }
 
 /**
@@ -199,7 +209,7 @@ interface TrackedShareInput {
 	isDailyError: boolean;
 }
 
-function trackedShareOf({
+export function trackedShareOf({
 	manualSeconds,
 	dailyRows,
 	filters,
@@ -209,6 +219,11 @@ function trackedShareOf({
 	const hasBillableFilter = filters.billable.length > 0;
 	if (hasBillableFilter) {
 		return { status: 'billable-filter' };
+	}
+	// Gauzy is asked for tracked time by task id: time without a task cannot be asked for on its own
+	const hasNoTaskFilter = filters.tasks.includes(NO_TASK_VALUE);
+	if (hasNoTaskFilter) {
+		return { status: 'no-task-filter' };
 	}
 	if (isDailyError) {
 		return { status: 'unavailable' };
@@ -278,7 +293,11 @@ export function useManualTimeEditsReport({ unnamedLabel }: Readonly<{ unnamedLab
 		[organizationId, period, reportedEmployeeIds, teamId, tenantId, timeZone]
 	);
 	const request = useMemo(() => changedLogsRequestOf(requestInput), [requestInput]);
-	const trackedRequest = useMemo(() => trackedRequestOf(requestInput, isEnabled), [isEnabled, requestInput]);
+	const trackedTaskIds = useMemo(() => trackedTaskIdsOf(filters.tasks), [filters.tasks]);
+	const trackedRequest = useMemo(
+		() => trackedRequestOf(requestInput, isEnabled, trackedTaskIds),
+		[isEnabled, requestInput, trackedTaskIds]
+	);
 
 	const changed = useChangedTimeLogs(request, isEnabled);
 	const dailyQuery = useTimeActivityDailyQuery(trackedRequest);

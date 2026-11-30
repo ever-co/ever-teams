@@ -9,6 +9,7 @@ import { useCalendarLogs } from '@/core/hooks/calendar/use-calendar-logs';
 import { useEmployeeDailyPlans } from '@/core/hooks/daily-plans/use-employee-daily-plans';
 import { useIsMemberManager } from '@/core/hooks/organizations/teams/use-team-member';
 import { useUserQuery } from '@/core/hooks/queries/user-user.query';
+import { useDayTimeZone } from '@/core/hooks/settings/use-day-time-zone';
 import { getOrganizationIdCookie, getTenantIdCookie } from '@/core/lib/helpers/cookies';
 import { getDefaultTimezone } from '@/core/lib/helpers/date-and-time';
 import {
@@ -34,6 +35,7 @@ import {
 } from '@/core/lib/utils/dashboards/work-diary';
 import { currentOrganizationState } from '@/core/stores/user/user-organizations';
 import { useBreaksAllowed } from '@/core/hooks/timer/use-breaks-allowed';
+import { dayOfInstantIn } from '@/core/lib/utils/zoned-time';
 import type { TDailyPlan } from '@/core/types/schemas/task/daily-plan.schema';
 import { useWorkDiaryDay } from './use-work-diary-day';
 import { useWorkDiaryWeek } from './use-work-diary-week';
@@ -89,11 +91,13 @@ export function useWorkDiaryPage() {
 	const { isTeamManager } = useIsMemberManager(user);
 	const tenantId = getTenantIdCookie();
 	const organizationId = getOrganizationIdCookie();
-	const timeZone = useMemo(() => getDefaultTimezone(), []);
+	// The days are the profile's, as on Timesheets, whatever zone the browser is in (#5725)
+	const dayZone = useDayTimeZone();
+	const timeZone = useMemo(() => dayZone ?? getDefaultTimezone(), [dayZone]);
 
-	const now = new Date();
-	const todayKey = localDayKeyOf(now);
-	const dayKey = localDayKeyOf(diaryDayOfParam(searchParams?.get(DAY_PARAM), now));
+	const today = dayOfInstantIn(new Date(), dayZone);
+	const todayKey = localDayKeyOf(today);
+	const dayKey = localDayKeyOf(diaryDayOfParam(searchParams?.get(DAY_PARAM), today));
 	const day = useMemo(() => parseISO(dayKey), [dayKey]);
 	const isToday = dayKey === todayKey;
 	const view = diaryViewOfParam(searchParams?.get(VIEW_PARAM));
@@ -127,8 +131,8 @@ export function useWorkDiaryPage() {
 		if (!weekLogs || !employeeId) {
 			return NO_ENTRIES;
 		}
-		return calendarEntriesOf(weekLogs, week, employeeId, readTimeOf(dataUpdatedAt));
-	}, [dataUpdatedAt, employeeId, week, weekLogs]);
+		return calendarEntriesOf(weekLogs, week, employeeId, readTimeOf(dataUpdatedAt), dayZone);
+	}, [dataUpdatedAt, dayZone, employeeId, week, weekLogs]);
 
 	const {
 		employeeDailyPlans,
@@ -152,24 +156,41 @@ export function useWorkDiaryPage() {
 	const tasks = useMemo(() => diaryTasksOf(shownDay.entries), [shownDay]);
 	const taskCount = diaryTaskCountOf(tasks);
 
-	const diary = useWorkDiaryDay({ employeeId, isOwn: true, teamId: null, day, isEnabled: !isWeekView });
-	const weekSheet = useWorkDiaryWeek({ tenantId, organizationId, employeeId, week, timeZone, isEnabled: isWeekView });
+	const diary = useWorkDiaryDay({
+		employeeId,
+		isOwn: true,
+		teamId: null,
+		day,
+		isEnabled: !isWeekView,
+		zone: dayZone
+	});
+	const weekSheet = useWorkDiaryWeek({
+		tenantId,
+		organizationId,
+		employeeId,
+		week,
+		timeZone,
+		dayZone,
+		isEnabled: isWeekView
+	});
 
 	const pickDay = useCallback(
 		(next: Date) => {
-			router.replace(workDiaryPathOf(next, new Date(), view), { scroll: false });
+			const currentDay = dayOfInstantIn(new Date(), dayZone);
+			router.replace(workDiaryPathOf(next, currentDay, view), { scroll: false });
 		},
-		[router, view]
+		[dayZone, router, view]
 	);
 	const showToday = useCallback(() => {
-		const today = new Date();
-		router.replace(workDiaryPathOf(today, today, view), { scroll: false });
-	}, [router, view]);
+		const currentDay = dayOfInstantIn(new Date(), dayZone);
+		router.replace(workDiaryPathOf(currentDay, currentDay, view), { scroll: false });
+	}, [dayZone, router, view]);
 	const changeView = useCallback(
 		(nextView: DiaryView) => {
-			router.replace(workDiaryPathOf(day, new Date(), nextView), { scroll: false });
+			const currentDay = dayOfInstantIn(new Date(), dayZone);
+			router.replace(workDiaryPathOf(day, currentDay, nextView), { scroll: false });
 		},
-		[day, router]
+		[day, dayZone, router]
 	);
 
 	const hasEmployee = Boolean(employeeId);
@@ -189,6 +210,7 @@ export function useWorkDiaryPage() {
 	return {
 		day,
 		dayKey,
+		dayZone,
 		isToday,
 		view,
 		week,

@@ -8,6 +8,10 @@ import { InviteUserParams } from '@/core/types/interfaces/user/invite';
 import { useUserQuery } from '../queries/user-user.query';
 import { useInvitationInvalidation } from './use-invitation-invalidation';
 
+export interface InviteUsersOptions {
+	isTeamManager?: boolean;
+}
+
 /**
  * Hook for sending team invitations (invite new user + resend existing invitation).
  * WRITE only — send operations grouped by semantic cohesion.
@@ -27,7 +31,8 @@ export function useSendTeamInvitation() {
 				emails: params.emails,
 				organizationId: params.organizationId,
 				teamId: params.teamId,
-				roleId: params.roleId
+				roleId: params.roleId,
+				isTeamManager: params.isTeamManager
 			});
 		},
 		// The invite dialog reports a failure next to the addresses, with the reason
@@ -39,16 +44,27 @@ export function useSendTeamInvitation() {
 
 	// Depend on the STABLE mutateAsync, never on the mutation result object (recreated on every state change).
 	const inviteUserMutateAsync = inviteUserMutation.mutateAsync;
-	/** Invites every address in one request; Gauzy skips the ones already invited to the team. */
+	/**
+	 * Invites every address in one request; Gauzy skips the ones already invited to the team. With `isTeamManager`,
+	 * the people become managers of the team when they accept.
+	 */
 	const inviteUsers = useCallback(
-		(emails: string[], roleId?: string) => {
+		(emails: string[], roleId?: string, options?: InviteUsersOptions) => {
 			const organizationId = user?.employee?.organizationId;
 			const tenantId = user?.tenantId;
 			if (!organizationId || !activeTeamId || !tenantId) {
 				return Promise.reject(new Error('Missing required parameters'));
 			}
 
-			return inviteUserMutateAsync({ emails, organizationId, teamId: activeTeamId, tenantId, roleId });
+			const isTeamManager = options?.isTeamManager;
+			return inviteUserMutateAsync({
+				emails,
+				organizationId,
+				teamId: activeTeamId,
+				tenantId,
+				roleId,
+				isTeamManager
+			});
 		},
 		[inviteUserMutateAsync, user, activeTeamId]
 	);

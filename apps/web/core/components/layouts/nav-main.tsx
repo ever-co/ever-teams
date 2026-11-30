@@ -56,19 +56,19 @@ type NavItem = {
 
 /** The current page's row is marked by a short brand segment laid on the group's guide line. */
 const CURRENT_SUB_ITEM_MARK =
-	'relative before:pointer-events-none before:absolute before:inset-y-1.5 before:-left-[9px] before:w-0.5 before:rounded-full before:bg-primary';
+	'relative before:pointer-events-none before:absolute before:inset-y-1.5 before:-start-[9px] before:w-0.5 before:rounded-full before:bg-primary';
 
-const SUB_ROW_TRAILING = 'ml-auto flex shrink-0 items-center transition-opacity';
+const SUB_ROW_TRAILING = 'ms-auto flex shrink-0 items-center transition-opacity';
 
 /** Under the pointer, on keyboard focus or while its menu is open, a row with actions trades its mark for them. */
 const SUB_ROW_TRAILING_YIELDING =
 	'group-hover/sub-row:opacity-0 group-focus-within/sub-row:opacity-0 group-has-data-popup-open/sub-row:opacity-0';
 
 const SUB_ROW_LINK_WITH_ACTIONS =
-	'group-hover/sub-row:pr-7 group-focus-within/sub-row:pr-7 group-has-data-popup-open/sub-row:pr-7';
+	'group-hover/sub-row:pe-7 group-focus-within/sub-row:pe-7 group-has-data-popup-open/sub-row:pe-7';
 
 const SUB_ROW_ACTIONS =
-	'absolute top-1/2 right-1 flex -translate-y-1/2 items-center opacity-0 transition-opacity group-hover/sub-row:opacity-100 group-focus-within/sub-row:opacity-100 has-data-popup-open:opacity-100 max-md:opacity-100';
+	'absolute top-1/2 end-1 flex -translate-y-1/2 items-center opacity-0 transition-opacity group-hover/sub-row:opacity-100 group-focus-within/sub-row:opacity-100 has-data-popup-open:opacity-100 max-md:opacity-100';
 
 function matchLength(pathname: string | null, url: string) {
 	if (!isPathActive(pathname, url)) {
@@ -229,7 +229,7 @@ export const NavMain = memo(function NavMain({ items }: Readonly<{ items: NavIte
 										aria-label={item.action.label}
 										title={item.action.label}
 										onClick={item.action.onClick}
-										className="right-7 text-muted-foreground"
+										className="end-7 text-muted-foreground"
 									>
 										{item.action.icon}
 									</SidebarMenuAction>
@@ -239,7 +239,7 @@ export const NavMain = memo(function NavMain({ items }: Readonly<{ items: NavIte
 										<CollapsibleTrigger asChild>
 											<SidebarMenuAction
 												aria-label={t('sidebar.TOGGLE_GROUP', { name: item.title })}
-												className="text-muted-foreground transition-transform duration-150 data-[state=open]:rotate-90 data-panel-open:rotate-90"
+												className="text-muted-foreground transition-transform duration-150 rtl:rotate-180 data-[state=open]:rotate-90 data-panel-open:rotate-90"
 											>
 												<ChevronRight aria-hidden="true" />
 											</SidebarMenuAction>

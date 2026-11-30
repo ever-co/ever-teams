@@ -13,6 +13,7 @@ import {
 	refreshTokenRequest
 } from '@/core/services/server/requests';
 import { everIdWorkspaceSigninRequest } from '@/core/services/server/requests/ever-id';
+import { saveSignupProfileTimeZone } from '@/core/services/server/signup-time-zone';
 
 /**
  * The workspace setup of an account the Gauzy API created for an Ever ID (it has no tenant yet), with the same
@@ -56,6 +57,8 @@ interface EverIdProvisionInput {
 	/** The tenant and organization name, when it is not the team's (a workspace created from the app, #5025). */
 	workspace?: string;
 	timezone?: string;
+	/** The zone a sign-up asked for, saved as the profile's time zone when the account has none (#5687). */
+	profileTimeZone?: string;
 	/** The language of the session; English by default. */
 	languageId?: string;
 	/**
@@ -209,6 +212,14 @@ export async function provisionEverIdWorkspace(input: EverIdProvisionInput): Pro
 
 		const { data: refreshed } = await refreshTokenRequest(signin.data.refresh_token);
 		auth_token = refreshed.token;
+
+		await saveSignupProfileTimeZone({
+			userId,
+			tenantId,
+			token: auth_token,
+			sentTimeZone: input.profileTimeZone,
+			currentTimeZone: user?.timeZone
+		});
 
 		setAuthCookies(
 			{

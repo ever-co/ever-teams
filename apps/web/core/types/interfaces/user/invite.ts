@@ -45,6 +45,8 @@ export interface IInviteCreate {
 	fullName?: string;
 	callbackUrl?: string;
 	startedWorkOn: string;
+	/** Makes the invitees managers of the invited team when they accept. An API without the field invites members. */
+	isTeamManager?: boolean;
 }
 
 export type IInviteVerifyCode = {
@@ -68,6 +70,8 @@ export interface IInviteRequest {
 	teamId: string;
 	organizationId: string;
 	roleId?: string;
+	/** The invitees become managers of the team when they accept: the dialog's "Manager". */
+	isTeamManager?: boolean;
 }
 
 // Types for better security and performance

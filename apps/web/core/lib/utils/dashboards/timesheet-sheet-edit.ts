@@ -1,5 +1,6 @@
 import { addDays, isAfter, setHours, startOfDay, startOfMinute } from 'date-fns';
 import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
+import { dayOfInstantIn, dayStartIn, instantOf, nextDayStartIn } from '@/core/lib/utils/zoned-time';
 import { ETimesheetStatus } from '@/core/types/generics/enums/timesheet';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
 import type { TOrganizationProject } from '@/core/types/schemas';
@@ -151,10 +152,14 @@ export interface DayBounds {
 	end: Date;
 }
 
-export function dayBoundsOf(day: Date): DayBounds {
-	const start = startOfDay(day);
-	const end = addDays(start, 1);
-	return { start, end };
+/** A calendar day's first instant and the next day's, in a zone (the browser's without one). */
+export function dayBoundsOf(day: Date, zone: string | null = null): DayBounds {
+	if (!zone) {
+		const start = startOfDay(day);
+		const end = addDays(start, 1);
+		return { start, end };
+	}
+	return { start: dayStartIn(day, zone), end: nextDayStartIn(day, zone) };
 }
 
 /** Where a log sits in time; a running log holds the rest of its day, since it keeps growing. */
@@ -299,24 +304,33 @@ function placementPassOf(windows: ReadonlyArray<TimeWindow>, anchor: Date): Plac
 	return { fromAnchor, beforeAnchor };
 }
 
-function placementAnchorOf(day: Date) {
-	const midnight = startOfDay(day);
-	return setHours(midnight, PLACEMENT_START_HOUR);
+function placementAnchorOf(day: Date, zone: string | null) {
+	if (!zone) {
+		const midnight = startOfDay(day);
+		return setHours(midnight, PLACEMENT_START_HOUR);
+	}
+	const anchorTime = `${String(PLACEMENT_START_HOUR).padStart(2, '0')}:00`;
+	return instantOf(localDayKeyOf(day), anchorTime, zone);
 }
 
 /**
  * Where `seconds` of new time go in a day's free windows, as the intervals to record: from 09:00 onward first, each
  * window filled from its start, then before 09:00, each window filled up to its end so the time stays near the
  * working day. Intervals that touch come back as one, so a single free stretch around 09:00 gives a single entry.
- * Null when the free time is shorter than asked.
+ * Null when the free time is shorter than asked. The 09:00 is the day's in `zone` (the browser's without one).
  */
-export function placementOf(seconds: number, windows: ReadonlyArray<TimeWindow>, day: Date): TimeWindow[] | null {
+export function placementOf(
+	seconds: number,
+	windows: ReadonlyArray<TimeWindow>,
+	day: Date,
+	zone: string | null = null
+): TimeWindow[] | null {
 	const available = freeSecondsOf(windows);
 	const fits = available >= seconds;
 	if (!fits) {
 		return null;
 	}
-	const anchor = placementAnchorOf(day);
+	const anchor = placementAnchorOf(day, zone);
 	const pass = placementPassOf(windows, anchor);
 	const pieces: TimeWindow[] = [];
 	let remaining = seconds;
@@ -355,7 +369,7 @@ function runsAcross(window: TimeWindow, instant: Date) {
  * runs across 09:00, then the ones before it, nearest first. Null when no stretch is long enough.
  */
 export function singlePlacementOf(seconds: number, windows: ReadonlyArray<TimeWindow>, day: Date): TimeWindow | null {
-	const anchor = placementAnchorOf(day);
+	const anchor = placementAnchorOf(day, null);
 	const pass = placementPassOf(windows, anchor);
 	const acrossAnchor = windows.filter((window) => runsAcross(window, anchor));
 	const stretches = [...pass.fromAnchor, ...acrossAnchor, ...pass.beforeAnchor];
@@ -521,15 +535,15 @@ function daysBetweenDates(first: Date, last: Date): Date[] {
 	return days;
 }
 
-function approvedDaysOfLog(log: ITimeLog): Date[] {
+function approvedDaysOfLog(log: ITimeLog, zone: string | null): Date[] {
 	const timesheetStart = log.timesheet?.startedAt;
 	const timesheetEnd = log.timesheet?.stoppedAt;
 	if (timesheetStart && timesheetEnd) {
-		const first = new Date(timesheetStart);
-		const last = new Date(timesheetEnd);
+		const first = dayOfInstantIn(new Date(timesheetStart), zone);
+		const last = dayOfInstantIn(new Date(timesheetEnd), zone);
 		return daysBetweenDates(first, last);
 	}
-	const workDay = workDayOfLog(log);
+	const workDay = workDayOfLog(log, zone);
 	if (workDay) {
 		return [workDay];
 	}
@@ -540,14 +554,14 @@ function approvedDaysOfLog(log: ITimeLog): Date[] {
  * The days of the member's approved timesheets: Gauzy files every log of a week in that week's timesheet, so time
  * added to one of these days would join a timesheet already approved.
  */
-export function approvedDayKeysOf(logs: ReadonlyArray<ITimeLog>): Set<string> {
+export function approvedDayKeysOf(logs: ReadonlyArray<ITimeLog>, zone: string | null = null): Set<string> {
 	const keys = new Set<string>();
 	for (const log of logs) {
 		const isApproved = statusOfLog(log) === ETimesheetStatus.APPROVED;
 		if (!isApproved) {
 			continue;
 		}
-		for (const date of approvedDaysOfLog(log)) {
+		for (const date of approvedDaysOfLog(log, zone)) {
 			keys.add(localDayKeyOf(date));
 		}
 	}
@@ -684,18 +698,19 @@ export function copyFitOf(
 	plans: ReadonlyArray<CopyCellPlan>,
 	memberLogs: ReadonlyArray<ITimeLog>,
 	now: Date,
-	allowsFutureDates: boolean
+	allowsFutureDates: boolean,
+	zone: string | null = null
 ): CopyFit {
 	const fitting: CopyCellPlan[] = [];
 	const placedByDay = new Map<string, TimeWindow[]>();
 	for (const plan of plans) {
-		const bounds = dayBoundsOf(plan.day.date);
+		const bounds = dayBoundsOf(plan.day.date, zone);
 		const placedBefore = placedByDay.get(plan.day.key) ?? [];
 		const logBusy = busyWindowsOf(memberLogs, bounds);
 		const busy = [...logBusy, ...placedBefore];
 		const limit = placementLimitOf(bounds, now, allowsFutureDates);
 		const freeWindows = freeWindowsBetween(busy, bounds, limit);
-		const pieces = placementOf(plan.seconds, freeWindows, plan.day.date);
+		const pieces = placementOf(plan.seconds, freeWindows, plan.day.date, zone);
 		if (!pieces) {
 			continue;
 		}

@@ -4,12 +4,12 @@ import { clsxm } from '@/core/lib/utils';
 import { useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { timerStatusState } from '@/core/stores';
-import { isOwnTrackingOffState } from '@/core/stores/timer/active-timer';
+import { isNotInActiveTeamState, isOwnTrackingOffState } from '@/core/stores/timer/active-timer';
 import { teamTimerStatusState } from '@/core/stores/timer/team-timer-status';
 import { ChevronDown } from '@/core/components/icons';
 import { TimerSkeleton } from '@/core/components/common/skeleton/timer-skeleton';
 import { AuthUserTaskInputSkeleton } from '@/core/components/common/skeleton/auth-user-task-input-skeleton';
-import { TrackingOffNotice } from '@/core/components/timer/tracking-off-notice';
+import { NotInTeamNotice, TrackingOffNotice } from '@/core/components/timer/tracking-off-notice';
 
 /** The task block is the page's main surface: a larger radius and a two-step shadow, deeper than the member cards. */
 const TASK_BLOCK_ELEVATION =
@@ -97,7 +97,9 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 	// Where the timer would be, a member whose tracking is turned off reads why
 	const isOwnTrackingOff = useAtomValue(isOwnTrackingOffState);
 	const showsTrackingOff = !showsTimer && isOwnTrackingOff;
-	const hasPane = showsTimer || showsTrackingOff;
+	const isNotInTeam = useAtomValue(isNotInActiveTeamState);
+	const showsNotInTeam = !showsTimer && isNotInTeam;
+	const hasPane = showsTimer || showsTrackingOff || showsNotInTeam;
 	return (
 		<EverCard shadow="custom" className={TASK_BLOCK_CLASS_NAME}>
 			<TaskBlockInput
@@ -134,6 +136,11 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 					<TrackingOffNotice className={TRACKING_OFF_NOTICE_CLASS_NAME} />
 				</div>
 			)}
+			{showsNotInTeam && (
+				<div className={TIMER_PANE}>
+					<NotInTeamNotice className={TRACKING_OFF_NOTICE_CLASS_NAME} />
+				</div>
+			)}
 		</EverCard>
 	);
 }
@@ -142,14 +149,14 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 export const TRACKING_OFF_NOTICE_CLASS_NAME = 'max-w-72 py-2 @4xl/task-block:py-0';
 
 /**
- * The timer sits in the light well of the profile page. Beside the task field it becomes the block's right pane: flush
- * with the card's top, bottom and right edges (cancelling the card padding), its corners inherited, a hairline on its
- * left.
+ * The timer sits in the light well of the profile page. Beside the task field it becomes the block's end pane (the
+ * right one in a left-to-right page): flush with the card's top, bottom and end edges (cancelling the card padding),
+ * its corners inherited, a hairline on its start side.
  */
 export const TIMER_PANE = clsxm(
 	'flex w-full max-w-fit shrink-0 items-center rounded-xl bg-foreground/[0.025] px-2',
-	'@4xl/task-block:-my-4 @4xl/task-block:-mr-4 @4xl/task-block:self-stretch @4xl/task-block:rounded-l-none',
-	'@4xl/task-block:rounded-r-[inherit] @4xl/task-block:hairline-l @4xl/task-block:border-border @4xl/task-block:px-4'
+	'@4xl/task-block:-my-4 @4xl/task-block:-me-4 @4xl/task-block:self-stretch @4xl/task-block:rounded-s-none',
+	'@4xl/task-block:rounded-e-[inherit] @4xl/task-block:hairline-s @4xl/task-block:border-border @4xl/task-block:px-4'
 );
 
 /** While the timer runs the pane takes the brand tint, so the state reads from across the page. */

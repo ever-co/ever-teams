@@ -32,6 +32,8 @@ const DAYS_IN_A_WEEK = 7;
 export interface PendingCopy {
 	/** The member and week the copy was prepared for: it is never confirmed into another sheet. */
 	sheetKey: string;
+	/** The zone its days were counted in (#5725): a copy prepared under another zone would land on other days. */
+	dayZone: string | null;
 	plans: CopyCellPlan[];
 	totalSeconds: number;
 	/** Cells of last week that land on a closed day of this one (future, approved, running). */
@@ -47,6 +49,8 @@ export interface CopyPreviousWeekInput {
 	logsScope: Omit<TimesheetPageLogsScope, 'isEnabled' | 'employeeIds'>;
 	/** Last week is read with each entry's own labels where the page reads them, so a copied row keeps them (#5368). */
 	withEntryLabels?: boolean;
+	/** The zone the sheet counts its days in (#5725): last week's cells are read by those days. */
+	dayZone?: string | null;
 	memberId: string | null;
 	days: ReadonlyArray<SheetDay>;
 	rows: ReadonlyArray<SheetRow>;
@@ -94,12 +98,14 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 	const [isReading, setIsReading] = useState(false);
 	const [pendingCopy, setPendingCopy] = useState<PendingCopy | null>(null);
 	const { sheetKey, period, logsScope, withEntryLabels = false, memberId, days, rows, draftRows } = input;
+	const { dayZone = null } = input;
 	const { dayLockOf, addRows, writes } = input;
 	const hasMember = Boolean(memberId);
 	const isAvailable = hasMember && isOneWeek(period);
 
 	const isPendingForAnotherSheet = pendingCopy !== null && pendingCopy.sheetKey !== sheetKey;
-	if (isPendingForAnotherSheet) {
+	const isPendingForAnotherZone = pendingCopy !== null && pendingCopy.dayZone !== dayZone;
+	if (isPendingForAnotherSheet || isPendingForAnotherZone) {
 		setPendingCopy(null);
 	}
 
@@ -133,7 +139,7 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 				return null;
 			}
 			const memberLogs = logs.filter((log) => memberIdOfLog(log) === memberId);
-			const previousSheet = weekSheetOf(memberLogs);
+			const previousSheet = weekSheetOf(memberLogs, dayZone);
 			return previousSheet.rows.map(previousRowOf);
 		} catch (error) {
 			const reasonKey = errorReasonKeyOf(error) as DottedLanguageObjectStringPaths;
@@ -142,7 +148,7 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 		} finally {
 			setIsReading(false);
 		}
-	}, [logsScope, memberId, period, queryClient, sheetKey, t, withEntryLabels]);
+	}, [dayZone, logsScope, memberId, period, queryClient, sheetKey, t, withEntryLabels]);
 
 	const copyRows = useCallback(async () => {
 		const previousRows = await readPreviousRows();
@@ -188,8 +194,8 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 			return;
 		}
 		const totalSeconds = totalSecondsOfPlans(plans);
-		setPendingCopy({ sheetKey, plans, totalSeconds, lockedCount, withoutRoomCount: fit.withoutRoomCount });
-	}, [addRows, days, dayLockOf, readPreviousRows, rows, sheetKey, t, writes]);
+		setPendingCopy({ sheetKey, dayZone, plans, totalSeconds, lockedCount, withoutRoomCount: fit.withoutRoomCount });
+	}, [addRows, dayZone, days, dayLockOf, readPreviousRows, rows, sheetKey, t, writes]);
 
 	const cancelCopy = useCallback(() => {
 		setPendingCopy(null);
@@ -200,7 +206,9 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 			return;
 		}
 		const isForThisSheet = pendingCopy.sheetKey === sheetKey;
-		if (!isForThisSheet) {
+		const isForThisZone = pendingCopy.dayZone === dayZone;
+		const isStillValid = isForThisSheet && isForThisZone;
+		if (!isStillValid) {
 			return;
 		}
 		const { plans, lockedCount, withoutRoomCount } = pendingCopy;
@@ -220,7 +228,7 @@ export function useCopyPreviousWeek(input: CopyPreviousWeekInput) {
 		if (result.notCopiedCount > 0) {
 			toast(t('dashboard.timesheets.SHEET.COPY.NOT_COPIED', { count: result.notCopiedCount }));
 		}
-	}, [pendingCopy, sheetKey, t, writes]);
+	}, [dayZone, pendingCopy, sheetKey, t, writes]);
 
 	return {
 		isAvailable,

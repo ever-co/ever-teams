@@ -5,7 +5,7 @@ type Translate = ReturnType<typeof useTranslations>;
 
 /** "Today", "Yesterday", then the weekday: how a worked day is named everywhere on the page. */
 export function dayNameOf(date: Date, t: Translate, formatters: TimesheetFormatters) {
-	const relative = relativeDayOf(date);
+	const relative = relativeDayOf(date, new Date(), formatters.dayZone ?? null);
 	if (relative === 'today') {
 		return t('common.TODAY');
 	}

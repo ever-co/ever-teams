@@ -5,13 +5,19 @@ import { type DottedLanguageObjectStringPaths, useTranslations } from 'next-intl
 import { Avatar, AvatarFallback, AvatarImage } from '@/core/components/common/avatar';
 import { SegmentedControl } from '@/core/components/common/segmented-control';
 import { TOOLBAR_SEPARATOR } from '@/core/components/dashboards/kit/recipes';
-import { Clock, DollarCircle, Folder, History, Task, Trash, Users, X } from '@/core/components/icons';
+import {
+	type ReportTaskChoice,
+	taskChoiceOfLog,
+	taskFilterOptionsOf
+} from '@/core/components/dashboards/kit/task-filter-options';
+import { Clock, DollarCircle, Folder, History, Task, Trash, Users } from '@/core/components/icons';
 import {
 	PropertyFilterMenu,
 	type PropertyFilterCategory,
 	type PropertyFilterOption
 } from '@/core/components/tasks/property-filter-menu';
 import { useOrganizationProjectsQuery } from '@/core/hooks/organizations/projects/use-organization-projects-query';
+import { AppliedPropertyFilters } from '@/core/components/dashboards/kit/applied-property-filters';
 import { imgTitle } from '@/core/lib/helpers/index';
 import { cn } from '@/core/lib/helpers';
 import { NO_PROJECT_VALUE } from '@/core/lib/utils/dashboards/timesheets';
@@ -23,7 +29,8 @@ import type {
 	EditsFilterField,
 	EditsFilters,
 	EditsGrouping,
-	EditsMember
+	EditsMember,
+	ManualTimeEntry
 } from '@/core/lib/utils/dashboards/manual-time-edits';
 
 type Translate = ReturnType<typeof useTranslations>;
@@ -111,8 +118,20 @@ function kindOptionsOf(t: Translate): PropertyFilterOption[] {
 	return CHANGE_KIND_VALUES.map((kind) => ({ value: kind, name: t(KIND_LABEL_KEYS[kind]), icon: KIND_ICONS[kind] }));
 }
 
-/** The kinds of change are offered only when the API keeps the history they are read from. */
-export function useEditsFilterCategories(members: ReadonlyArray<EditsMember>, hasChangeKinds: boolean) {
+/** An entry's task as the report shows it: a deleted entry's title comes from its deletion, not from its log. */
+function taskChoiceOfEntry(entry: ManualTimeEntry): ReportTaskChoice {
+	return { ...taskChoiceOfLog(entry.log), title: entry.taskTitle };
+}
+
+/**
+ * The kinds of change are offered only when the API keeps the history they are read from. The tasks are the ones the
+ * period's entries point to.
+ */
+export function useEditsFilterCategories(
+	members: ReadonlyArray<EditsMember>,
+	hasChangeKinds: boolean,
+	entries: ReadonlyArray<ManualTimeEntry>
+) {
 	const t = useTranslations();
 	const { organizationProjects } = useOrganizationProjectsQuery();
 	return useMemo<PropertyFilterCategory<EditsFilterField>[]>(() => {
@@ -132,6 +151,13 @@ export function useEditsFilterCategories(members: ReadonlyArray<EditsMember>, ha
 				options: projectOptionsOf(organizationProjects, t('dashboard.timesheets.NO_PROJECT'))
 			},
 			{
+				field: 'tasks',
+				keepsCase: true,
+				icon: <Task />,
+				label: t('common.TASKS'),
+				options: taskFilterOptionsOf(entries.map(taskChoiceOfEntry), t('dashboard.timesheets.NO_TASK'))
+			},
+			{
 				field: 'billable',
 				keepsCase: true,
 				icon: <DollarCircle />,
@@ -149,7 +175,7 @@ export function useEditsFilterCategories(members: ReadonlyArray<EditsMember>, ha
 			});
 		}
 		return categories;
-	}, [hasChangeKinds, members, organizationProjects, t]);
+	}, [entries, hasChangeKinds, members, organizationProjects, t]);
 }
 
 export function EditsFilterMenu({
@@ -166,78 +192,28 @@ export function EditsFilterMenu({
 	return <PropertyFilterMenu categories={categories} selection={filters} onChange={onChange} onClear={onClear} />;
 }
 
-interface AppliedFilter {
-	field: EditsFilterField;
-	value: string;
-	fieldLabel: string;
-	name: string;
-	icon: PropertyFilterOption['icon'];
-}
-
-function appliedFiltersOf(
-	filters: EditsFilters,
-	categories: ReadonlyArray<PropertyFilterCategory<EditsFilterField>>
-): AppliedFilter[] {
-	const applied: AppliedFilter[] = [];
-	for (const category of categories) {
-		for (const value of filters[category.field]) {
-			const option = category.options.find((candidate) => candidate.value === value);
-			const name = option?.name ?? value;
-			applied.push({ field: category.field, value, fieldLabel: category.label, name, icon: option?.icon });
-		}
-	}
-	return applied;
-}
-
+/** `knownNames` names a picked task once the period's entries no longer point to it. */
 export function AppliedEditsFilters({
 	categories,
 	filters,
+	knownNames,
 	onRemove,
 	onClear
 }: Readonly<{
 	categories: ReadonlyArray<PropertyFilterCategory<EditsFilterField>>;
 	filters: EditsFilters;
+	knownNames?: Readonly<Record<string, string>>;
 	onRemove: (field: EditsFilterField, value: string) => void;
 	onClear: () => void;
 }>) {
-	const t = useTranslations();
-	const applied = appliedFiltersOf(filters, categories);
-	const hasApplied = applied.length > 0;
-	if (!hasApplied) {
-		return null;
-	}
 	return (
-		<div className="flex min-w-0 flex-wrap items-center gap-1.5 pb-3">
-			{applied.map((filter) => (
-				<span
-					key={`${filter.field}:${filter.value}`}
-					className="inline-flex h-7 max-w-64 items-center gap-1.5 rounded-full bg-card pr-1 pl-2.5 text-xs hairline-ring ring-foreground/10"
-				>
-					<span className="shrink-0 text-muted-foreground">{filter.fieldLabel}:</span>
-					{filter.icon && (
-						<span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-3.5">
-							{filter.icon}
-						</span>
-					)}
-					<span className="truncate font-medium text-foreground">{filter.name}</span>
-					<button
-						type="button"
-						aria-label={t('dashboard.timesheets.REMOVE_FILTER', { value: filter.name })}
-						onClick={() => onRemove(filter.field, filter.value)}
-						className="flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25"
-					>
-						<X className="size-3" />
-					</button>
-				</span>
-			))}
-			<button
-				type="button"
-				onClick={onClear}
-				className="h-7 rounded-md px-2 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25"
-			>
-				{t('common.CLEAR_FILTERS')}
-			</button>
-		</div>
+		<AppliedPropertyFilters
+			categories={categories}
+			selection={filters}
+			knownNames={knownNames}
+			onRemove={onRemove}
+			onClear={onClear}
+		/>
 	);
 }
 

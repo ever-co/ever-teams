@@ -102,6 +102,26 @@ export function offsetMinutesOf(offset: string): number {
 	return total;
 }
 
+/**
+ * The zone a stored profile value names, when the runtime knows it, else null: the zone Timesheets, My week and the
+ * Work diary count the person's days in. A value no zone answers to counts as no zone, as in the time zone notice.
+ */
+export function profileTimeZoneOf(storedValue: string | null | undefined): string | null {
+	const matched = matchTimeZone(storedValue, listTimeZones());
+	if (matched) {
+		return matched;
+	}
+	const named = zoneNameOf(storedValue);
+	if (!named) {
+		return null;
+	}
+	const isKnown = utcOffsetOf(named) !== null;
+	if (!isKnown) {
+		return null;
+	}
+	return named;
+}
+
 export function timeZoneLabelOf(zone: string): string {
 	return zone.replace(/_/g, ' ');
 }

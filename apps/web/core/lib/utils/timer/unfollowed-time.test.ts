@@ -142,6 +142,55 @@ describe('without the API`s clock, where the computer`s may run five minutes fas
 	});
 });
 
+/**
+ * #5695: Marta starts her timer and closes the browser a few seconds later, before its first heartbeat. The run's end
+ * is still its start, as for a client that sends no heartbeat, and all the time away was kept without a word.
+ */
+describe('a web run whose tab closed before its first heartbeat', () => {
+	const neverBeaten = () => runningLog({ stoppedAt: new Date(STARTED_AT) });
+	// This browser started the run: it remembers the end the API gave it then, the start
+	const startedHere = { timeLogId: 'log-1', at: STARTED_AT, stoppedAt: new Date(STARTED_AT).toISOString() };
+
+	const decideAfterStart = (minutes: number, remembered: typeof startedHere | null = startedHere) =>
+		decideUnfollowedTime({
+			lastLog: neverBeaten(),
+			now: STARTED_AT + minutes * MINUTE,
+			clientNow: STARTED_AT + minutes * MINUTE,
+			remembered,
+			thresholdMs: DELAY,
+			floorMs: FLOOR
+		});
+
+	it.each([
+		[1, 'follow'],
+		[3, 'follow'],
+		[7, 'ask'],
+		[13, 'stop']
+	])('after %i minutes in the browser that started it: %s, as after a heartbeat', (minutes, decision) => {
+		expect(decideAfterStart(minutes)).toBe(decision);
+	});
+
+	it('is left as it is in a browser that did not start it: a client that sends no heartbeat looks the same', () => {
+		expect(decideAfterStart(13, null)).toBe('follow');
+		expect(decideAfterStart(13, { ...startedHere, timeLogId: 'log-0' })).toBe('follow');
+	});
+
+	it('goes by the heartbeat once one came, wherever it came from', () => {
+		const beatenElsewhere = runningLog({ stoppedAt: new Date(STARTED_AT + 5 * MINUTE) });
+
+		const decision = decideUnfollowedTime({
+			lastLog: beatenElsewhere,
+			now: STARTED_AT + 13 * MINUTE,
+			clientNow: STARTED_AT + 13 * MINUTE,
+			remembered: startedHere,
+			thresholdMs: DELAY,
+			floorMs: FLOOR
+		});
+
+		expect(decision).toBe('ask');
+	});
+});
+
 describe('the last heartbeat a browser remembers', () => {
 	it('is the one the API has just taken for a running web timer', () => {
 		rememberHeartbeat(runningLog(), LAST_HEARTBEAT + 200);

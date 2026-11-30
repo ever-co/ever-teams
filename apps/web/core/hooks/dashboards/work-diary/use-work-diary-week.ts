@@ -16,8 +16,10 @@ export interface WorkDiaryWeekScope {
 	/** The signed-in member's own employee id: the only one the week is read for. */
 	employeeId: string | null;
 	week: Period;
-	/** The zone the Work diary counts its days in. */
+	/** The zone the week is read in: the profile's, else the browser's. */
 	timeZone: string;
+	/** The zone the Work diary counts its days in (#5725), the browser's when null. */
+	dayZone?: string | null;
 	isEnabled: boolean;
 }
 
@@ -37,6 +39,7 @@ function ownEmployeeIdsOf(employeeId: string | null) {
  */
 export function useWorkDiaryWeek(scope: WorkDiaryWeekScope) {
 	const { tenantId, organizationId, employeeId, week, timeZone, isEnabled } = scope;
+	const { dayZone = null } = scope;
 	const employeeIds = useMemo(() => ownEmployeeIdsOf(employeeId), [employeeId]);
 	const hasEmployee = Boolean(employeeId);
 	const query = useTimesheetPageLogs(week, {
@@ -70,9 +73,10 @@ export function useWorkDiaryWeek(scope: WorkDiaryWeekScope) {
 			isFiltered: false,
 			tenantId,
 			organizationId,
-			userTimeZone: timeZone
+			userTimeZone: timeZone,
+			dayZone
 		}),
-		[employeeId, hasLogs, logs, organizationId, tenantId, timeZone, week]
+		[dayZone, employeeId, hasLogs, logs, organizationId, tenantId, timeZone, week]
 	);
 
 	return {

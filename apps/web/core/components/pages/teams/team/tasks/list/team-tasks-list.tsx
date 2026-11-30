@@ -23,6 +23,8 @@ import {
 	bindingKeyCaps,
 	chordOfEvent,
 	effectiveBindings,
+	isListSelectAllChord,
+	LIST_SELECT_ALL_KEY_ID,
 	matchListKey,
 	SHORTCUT_COMMANDS,
 	type ShortcutBinding
@@ -48,8 +50,18 @@ const OVERSCAN = 10;
 /** The list's keys with the saved-views feature off: the defaults, as they always were. */
 const DEFAULT_BINDINGS = effectiveBindings(SHORTCUT_COMMANDS, null);
 
-/** The list commands a focused row runs itself (`handleKeyDown`), besides the keys that open a picker. */
-const ROW_LIST_COMMAND_IDS: readonly string[] = ['listDown', 'listUp', 'listOpen', 'listSelect', 'listClear'];
+/**
+ * The keys a focused row runs itself (`handleKeyDown`), besides the keys that open a picker. The last one, ⌘/Ctrl+A
+ * (select every task), is a fixed key of the list rather than a registry command.
+ */
+const ROW_LIST_COMMAND_IDS: readonly string[] = [
+	'listDown',
+	'listUp',
+	'listOpen',
+	'listSelect',
+	'listClear',
+	LIST_SELECT_ALL_KEY_ID
+];
 
 /** The key cap a picker shows for the binding that opened it (`S`, `⇧S`, `Alt+S`). */
 function keyCapOf(binding: ShortcutBinding | null | undefined, isMac: boolean) {
@@ -368,6 +380,14 @@ function TeamTasksRows({
 		}
 		const chord = chordOfEvent(event, canRebind);
 		if (!chord) {
+			return;
+		}
+		// ⌘/Ctrl+A on a row selects every task of the list (the header checkbox's "all"), not the page's text. It is
+		// matched by the physical A key, as the browser's own select all is, also while the registry is off.
+		const physicalChord = canRebind ? chord : chordOfEvent(event);
+		if (physicalChord && isListSelectAllChord(physicalChord)) {
+			event.preventDefault();
+			view.setManySelected(orderedIds, true);
 			return;
 		}
 		const match = matchListKey(chord, SHORTCUT_COMMANDS, bindings);

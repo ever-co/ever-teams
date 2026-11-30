@@ -11,7 +11,8 @@ import { BlockEmptyMessage, DashboardErrorNotice } from '@/core/components/dashb
 import { ExportMenu } from '@/core/components/dashboards/kit/export-menu';
 import { PeriodPicker } from '@/core/components/dashboards/kit/period-picker';
 import { DASHBOARD_STACK } from '@/core/components/dashboards/kit/recipes';
-import { AppliedMemberFilters, MemberFilterMenu } from '@/core/components/dashboards/weekly-limit/weekly-limit-toolbar';
+import { AppliedPropertyFilters } from '@/core/components/dashboards/kit/applied-property-filters';
+import { PropertyFilterMenu } from '@/core/components/tasks/property-filter-menu';
 import { usePaymentsDueReport } from '@/core/hooks/dashboards/payments-due/use-payments-due-report';
 import { formatPeriod, shiftPeriod } from '@/core/lib/utils/dashboard-period';
 import { type OwedDayGroup, type OwedMemberGroup } from '@/core/lib/utils/dashboards/payments-due';
@@ -21,7 +22,7 @@ import { PaymentsDueBalanceTiles } from './payments-due-balance-tiles';
 import { usePaymentsDueExportOptions } from './payments-due-export';
 import { PaymentsDueStatements } from './payments-due-statements';
 import { PaymentsDueEmpty } from './payments-due-table';
-import { PaymentsGroupingControl } from './payments-due-toolbar';
+import { PaymentsGroupingControl, usePaymentsFilterCategories } from './payments-due-toolbar';
 import { PaymentsDueUnpricedCallout } from './payments-due-unpriced-callout';
 import { useWorkspaceWeekStart } from '@/core/hooks/common/use-workspace-week-start';
 
@@ -43,7 +44,9 @@ export function PaymentsDuePage() {
 	const shownPeriod = shown?.period ?? report.requestPeriod;
 	const shownGroupCount = shown?.memberGroups.length ?? 0;
 	const hasRows = shownGroupCount > 0;
-	const isFiltered = report.appliedEmployeeIds.length > 0;
+	const isFiltered = report.isFiltered;
+	const hasProjectFilter = (report.filters.projects ?? []).length > 0;
+	const filterCategories = usePaymentsFilterCategories(report.members);
 	const shownFigures = shown?.figures ?? null;
 
 	const exportOptions = usePaymentsDueExportOptions({ shown, teamName: report.teamName });
@@ -56,7 +59,8 @@ export function PaymentsDuePage() {
 	const periodText = formatPeriod(report.requestPeriod, locale);
 	const membersText = t('dashboard.paymentsDue.MEMBERS_COUNT', { count: report.populationCount });
 	const meta = `${periodText} · ${membersText}`;
-	const isExportDisabled = !hasRows || report.isLoading;
+	const hasNothingToExport = !hasRows || report.isLoading;
+	const isExportDisabled = hasNothingToExport || report.showsPreviousSelection;
 	const showsReport = !report.showsError && !report.showsNoMembers;
 
 	const breadcrumbPaths = [
@@ -85,11 +89,11 @@ export function PaymentsDuePage() {
 								weekStartsOn={weekStart}
 								locale={locale}
 							/>
-							<MemberFilterMenu
-								members={report.members}
-								selectedIds={report.appliedEmployeeIds}
-								onChange={report.setSelectedEmployeeIds}
-								onClear={report.clearMembers}
+							<PropertyFilterMenu
+								categories={filterCategories}
+								selection={report.filters}
+								onChange={report.setFilter}
+								onClear={report.clearFilters}
 							/>
 						</>
 					}
@@ -97,11 +101,11 @@ export function PaymentsDuePage() {
 						<PaymentsGroupingControl grouping={report.grouping} onGroupingChange={report.setGrouping} />
 					}
 					belowControls={
-						<AppliedMemberFilters
-							members={report.members}
-							selectedIds={report.appliedEmployeeIds}
-							onRemove={report.removeMember}
-							onClear={report.clearMembers}
+						<AppliedPropertyFilters
+							categories={filterCategories}
+							selection={report.filters}
+							onRemove={report.removeFilter}
+							onClear={report.clearFilters}
 						/>
 					}
 				/>
@@ -136,7 +140,8 @@ export function PaymentsDuePage() {
 								<PaymentsDueEmpty
 									period={shownPeriod}
 									isFiltered={isFiltered}
-									onClearFilters={report.clearMembers}
+									hasProjectFilter={hasProjectFilter}
+									onClearFilters={report.clearFilters}
 									onPreviousPeriod={showPreviousPeriod}
 								/>
 							}

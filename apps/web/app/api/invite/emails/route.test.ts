@@ -69,4 +69,34 @@ describe('POST /api/invite/emails', () => {
 		const invite = sentInvite();
 		expect(invite).toMatchObject({ roleId: 'employee-role' });
 	});
+
+	// #5739: "Manager" in the Invite dialog invites a member who becomes the team's manager on accept
+	it('asks Gauzy to make the invitees managers of the team when the form asks for it', async () => {
+		const request = inviteRequest({ emails: [INVITEE.email], isTeamManager: true });
+
+		await POST(request);
+
+		const invite = sentInvite();
+		expect(invite).toMatchObject({ roleId: 'employee-role', isTeamManager: true, teamIds: ['team-1'] });
+	});
+
+	it.each([
+		['does not ask for it', {}],
+		['sends false', { isTeamManager: false }]
+	])('sends a member invitation as before when the form %s', async (_case, flag) => {
+		const request = inviteRequest({ emails: [INVITEE.email], ...flag });
+
+		await POST(request);
+
+		expect(sentInvite()).not.toHaveProperty('isTeamManager');
+	});
+
+	it('refuses an isTeamManager that is not a boolean, and invites nobody', async () => {
+		const request = inviteRequest({ emails: [INVITEE.email], isTeamManager: 'yes' });
+
+		const response = await POST(request);
+
+		expect(response.status).toBe(400);
+		expect(mockInviteByEmailsRequest).not.toHaveBeenCalled();
+	});
 });
