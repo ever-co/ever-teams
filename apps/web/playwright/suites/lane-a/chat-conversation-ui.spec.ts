@@ -1397,24 +1397,28 @@ test.describe('lane-a chat conversation', () => {
 		// `conversation-view.tsx:313` calls `actions.remove` straight away: no confirmation is asked for.
 		report('delete right after the click', { dialogsAfter: await dialogCount(page) });
 		expect(await dialogCount(page)).toBe(0);
-		await expect.poll(() => served.writesFrom(indexDelete).length, { timeout: 15_000 }).toBeGreaterThan(0);
-		const deleteCall = served
-			.callsFrom(indexDelete)
-			.find((call) => call.method === 'DELETE' && call.path === `/api/chat/messages/${MSG_MINE}`);
-		expect(deleteCall?.body ?? '').toBe('');
+		await expect(() => {
+			const calls = served.callsFrom(indexDelete);
+			const deleted = calls.findIndex(
+				(call) => call.method === 'DELETE' && call.path === `/api/chat/messages/${MSG_MINE}`
+			);
+			expect(deleted, 'the client deleted this message').toBeGreaterThanOrEqual(0);
+			expect(calls[deleted].body).toBeNull();
+			expect(calls.slice(deleted + 1)).toContainEqual(
+				expect.objectContaining({ method: 'GET', path: '/api/chat/conversations' })
+			);
+		}).toPass({ timeout: 15_000 });
 
 		// A deleted message with no replies is left out of the platform's pages (`use-chat-messages.ts:117-120`), so the row
 		// is gone; the lists are read again (`use-chat-actions.ts:218`).
 		await expect(rowOf(page, MSG_MINE)).toHaveCount(0);
 		const rows = await rowsSnapshot(page);
 		report('delete after', {
-			deleteCall,
+			calls: served.callsFrom(indexDelete),
 			rows,
-			listReads: served.countOf('GET', '/api/chat/conversations'),
 			toasts: await toastTexts(page)
 		});
 		expect(rows.map((row) => row.id)).toEqual([MSG_OLD, MSG_REACTION, MSG_NEWEST]);
-		expect(served.countOf('GET', '/api/chat/conversations')).toBeGreaterThan(0);
 		expect(await toastTexts(page)).toEqual([]);
 		expect(consoleFindings(shield)).toEqual([]);
 	});
@@ -1522,7 +1526,7 @@ test.describe('lane-a chat conversation', () => {
 		await hoverRow(page, MSG_OLD);
 		await rowOf(page, MSG_OLD).getByRole('button', { name: T.MORE }).click();
 		await page.getByRole('menuitem', { name: T.PIN }).click();
-		await expect.poll(() => served.writesFrom(indexPin).length, { timeout: 15_000 }).toBeGreaterThan(0);
+		await expect(rowOf(page, MSG_OLD)).toContainText(T.PINNED, { timeout: 15_000 });
 		const pinnedRow = await rowSnapshot(page, MSG_OLD);
 		report('pinned', { writes: served.writesFrom(indexPin), pinnedRow });
 		expect(served.writesFrom(indexPin)).toEqual([`POST /api/chat/messages/${MSG_OLD}/pin {}`]);
@@ -1533,7 +1537,7 @@ test.describe('lane-a chat conversation', () => {
 		const indexUnpin = served.calls.length;
 		await rowOf(page, MSG_OLD).getByRole('button', { name: T.MORE }).click();
 		await page.getByRole('menuitem', { name: T.UNPIN }).click();
-		await expect.poll(() => served.writesFrom(indexUnpin).length, { timeout: 15_000 }).toBeGreaterThan(0);
+		await expect(rowOf(page, MSG_OLD)).not.toContainText(T.PINNED, { timeout: 15_000 });
 		const unpinnedRow = await rowSnapshot(page, MSG_OLD);
 		report('unpinned', { writes: served.writesFrom(indexUnpin), unpinnedRow });
 		expect(served.writesFrom(indexUnpin)).toEqual([`POST /api/chat/messages/${MSG_OLD}/unpin {}`]);
