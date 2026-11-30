@@ -28,6 +28,12 @@ function confirmVariantFor(action: EInviteAction) {
 	return 'danger';
 }
 
+/**
+ * The invitation's sentence keeps a readable width: when it and the buttons do not fit on one line (a phone), Accept,
+ * Reject and Close move to the next line instead of squeezing the sentence into a narrow column.
+ */
+const INVITATION_TEXT_CLASS_NAME = 'min-w-48 flex-1 text-sm';
+
 export function TeamInvitations(props: IProps) {
 	const { className, myInvitationsList, myInvitations } = props;
 	const t = useTranslations();
@@ -94,7 +100,7 @@ export function TeamInvitations(props: IProps) {
 				>
 					{pendingInvitations.map((invitation) => (
 						<li className="flex flex-wrap items-center gap-3 px-3 py-2" key={invitation.id}>
-							<Text className="min-w-0 flex-1 text-sm">
+							<Text className={INVITATION_TEXT_CLASS_NAME}>
 								{t('pages.home.INVITATIONS')}{' '}
 								<span className="font-semibold">{invitation.teams?.[0]?.name}</span>
 							</Text>
