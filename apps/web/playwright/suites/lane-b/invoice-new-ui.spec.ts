@@ -594,11 +594,11 @@ async function serveNewInvoice(page: Page, script: ServeScript): Promise<Invoice
 	// A list of earlier invoices can arrive before the first time request. Its marked terms and
 	// the matching logs both refer to the opening billing period in the browser's time zone.
 	const hasLogDayTerms = script.invoices?.some((invoice) => invoice.terms?.startsWith('@logDay:'));
-	const openingPeriodStart = Date.parse((await browserPeriod(page)).startDate);
+	const markedPeriodStart = hasLogDayTerms ? Date.parse((await browserPeriod(page)).startDate) : undefined;
 	let anchor: { startDate: string; endDate: string } | null = null;
 
 	const logStartMs = (spec: ServedLogSpec) => {
-		const base = !hasLogDayTerms && anchor ? Date.parse(anchor.startDate) : openingPeriodStart;
+		const base = markedPeriodStart ?? (anchor ? Date.parse(anchor.startDate) : Date.now() - 30 * DAY_MS);
 		return base + spec.dayIndex * DAY_MS + 9 * 3_600_000;
 	};
 	const termsOf = (invoice: ServedInvoice) => {
@@ -1862,10 +1862,10 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		await saveButton(page).click({ timeout: 15_000 });
 		await expect(dialog(page)).toHaveCount(1, { timeout: 15_000 });
 		// The dialog shows the success toast before it navigates to the list.
+		const savedToast = page.getByText(filled(NEW.SAVED, { number: NUMBER }), { exact: true });
+		await expect(savedToast).toHaveCount(0);
 		await Promise.all([
-			expect(page.getByText(filled(NEW.SAVED, { number: NUMBER }), { exact: true })).toBeVisible({
-				timeout: 15_000
-			}),
+			expect(savedToast).toBeVisible({ timeout: 15_000 }),
 			primaryButton(page, NEW.SAVE).click({ timeout: 15_000 })
 		]);
 		await expect.poll(async () => store.created().length, { timeout: 30_000 }).toBe(1);
