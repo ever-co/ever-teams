@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "Création/Fermeture des épopées",
 			"ISSUE_CREATE_CLOSE": "Création/Fermeture des problèmes",
 			"ISSUE_ASSIGN_UNASSIGN": "Assigner/Désassigner des problèmes",
+			"TASKS_CREATE_EDIT": "Créer et modifier des tâches",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "Estimer, créer et fermer des epics et des problèmes, assigner et désassigner des problèmes",
 			"INVITE_MEMBERS": "Inviter des membres",
 			"REMOVE_MEMBERS": "Supprimer des membres",
 			"HANDLE_REQUESTS": "Gérer les demandes",
@@ -3477,6 +3479,8 @@
 	"team": {
 		"BACK_LABEL": "Retour à l'équipe",
 		"PUBLIC_TEAM": "Équipe publique",
+		"LOAD_ERROR_TITLE": "L’équipe n’a pas pu être chargée",
+		"LOAD_ERROR_MESSAGE": "Vérifiez votre connexion, puis réessayez.",
 		"PRIVATE_TEAM": "Équipe privée",
 		"creation": {
 			"NEW": "Créer une nouvelle équipe"
@@ -7507,8 +7511,9 @@
 		"ABOUT_LINK": "À propos de {appName}"
 	},
 	"timeOverlap": {
-		"TITLE": "Cela supprime {duration} de temps enregistré",
-		"DESCRIPTION": "{count, plural, one {Ce temps chevauche # entrée déjà enregistrée. L'enregistrer supprime cette entrée en entier, pas seulement le temps en commun.} other {Ce temps chevauche # entrées déjà enregistrées. L'enregistrer supprime ces entrées en entier, pas seulement le temps en commun.}}",
+		"TITLE": "Temps enregistré en commun : {duration}",
+		"DESCRIPTION": "{count, plural, one {Ce temps chevauche # entrée déjà enregistrée.} other {Ce temps chevauche # entrées déjà enregistrées.}} L’enregistrement supprime généralement le temps en commun. Les entrées peuvent être supprimées si elles sont entièrement couvertes ou s’il y reste trop peu de temps enregistré.",
+		"ENTRY_OVERLAPPING": "{when} · {duration} de chevauchement",
 		"ENTRY_REMOVED": "{when} · {duration} à supprimer",
 		"RUNNING_SINCE": "En cours depuis {start}",
 		"NO_TASK": "Sans tâche",
@@ -7558,6 +7563,11 @@
 		"NO_LONGER_IN_TRASH": "« {title} » n’est plus dans la corbeille : elle a été restaurée ou supprimée entre-temps. La liste a été actualisée.",
 		"STILL_LINKED": "« {title} » reste dans la corbeille : d’autres tâches ou résultats clés y sont encore liés. Supprimez d’abord ces liens.",
 		"DELETE_FAILED": "La tâche n’a pas été supprimée. Réessayez.",
+		"MOVED_TO_TRASH": "« {title} » a été déplacée dans la corbeille",
+		"OPEN_TRASH": "Ouvrir la corbeille",
+		"TRACKED_BY": "{name} suit le temps sur cette tâche. Arrêtez d’abord le minuteur.",
+		"TRACKED_BY_YOU": "Vous suivez le temps sur cette tâche. Arrêtez d’abord votre minuteur.",
+		"TRACKED_BY_TEAMMATE": "Un membre de l’équipe suit le temps sur cette tâche. Arrêtez d’abord le minuteur.",
 		"DELETED_BY": "Supprimée par {name} · {date}",
 		"DELETED_AT": "Supprimée {date}",
 		"LOAD_MORE": "Charger plus ({shown} sur {total})",

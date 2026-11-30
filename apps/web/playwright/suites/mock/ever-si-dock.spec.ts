@@ -40,7 +40,28 @@ async function boxOf(locator: Locator) {
 const centerX = (box: { x: number; width: number }) => box.x + box.width / 2;
 const centerY = (box: { y: number; height: number }) => box.y + box.height / 2;
 
+/*
+ * Before any choice Ever SI is docked open on a desktop screen (owner, 2026-11-28). `app()` starts every visit from a
+ * person who has closed it (`EverSiStart` in `playwright/helpers.ts`), so the tests that walk from the collapsed size
+ * start there; the two about the first visit ask for empty storage with `everSi: 'first-visit'`.
+ */
 test.describe('Ever SI: collapsed, docked, full page', () => {
+	test('a first sign-in: docked at its standard width, the sidebar on its left and the home page on its right', async ({
+		app
+	}) => {
+		const page = await app('/', { everSi: 'first-visit' });
+
+		const panel = panelOf(page);
+		await expect(panel).toBeVisible();
+		await expect(openButtonOf(page)).toHaveCount(0);
+		const panelBox = await boxOf(panel);
+		const sidebar = await boxOf(page.locator('[data-sidebar="sidebar"]').first());
+		const pagePanel = await boxOf(page.locator('main').first());
+		expect(Math.round(panelBox.width), 'the standard width').toBe(384);
+		expect(panelBox.x, 'right of the sidebar').toBeGreaterThanOrEqual(sidebar.x + sidebar.width - 1);
+		expect(pagePanel.x, 'the home page on its right').toBeGreaterThanOrEqual(panelBox.x + panelBox.width - 1);
+	});
+
 	test('collapsed: the menu has no Ever SI row, and the button sits on the sidebar edge', async ({ app }) => {
 		const page = await app('/team/tasks');
 
@@ -135,7 +156,7 @@ test.describe('Ever SI: collapsed, docked, full page', () => {
 
 	test('expanded: reached without the panel, leaving it by a sidebar link still shows the panel', async ({ app }) => {
 		// A bookmark or the command palette: the panel was never opened in this browser.
-		const page = await app('/assistant');
+		const page = await app('/assistant', { everSi: 'first-visit' });
 		await expect(page.getByRole('button', { name: DOCK })).toBeVisible();
 
 		await page.locator('[data-sidebar="sidebar"]').getByRole('link', { name: 'Calendar', exact: true }).click();

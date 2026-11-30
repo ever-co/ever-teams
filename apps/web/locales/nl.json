@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "Epics maken/sluiten",
 			"ISSUE_CREATE_CLOSE": "Probleem maken/sluiten",
 			"ISSUE_ASSIGN_UNASSIGN": "Probleem toewijzen/intrekken",
+			"TASKS_CREATE_EDIT": "Taken maken en bewerken",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "Epics en problemen schatten, maken en sluiten, problemen toewijzen en intrekken",
 			"INVITE_MEMBERS": "Leden uitnodigen",
 			"REMOVE_MEMBERS": "Leden verwijderen",
 			"HANDLE_REQUESTS": "Verzoeken behandelen",
@@ -3481,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "Terug naar team",
 		"PUBLIC_TEAM": "Openbaar team",
+		"LOAD_ERROR_TITLE": "Het team kon niet worden geladen",
+		"LOAD_ERROR_MESSAGE": "Controleer je verbinding en probeer het opnieuw.",
 		"PRIVATE_TEAM": "Privéteam",
 		"creation": {
 			"NEW": "Nieuw team maken"
@@ -7507,8 +7511,9 @@
 		"ABOUT_LINK": "Over {appName}"
 	},
 	"timeOverlap": {
-		"TITLE": "Dit verwijdert {duration} geregistreerde tijd",
-		"DESCRIPTION": "{count, plural, one {De tijd overlapt # al geregistreerde invoer. Bij opslaan wordt die invoer volledig verwijderd, niet alleen de gedeelde tijd.} other {De tijd overlapt # al geregistreerde invoeren. Bij opslaan worden die invoeren volledig verwijderd, niet alleen de gedeelde tijd.}}",
+		"TITLE": "Overlappende geregistreerde tijd: {duration}",
+		"DESCRIPTION": "{count, plural, one {De tijd overlapt # bestaande tijdregistratie.} other {De tijd overlapt # bestaande tijdregistraties.}} Bij het opslaan wordt meestal de overlappende tijd verwijderd. Registraties kunnen worden gewist als ze volledig binnen de nieuwe periode vallen of als er te weinig geregistreerde tijd overblijft.",
+		"ENTRY_OVERLAPPING": "{when} · {duration} overlap",
 		"ENTRY_REMOVED": "{when} · {duration} wordt verwijderd",
 		"RUNNING_SINCE": "Loopt sinds {start}",
 		"NO_TASK": "Geen taak",
@@ -7558,6 +7563,11 @@
 		"NO_LONGER_IN_TRASH": "‘{title}’ staat niet meer in de prullenbak: de taak is intussen teruggezet of verwijderd. De lijst is bijgewerkt.",
 		"STILL_LINKED": "‘{title}’ blijft in de prullenbak: andere taken of kernresultaten zijn er nog aan gekoppeld. Verwijder eerst die koppelingen.",
 		"DELETE_FAILED": "De taak is niet verwijderd. Probeer het opnieuw.",
+		"MOVED_TO_TRASH": "‘{title}’ is naar de prullenbak verplaatst",
+		"OPEN_TRASH": "Prullenbak openen",
+		"TRACKED_BY": "{name} registreert tijd op deze taak. Stop eerst de timer.",
+		"TRACKED_BY_YOU": "Je registreert tijd op deze taak. Stop eerst je timer.",
+		"TRACKED_BY_TEAMMATE": "Een teamlid registreert tijd op deze taak. Stop eerst de timer.",
 		"DELETED_BY": "Verwijderd door {name} · {date}",
 		"DELETED_AT": "Verwijderd {date}",
 		"LOAD_MORE": "Meer laden ({shown} van {total})",

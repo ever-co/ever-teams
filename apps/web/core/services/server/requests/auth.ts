@@ -68,12 +68,21 @@ export function signInEmailPasswordRequest(email: string, password: string) {
 	});
 }
 
-export function signWithSocialLoginsRequest(provider: EProvider, token: string) {
+/**
+ * @param options `keepsStatusOnError`: a refusal whose body carries no status keeps the answer's HTTP status, so the
+ * route passes it on instead of a 502. The sign-in flow of Auth.js calls it without, as before.
+ */
+export function signWithSocialLoginsRequest(
+	provider: EProvider,
+	token: string,
+	options: { keepsStatusOnError?: boolean } = {}
+) {
 	return serverFetch<ISigninEmailConfirmResponse>({
 		path: '/auth/signin.email.social',
 		browserUserAgent: true,
 		method: 'POST',
-		body: { provider, token, includeTeams: true }
+		body: { provider, token, includeTeams: true },
+		keepsStatusOnError: options.keepsStatusOnError
 	});
 }
 
@@ -190,13 +199,18 @@ export const verifyUserEmailByCodeRequest = (data: {
 	});
 };
 
-export const verifyUserEmailByTokenRequest = (data: { token: string; email: string }) => {
+/** @param options `keepsStatusOnError`: as for `signWithSocialLoginsRequest`. */
+export const verifyUserEmailByTokenRequest = (
+	data: { token: string; email: string },
+	options: { keepsStatusOnError?: boolean } = {}
+) => {
 	const { token, email } = data;
 
 	return serverFetch<ISuccessResponse>({
 		path: '/auth/email/verify',
 		method: 'POST',
-		body: { token, email }
+		body: { token, email },
+		keepsStatusOnError: options.keepsStatusOnError
 	});
 };
 

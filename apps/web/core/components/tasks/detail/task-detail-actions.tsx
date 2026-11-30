@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'next-intl';
 import {
 	Calendar,
@@ -24,6 +24,8 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/core/components/common/tooltip';
 import { CreateDailyPlanFormModal } from '@/core/components/features/daily-plan/create-daily-plan-form-modal';
 import { SendTaskToChatDialog } from '@/core/components/pages/chat/send-task-to-chat-dialog';
+import { TaskDeleteFlow } from '@/core/components/tasks/delete/task-delete-flow';
+import { TaskDeleteMenuItem } from '@/core/components/tasks/delete/task-delete-menu-item';
 import { TaskCardTimerButton, TaskTimerController } from '@/core/components/tasks/task-card';
 import { usePlanTaskForDay } from '@/core/hooks/daily-plans/use-plan-task-for-day';
 import { useUserQuery } from '@/core/hooks/queries/user-user.query';
@@ -206,8 +208,14 @@ export function TaskDetailTimerButton({ task }: Readonly<{ task: TTask }>) {
 function TaskDetailMenuItems({
 	task,
 	onPlanSomeDay,
-	onSendToChat
-}: Readonly<{ task: TTask; onPlanSomeDay: () => void; onSendToChat: (() => void) | null }>) {
+	onSendToChat,
+	onDelete
+}: Readonly<{
+	task: TTask;
+	onPlanSomeDay: () => void;
+	onSendToChat: (() => void) | null;
+	onDelete: (task: TTask) => void;
+}>) {
 	const t = useTranslations();
 	const { data: user } = useUserQuery();
 	const { copyText, copyTaskLink, copyTaskId, makeCopy } = useTaskMenuActions();
@@ -277,16 +285,42 @@ function TaskDetailMenuItems({
 				<Copy />
 				{t('common.MAKE_A_COPY')}
 			</DropdownMenuItem>
+			<TaskDeleteMenuItem task={task} onDelete={onDelete} />
 		</>
 	);
 }
 
-export function TaskDetailActionsMenu({ task }: Readonly<{ task: TTask }>) {
+/**
+ * `onDeleted`: where the host goes once its task is deleted (the page goes back, the drawer closes). It runs only
+ * while the host still shows that task: the person may have moved to another one while the delete was on its way.
+ */
+export function TaskDetailActionsMenu({ task, onDeleted }: Readonly<{ task: TTask; onDeleted?: () => void }>) {
 	const t = useTranslations();
 	const { data: user } = useUserQuery();
 	const [isOpen, setIsOpen] = useState(false);
 	const [isPlanning, setIsPlanning] = useState(false);
 	const [isSendingToChat, setIsSendingToChat] = useState(false);
+	const [deleting, setDeleting] = useState<TTask | null>(null);
+	const shownTaskIdRef = useRef(task.id);
+	const isMountedRef = useRef(false);
+
+	useEffect(() => {
+		shownTaskIdRef.current = task.id;
+	}, [task.id]);
+
+	useEffect(() => {
+		isMountedRef.current = true;
+		return () => {
+			isMountedRef.current = false;
+		};
+	}, []);
+
+	const leaveDeletedTask = (deletedTaskId: string) => {
+		const isStillShown = isMountedRef.current && shownTaskIdRef.current === deletedTaskId;
+		if (isStillShown) {
+			onDeleted?.();
+		}
+	};
 	const employeeId = user?.employee?.id ?? user?.employeeId ?? '';
 	const chatEnabled = isChatEnabled();
 	return (
@@ -301,6 +335,7 @@ export function TaskDetailActionsMenu({ task }: Readonly<{ task: TTask }>) {
 							task={task}
 							onPlanSomeDay={() => setIsPlanning(true)}
 							onSendToChat={chatEnabled ? () => setIsSendingToChat(true) : null}
+							onDelete={setDeleting}
 						/>
 					)}
 				</DropdownMenuContent>
@@ -316,6 +351,13 @@ export function TaskDetailActionsMenu({ task }: Readonly<{ task: TTask }>) {
 				/>
 			)}
 			{isSendingToChat && <SendTaskToChatDialog task={task} onClose={() => setIsSendingToChat(false)} />}
+			{deleting && (
+				<TaskDeleteFlow
+					task={deleting}
+					onClose={() => setDeleting(null)}
+					onDeleted={() => leaveDeletedTask(deleting.id)}
+				/>
+			)}
 		</>
 	);
 }

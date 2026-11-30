@@ -333,6 +333,8 @@ export const en = {
 			EPICS_CREATE_CLOSE: 'Epics Create/Close',
 			ISSUE_CREATE_CLOSE: 'Issue Create/Close',
 			ISSUE_ASSIGN_UNASSIGN: 'Issue Assign/Unassign',
+			TASKS_CREATE_EDIT: 'Create and edit tasks',
+			TASKS_CREATE_EDIT_DESCRIPTION: 'Estimate, create and close epics and issues, assign and unassign issues',
 			INVITE_MEMBERS: 'Invite members',
 			REMOVE_MEMBERS: 'Remove members',
 			HANDLE_REQUESTS: 'Handle requests',

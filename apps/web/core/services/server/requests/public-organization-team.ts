@@ -56,6 +56,8 @@ function publicTeamRequest(profileLink: string, teamId: string, relations: strin
 
 	return serverFetch<IOrganizationTeam>({
 		path: `/public/team/${encodeURIComponent(profileLink)}/${encodeURIComponent(teamId)}?${queries.toString()}`,
-		method: 'GET'
+		method: 'GET',
+		// A refusal whose body carries no status keeps the answer's, so the route passes it on instead of a 502
+		keepsStatusOnError: true
 	});
 }

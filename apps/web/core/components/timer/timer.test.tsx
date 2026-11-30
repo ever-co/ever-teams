@@ -219,3 +219,37 @@ describe('the round controls of a timer', () => {
 		expect(runMenu.classList).not.toContain('max-sm:hidden');
 	});
 });
+
+/** A width class that fixes the clock's box whatever its digits need (`w-[6.75rem]`, `sm:w-[9.5rem]`). */
+const FIXED_WIDTH_CLASS = /^([a-z]+:)?w-\[/;
+
+describe('the clock of a timer (#5702)', () => {
+	it.each([
+		['home', () => <Timer />],
+		['profile', () => <Timer compact />]
+	])('never makes the %s clock narrower than its digits', (_name, timer) => {
+		renderTimerWith(timer(), desktopRunElsewhere);
+
+		const clock = screen.getByRole('heading', { level: 3 });
+		const fixedWidths = Array.from(clock.classList).filter((name) => FIXED_WIDTH_CLASS.test(name));
+
+		expect(fixedWidths).toEqual([]);
+		expect(clock.classList).toContain('whitespace-nowrap');
+	});
+
+	it.each([
+		['home', () => <Timer />],
+		['profile', () => <Timer compact />]
+	])("keeps the %s clock's column from shrinking under its source glyph and the buttons", (_name, timer) => {
+		renderTimerWith(timer(), desktopRunElsewhere);
+
+		const clock = screen.getByRole('heading', { level: 3 });
+		const column = clock.parentElement as HTMLElement;
+		const clockAndGlyph = column.parentElement as HTMLElement;
+
+		expect(column.classList).toContain('shrink-0');
+		expect(column.classList).not.toContain('min-w-0');
+		expect(clockAndGlyph.classList).toContain('shrink-0');
+		expect(clockAndGlyph.classList).not.toContain('min-w-0');
+	});
+});

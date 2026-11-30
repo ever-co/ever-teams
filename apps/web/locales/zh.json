@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "史诗创建/关闭",
 			"ISSUE_CREATE_CLOSE": "议题创建/关闭",
 			"ISSUE_ASSIGN_UNASSIGN": "议题分配/取消分配",
+			"TASKS_CREATE_EDIT": "创建和编辑任务",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "估算、创建和关闭史诗与议题，分配和取消分配议题",
 			"INVITE_MEMBERS": "邀请成员",
 			"REMOVE_MEMBERS": "移除成员",
 			"HANDLE_REQUESTS": "处理请求",
@@ -3481,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "返回团队",
 		"PUBLIC_TEAM": "公开团队",
+		"LOAD_ERROR_TITLE": "无法加载团队",
+		"LOAD_ERROR_MESSAGE": "请检查网络连接，然后重试。",
 		"PRIVATE_TEAM": "私密团队",
 		"creation": {
 			"NEW": "创建新团队"
@@ -7507,8 +7511,9 @@
 		"ABOUT_LINK": "关于 {appName}"
 	},
 	"timeOverlap": {
-		"TITLE": "这将删除 {duration} 的已记录时间",
-		"DESCRIPTION": "{count, plural, other {该时间与 # 条已记录的条目重叠。保存后，这些条目将被整条删除，而不仅仅是重叠的时间。}}",
+		"TITLE": "已记录时间的重叠部分：{duration}",
+		"DESCRIPTION": "{count, plural, other {该时间与 # 条已有时间记录重叠。}} 保存时通常会删除重叠的时间。如果一条记录完全处于新时间段内，或剩余时间太短，则可能被整条删除。",
+		"ENTRY_OVERLAPPING": "{when} · 重叠 {duration}",
 		"ENTRY_REMOVED": "{when} · 将删除 {duration}",
 		"RUNNING_SINCE": "自 {start} 起进行中",
 		"NO_TASK": "无任务",
@@ -7558,6 +7563,11 @@
 		"NO_LONGER_IN_TRASH": "“{title}”已不在回收站中：它已被恢复或删除。列表已刷新。",
 		"STILL_LINKED": "“{title}”仍在回收站中：仍有其他任务或关键结果与它关联。请先移除这些关联。",
 		"DELETE_FAILED": "任务未删除，请重试。",
+		"MOVED_TO_TRASH": "“{title}”已移至回收站",
+		"OPEN_TRASH": "打开回收站",
+		"TRACKED_BY": "{name} 正在为此任务计时。请先停止计时器。",
+		"TRACKED_BY_YOU": "你正在为此任务计时。请先停止你的计时器。",
+		"TRACKED_BY_TEAMMATE": "一位团队成员正在为此任务计时。请先停止计时器。",
 		"DELETED_BY": "由 {name} 删除 · {date}",
 		"DELETED_AT": "删除于 {date}",
 		"LOAD_MORE": "加载更多（{shown}/{total}）",

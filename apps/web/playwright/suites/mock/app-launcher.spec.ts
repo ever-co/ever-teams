@@ -145,6 +145,15 @@ test.describe('the App Launcher', () => {
 		const rail = page.getByRole('navigation', { name: 'App Launcher' });
 		await expect(rail).toBeVisible();
 		expect(await rail.locator('a[target], a[rel]').count()).toBe(0);
+		// One Ever figure: the rail starts with the turning mark, a link to Ever Platform, and the sidebar has none.
+		const mark = rail.getByRole('link').first();
+		await expect(mark).toHaveAccessibleName('Ever Platform');
+		await expect(mark).toHaveAttribute('href', LINKS.platform);
+		expect(await mark.locator('svg').evaluate((element) => getComputedStyle(element).animationName)).not.toBe(
+			'none'
+		);
+		await expect(rail.getByRole('link', { name: 'Ever Platform', exact: true })).toHaveCount(1);
+		await expect(page.locator('[data-sidebar="header"] svg[viewBox="0 0 40 42"]')).toHaveCount(0);
 		const add = rail.getByRole('link', { name: 'Add your own apps in Ever Platform' });
 		await expect(add).toHaveAttribute('href', ADD_URL);
 		await expect(rail.getByRole('link').last()).toHaveAttribute('href', ADD_URL);

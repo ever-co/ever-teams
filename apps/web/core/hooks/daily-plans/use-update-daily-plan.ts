@@ -5,7 +5,8 @@ import { useCallback } from 'react';
 import { useAtomValue } from 'jotai';
 import { useTranslations, type DottedLanguageObjectStringPaths } from 'next-intl';
 import { toast } from 'sonner';
-import { dailyPlanService, taskService } from '@/core/services/client/api';
+import { dailyPlanService } from '@/core/services/client/api';
+import { addTaskAssignee } from '@/core/services/client/api/tasks/add-task-assignee';
 import {
 	IDailyPlanTasksUpdate,
 	IRemoveTaskFromManyPlansRequest
@@ -98,24 +99,8 @@ export function useUpdateDailyPlan({ handlesOwnError = false }: UseUpdateDailyPl
 						// Get employee object from activeTeam.members
 						const employee = activeTeam?.members?.find((m) => m.employeeId === requestEmployeeId);
 						if (employee && employee.employeeId) {
-							// PUT /tasks/:id replaces the whole task, so build the payload from a fresh read:
-							// the cached copy can predate a teammate's edit and would send the old values back.
-							// The task is read by its id, so one the list has not loaded yet is assigned too (#5714).
-							const freshTask = await taskService.getTaskById(taskId);
-							// Add employee to task members (deduplicate by userId for idempotence)
-							const existingMembers = freshTask.members ?? [];
-							const memberExists = existingMembers.some(
-								(m) => m.id === requestEmployeeId || m.userId === employee.user?.id
-							);
-
-							if (!memberExists) {
-								const updatedMembers = [...existingMembers, employee];
-								// Update task via taskService (will trigger invalidation)
-								await taskService.updateTask({
-									taskId: freshTask.id,
-									data: { ...freshTask, members: updatedMembers as any } // Type assertion needed due to Zod lazy schema
-								});
-							}
+							// One assignee added, the others left as they are: two plans taking the task at once keep both (#5771)
+							await addTaskAssignee(taskId, employee);
 						}
 					}
 				}

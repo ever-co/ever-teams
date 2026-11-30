@@ -97,6 +97,14 @@ describe('the App Launcher sections', () => {
 		expect(teams?.isShown).toBe(true);
 	});
 
+	it('leaves Ever Platform off the rail, pinned or not: the Ever mark at its top stands for it', () => {
+		const pinned = withPinned(DEFAULTS, 'ever:platform', true);
+
+		expect(railItems(APPS, DEFAULTS).map((item) => item.key)).not.toContain('ever:platform');
+		expect(railItems(APPS, pinned).map((item) => item.key)).not.toContain('ever:platform');
+		expect(panelSections(APPS, pinned)[0].items.map((item) => item.key)).toEqual(['ever:platform']);
+	});
+
 	it('puts pinned apps first on the rail', () => {
 		const preferences = withPinned(DEFAULTS, 'ever:gauzy', true);
 

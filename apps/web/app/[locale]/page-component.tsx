@@ -30,7 +30,7 @@ import TeamInvitationsSkeleton from '@/core/components/common/skeleton/team-invi
 import TeamNotificationsSkeleton from '@/core/components/common/skeleton/team-notifications-skeleton';
 import UnverifiedEmailSkeleton from '@/core/components/common/skeleton/unverified-email-skeleton';
 import { TaskTimerSectionSkeleton } from '@/core/components/common/skeleton/task-timer-section-skeleton';
-import { TaskTimerSection } from '@/core/components/pages/dashboard/task-timer-section';
+import { TASK_BLOCK_ROOM_CLASS_NAME, TaskTimerSection } from '@/core/components/pages/dashboard/task-timer-section';
 import { TeamMemberHeaderSkeleton } from '@/core/components/common/skeleton/team-member-header-skeleton';
 import { NoTeamSkeleton } from '@/core/components/common/skeleton/no-team-skeleton';
 import { HomePageSkeleton } from '@/core/components/pages/teams/team/home-page-skeleton';
@@ -106,7 +106,7 @@ function MainPage() {
 					}
 					mainHeaderSlot={
 						<div>
-							<div className="px-4">
+							<div className={clsxm('px-4', TASK_BLOCK_ROOM_CLASS_NAME)}>
 								{showsTeamParts && (
 									<div className="flex flex-wrap items-center justify-between gap-3 py-3">
 										<TeamLiveSummary />

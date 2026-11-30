@@ -7,7 +7,8 @@ import { AppSwitcherMenu } from './app-switcher-menu';
 
 /**
  * The Ever mark at the head of the sidebar (spec A2). Where the App Launcher sits in the sidebar, the mark opens it;
- * where it sits in the top bar or the rail, the mark stays, plain. The rail is not drawn on phones, so its users
+ * where it sits in the top bar, the mark stays, plain. Where it sits in the rail, the rail's top item is the mark and
+ * the sidebar shows none (owner, 2026-11-28: one Ever figure, not two). The rail is not drawn on phones, so its users
  * find the launcher here, in the sidebar sheet. A deployment that links no other app shows no mark at all.
  */
 export function SidebarAppSwitcher() {
@@ -15,9 +16,10 @@ export function SidebarAppSwitcher() {
 	const placement = useAppSwitcherPlacement();
 	const isSidebarPicked = placement === 'sidebar';
 	const isRailOnPhone = placement === 'rail' && isMobile;
+	const isRailDrawn = placement === 'rail' && !isMobile;
 	const opensLauncher = isSidebarPicked || isRailOnPhone;
 
-	if (placement === null) {
+	if (placement === null || isRailDrawn) {
 		return null;
 	}
 
