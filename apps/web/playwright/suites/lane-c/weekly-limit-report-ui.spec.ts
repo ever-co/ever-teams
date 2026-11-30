@@ -1812,14 +1812,14 @@ test.describe('lane-c · Reports › Weekly limit: what a manager sees and what 
 			}),
 			'a one-day period does not get dashboard.weeklyLimit.EMPTY_DAY'
 		).toBeVisible();
-		expect(
-			await allTextsOf(page.getByRole('columnheader')),
-			'a one-day period does not render exactly its own column'
-		).toEqual(headerTextsOf([dayColumnTextOf(localDay(0))]));
+		const dayColumns = section.getByRole('columnheader');
+		await expect
+			.poll(() => allTextsOf(dayColumns), { message: 'the report shows exactly the selected day' })
+			.toEqual(headerTextsOf([dayColumnTextOf(todayPeriod.from)]));
 		report('one-day-period', {
 			queries: calls.map((call) => `${call.params.startDate} → ${call.params.endDate}`),
 			meta: await textOf(pageMeta(page)),
-			columns: await allTextsOf(page.getByRole('columnheader')),
+			columns: await allTextsOf(dayColumns),
 			paragraphs: await allTextsOf(heatmapSection(page, L.HEATMAP_TITLE_DAYS).locator('p'))
 		});
 	});
