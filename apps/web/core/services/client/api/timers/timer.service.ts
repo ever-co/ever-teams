@@ -5,6 +5,7 @@ import qs from 'qs';
 import { APIService, getFallbackAPI } from '../../api.service';
 
 import { getActiveTaskIdCookie } from '@/core/lib/helpers/cookies';
+import { noteTimerStopped } from '@/core/lib/utils/fresh-user-read';
 import { getTodayPlanDay } from '@/core/lib/helpers/daily-plan-day';
 import {
 	isSentTimeSlotHeld,
@@ -201,7 +202,8 @@ class TimerService extends APIService {
 		startedAt,
 		stoppedAt,
 		description,
-		timeLogId
+		timeLogId,
+		taskId: runTaskId
 	}: {
 		source: ETimeLogSource;
 		startedAt?: Date | string;
@@ -212,8 +214,13 @@ class TimerService extends APIService {
 		 * when another log is the running one by then. A stop that names none ends whatever runs, as before.
 		 */
 		timeLogId?: string;
+		/**
+		 * The task of the run the stop ends. This browser's own active task may be another one, picked here before
+		 * the run started elsewhere (#5696); a stop that names none sends that active task, as before.
+		 */
+		taskId?: string;
 	}) => {
-		const taskId = getActiveTaskIdCookie();
+		const taskId = runTaskId || getActiveTaskIdCookie();
 		const notesField = notesFieldOf(description);
 		const range = { ...(startedAt ? { startedAt } : {}), ...(stoppedAt ? { stoppedAt } : {}) };
 		const namedLog = timeLogId ? { timeLogId } : {};
@@ -234,12 +241,17 @@ class TimerService extends APIService {
 		}
 
 		const api = await getFallbackAPI();
-		return api.post<ITimerStatus>(`/timer/stop?${getTodayRangeQuery()}`, {
+		const stopped = await api.post<ITimerStatus>(`/timer/stop?${getTodayRangeQuery()}`, {
 			source,
+			...(runTaskId ? { taskId: runTaskId } : {}),
 			...range,
 			...namedLog,
 			...notesField
 		});
+		// The user read that follows asks for a session check made anew, whichever instance of this app's server
+		// answers it: one that did not take the stop may still keep the person as tracking (#5684)
+		noteTimerStopped();
+		return stopped;
 	};
 
 	/** The route that moves the running timer's start: Gauzy's in direct mode, this app's proxy otherwise. */

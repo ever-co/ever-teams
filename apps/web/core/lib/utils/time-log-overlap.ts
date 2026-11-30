@@ -1,3 +1,4 @@
+// cspell:ignore slotless subsecond
 import { durationPartsOf } from '@/core/lib/utils/dashboard-figures';
 
 const MS_PER_SECOND = 1000;
@@ -23,7 +24,7 @@ export interface OverlappedEntry {
 	start: Date;
 	end: Date;
 	isRunning: boolean;
-	/** The entry's whole duration, from its start to its end: the API removes an overlapped entry whole. */
+	/** Shared seconds, including fractions, counted once; a running entry cannot be removed. */
 	removedSeconds: number;
 	taskTitle: string | null;
 	projectName: string | null;
@@ -53,7 +54,7 @@ function parsedDateOf(value: string | null | undefined): Date | null {
 	return date;
 }
 
-/** A running log has no final end yet: the API keeps moving it, so it counts up to now. */
+/** A running log has no final end: use now to identify conflicts, not to count removable time. */
 function endOfLog(log: OverlapCandidateLog, start: Date, now: Date): Date {
 	const stoppedAt = parsedDateOf(log.stoppedAt);
 	const isRunning = log.isRunning === true;
@@ -68,7 +69,7 @@ function endOfLog(log: OverlapCandidateLog, start: Date, now: Date): Date {
 
 /**
  * Whether the lookup returned an entry whose time cannot be read: no start, or stopped without an end. The API
- * still removes such an entry, but the warning could neither place nor count it, so the check must not pass it by.
+ * may alter such an entry, but the warning could neither place nor count it, so the check must not pass it by.
  */
 export function hasUnreadableInterval(log: OverlapCandidateLog): boolean {
 	if (!parsedDateOf(log.startedAt)) {
@@ -89,8 +90,8 @@ export function sharesTimeWith(period: TimePeriod, start: Date, end: Date): bool
 }
 
 /**
- * Whether two of the periods saved together share time. The API would remove the one saved first when it saves
- * the other, and the lookup cannot warn about it: neither is recorded yet when it asks.
+ * Whether two periods saved together share time. Saving the second would cut shared time from the first,
+ * and the lookup cannot warn about it: neither is recorded yet when it asks.
  */
 export function periodsOverlapEachOther(periods: ReadonlyArray<TimePeriod>): boolean {
 	return periods.some((period, index) =>
@@ -104,17 +105,30 @@ function overlappedEntryOf(log: OverlapCandidateLog, periods: ReadonlyArray<Time
 		return null;
 	}
 	const end = endOfLog(log, start, now);
-	const isOverlapped = periods.some((period) => sharesTimeWith(period, start, end));
-	if (!isOverlapped) {
+	const intersections = periods
+		.map((period) => ({
+			start: Math.max(period.start.getTime(), start.getTime()),
+			end: Math.min(period.end.getTime(), end.getTime())
+		}))
+		.filter((interval) => interval.end > interval.start)
+		.sort((first, second) => first.start - second.start);
+	if (intersections.length === 0) {
 		return null;
 	}
-	const wholeDurationMs = end.getTime() - start.getTime();
+	// Only add the part not already counted by an earlier interval (including contained or repeated periods).
+	let removedMs = 0;
+	let countedUntil = start.getTime();
+	for (const interval of intersections) {
+		removedMs += Math.max(0, interval.end - Math.max(interval.start, countedUntil));
+		countedUntil = Math.max(countedUntil, interval.end);
+	}
 	const entry: OverlappedEntry = {
 		id: log.id,
 		start,
 		end,
 		isRunning: log.isRunning === true,
-		removedSeconds: Math.round(wholeDurationMs / MS_PER_SECOND),
+		// Keep running conflicts in the summary so the existing guard refuses them, never offers a save.
+		removedSeconds: log.isRunning === true ? 0 : removedMs / MS_PER_SECOND,
 		taskTitle: log.task?.title ?? null,
 		projectName: log.project?.name ?? null
 	};
@@ -122,10 +136,24 @@ function overlappedEntryOf(log: OverlapCandidateLog, periods: ReadonlyArray<Time
 }
 
 /**
- * What saving the periods would remove. The API removes every other entry of the member that a manual interval
- * overlaps, whole, and not only the time they share: its cleanup deletes all the time slots of an overlapped
- * entry, then the entry itself. A 1h 54m entry overlapped for 37 minutes is gone entirely. So an overlapped entry
- * counts for its whole duration, once, whichever period lookup returned it.
+ * Whether saving deletes the entry itself, not only part of it. The API deletes a stopped entry the new time covers
+ * end to end, and one left with less than a second (it counts the remaining duration in whole seconds). A running
+ * entry never counts: the guard refuses to save over it.
+ */
+export function isRemovedWhole(entry: OverlappedEntry): boolean {
+	if (entry.isRunning) {
+		return false;
+	}
+	const wholeMs = entry.end.getTime() - entry.start.getTime();
+	const sharedMs = Math.round(entry.removedSeconds * MS_PER_SECOND);
+	return wholeMs - sharedMs < MS_PER_SECOND;
+}
+
+/**
+ * Shared time across the submitted periods. Normally the API cuts this time from stopped, slot-backed entries,
+ * keeping the rest (splitting when necessary). This is not a cleanup preview: slotless entries can be kept, and
+ * a cut can delete a subsecond or slotless remainder. Count the union once per log ID, whichever lookup returned
+ * it. Running entries remain identifiable so the guard can refuse the save; they are not counted as removed.
  */
 export function overlapSummaryOf({ periods, logs, ignoredLogId, now }: OverlapSummaryInput): OverlapSummary {
 	const seenLogIds = new Set<string>();
@@ -143,18 +171,21 @@ export function overlapSummaryOf({ periods, logs, ignoredLogId, now }: OverlapSu
 		}
 	}
 	entries.sort((first, second) => first.start.getTime() - second.start.getTime());
-	let totalSeconds = 0;
+	// Sum integer milliseconds before converting to seconds to avoid floating-point errors at minute boundaries.
+	let totalMs = 0;
 	for (const entry of entries) {
-		totalSeconds += entry.removedSeconds;
+		totalMs += Math.round(entry.removedSeconds * MS_PER_SECOND);
 	}
-	return { totalSeconds, entries };
+	return { totalSeconds: totalMs / MS_PER_SECOND, entries };
 }
 
-/** `37m`, `1h`, `1h 5m`. Anything under a minute still reads `1m`: it is time that would be removed. */
+/** Keep the usual hour/minute display, but show seconds for short overlaps instead of calling each one a minute. */
 export function formatOverlapDuration(seconds: number): string {
+	if (seconds < SECONDS_PER_MINUTE) {
+		return `${Math.round(seconds * MS_PER_SECOND) / MS_PER_SECOND}s`;
+	}
 	const wholeMinutes = Math.round(seconds / SECONDS_PER_MINUTE);
-	const shownMinutes = Math.max(1, wholeMinutes);
-	const { hours, minutes } = durationPartsOf(shownMinutes * SECONDS_PER_MINUTE);
+	const { hours, minutes } = durationPartsOf(wholeMinutes * SECONDS_PER_MINUTE);
 	if (hours === 0) {
 		return `${minutes}m`;
 	}

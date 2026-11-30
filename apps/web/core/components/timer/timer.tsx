@@ -56,12 +56,16 @@ function useHydrated() {
 /**
  * Below sm the clock steps down to the design system's timer size on the same line height, so the start button and
  * its two toggles keep their 44px in the phone's pane and the pane keeps its height.
+ * The clock is never narrower than its digits, so the source glyph and the round buttons beside it never cover one
+ * (#5702). From lg its minimum keeps the row still when the fraction of a second appears. Below lg the clock takes
+ * only its digits' width: a tablet's pane has no room to spare, and a phone hides the fraction, its three faces
+ * (stopped, running, break) being as wide as each other.
  */
 const CLOCK_CLASS_NAME =
-	'w-[6.75rem] text-2xl leading-9 font-semibold tabular-nums sm:w-[9.5rem] sm:text-3xl lg:text-start';
+	'whitespace-nowrap text-2xl leading-9 font-semibold tabular-nums sm:text-3xl lg:min-w-[9.5rem] lg:text-start';
 
 /** The profile's figures row sets the timer beside 15px values: a clock at the size of a figure, not a headline. */
-const COMPACT_CLOCK_CLASS_NAME = 'w-[6.5rem] text-xl font-semibold tabular-nums lg:text-start';
+const COMPACT_CLOCK_CLASS_NAME = 'min-w-[6.5rem] whitespace-nowrap text-xl font-semibold tabular-nums lg:text-start';
 
 const RUNNING_FRACTION_CLASS_NAME = 'text-sm font-normal text-muted-foreground';
 
@@ -276,7 +280,9 @@ export function Timer({ className, showTimerButton = true, compact = false }: IC
 	const backToWorkLabel = isOnBreak ? t('breaks.BACK_TO_WORK') : undefined;
 
 	return (
-		<div className={clsxm('flex min-w-[260px] flex-row items-center justify-between gap-4 p-2', className)}>
+		<div
+			className={clsxm('flex min-w-[260px] flex-row items-center justify-between gap-3 p-2 sm:gap-4', className)}
+		>
 			<div className="flex min-w-0 items-center gap-2 lg:gap-4">
 				{showTimerButton && (
 					<TimerEntryToggles
@@ -287,8 +293,8 @@ export function Timer({ className, showTimerButton = true, compact = false }: IC
 						labelsClassName={phoneLabelsClassNameOf(compact)}
 					/>
 				)}
-				<div className="flex min-w-0 items-start gap-2">
-					<div className="flex min-w-0 flex-col">
+				<div className="flex shrink-0 items-start gap-2">
+					<div className="flex shrink-0 flex-col">
 						<Transition
 							show={true}
 							appear={true}
@@ -317,7 +323,7 @@ export function Timer({ className, showTimerButton = true, compact = false }: IC
 							<ActiveTaskProgressBar />
 						)}
 					</div>
-					<div>
+					<div data-timer-source="">
 						{isOnBreak && !breakState.isFromThisApp && (
 							<Tooltip label={t('breaks.ON_BREAK_ELSEWHERE')} placement="bottom-start">
 								<TimerRunningSourceIcon source={timerStatus?.lastLog?.source || ETimeLogSource.TEAMS} />

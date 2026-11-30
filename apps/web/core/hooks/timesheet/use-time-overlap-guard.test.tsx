@@ -1,4 +1,5 @@
 /** @jest-environment jsdom */
+// cspell:ignore subsecond
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
@@ -61,7 +62,7 @@ describe('useTimeOverlapGuard', () => {
 		expect(result.current.hasCheckFailed).toBe(false);
 	});
 
-	it('holds the save and counts the whole entry when the interval overlaps a part of it', async () => {
+	it('holds the save and counts only the shared time when the interval overlaps part of an entry', async () => {
 		mockGetTimeLogConflicts.mockResolvedValue([trackedLog]);
 		const save = jest.fn();
 		const { result } = renderGuard();
@@ -70,9 +71,9 @@ describe('useTimeOverlapGuard', () => {
 
 		expect(save).not.toHaveBeenCalled();
 		expect(result.current.isConfirmOpen).toBe(true);
-		expect(result.current.summary.totalSeconds).toBe(114 * 60);
+		expect(result.current.summary.totalSeconds).toBe(37 * 60);
 		expect(result.current.summary.entries.map((entry) => entry.id)).toEqual(['tracked']);
-		expect(result.current.summary.entries[0].removedSeconds).toBe(114 * 60);
+		expect(result.current.summary.entries[0].removedSeconds).toBe(37 * 60);
 	});
 
 	it('refuses an overlap instead of asking, for a save that may remove no entry', async () => {
@@ -91,6 +92,42 @@ describe('useTimeOverlapGuard', () => {
 		);
 		expect(save).not.toHaveBeenCalled();
 		expect(result.current.isConfirmOpen).toBe(false);
+	});
+
+	it('still refuses a copied entry with a positive subsecond conflict', async () => {
+		const subsecondPeriod = { start: at('18:53'), end: new Date('2026-11-10T18:53:00.400Z') };
+		mockGetTimeLogConflicts.mockResolvedValue([trackedLog]);
+		const save = jest.fn();
+		const refuseOverlap = jest.fn();
+		const { result } = renderGuard();
+
+		await act(() =>
+			result.current.saveAfterCheck({ employeeId: 'employee-a', periods: [subsecondPeriod], save, refuseOverlap })
+		);
+		act(() => result.current.confirm());
+
+		expect(refuseOverlap).toHaveBeenCalledWith(
+			expect.objectContaining({ totalSeconds: 0.4, entries: [expect.objectContaining({ id: 'tracked' })] })
+		);
+		expect(save).not.toHaveBeenCalled();
+		expect(result.current.isConfirmOpen).toBe(false);
+	});
+
+	it('refuses a running timer even when the shared time is less than one second', async () => {
+		const now = Date.now();
+		const subsecondPeriod = { start: new Date(now - 1400), end: new Date(now - 1000) };
+		mockGetTimeLogConflicts.mockResolvedValue([
+			{ id: 'running', startedAt: new Date(now - 2000).toISOString(), stoppedAt: null, isRunning: true }
+		]);
+		const save = jest.fn();
+		const { result } = renderGuard();
+
+		await act(() => result.current.saveAfterCheck({ employeeId: 'employee-a', periods: [subsecondPeriod], save }));
+		act(() => result.current.confirm());
+
+		expect(result.current.isOverRunningTimer).toBe(true);
+		expect(result.current.isConfirmOpen).toBe(false);
+		expect(save).not.toHaveBeenCalled();
 	});
 
 	it('saves once the member confirms, and only once', async () => {

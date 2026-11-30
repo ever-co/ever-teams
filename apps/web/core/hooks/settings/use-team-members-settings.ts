@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { toast } from 'sonner';
 import { useTranslations, type DottedLanguageObjectStringPaths } from 'next-intl';
 import { activeTeamState, isTeamManagerMember, organizationTeamsState } from '@/core/stores';
@@ -24,7 +24,8 @@ import {
 	rosterWithRole,
 	teamRosterOf,
 	teamsWithRenamedMember,
-	type TeamRole
+	type TeamRole,
+	type TeamRoster
 } from '@/core/lib/utils/settings-team';
 import {
 	assignableWorkspaceRolesOf,
@@ -121,6 +122,30 @@ function roleOf(member: TOrganizationTeamEmployee): TeamRole {
 	return 'member';
 }
 
+/**
+ * The roster to send for a role change: the team as last read, with every role chosen on this page that the read
+ * does not show yet. A change sent while an earlier one is unanswered carries that one too; built from the read
+ * alone, it put the earlier member back and the server dropped their change while their row said "Manager".
+ */
+export function rosterWithChosenRoles(
+	members: readonly TOrganizationTeamEmployee[],
+	chosenRoles: Overrides<TeamRole>
+): TeamRoster {
+	let roster = teamRosterOf(members, isTeamManagerMember);
+	for (const [rowId, role] of Object.entries(chosenRoles)) {
+		const member = members.find((candidate) => candidate.id === rowId);
+		if (!member) {
+			continue;
+		}
+		const employeeId = employeeIdOf(member);
+		if (!employeeId) {
+			continue;
+		}
+		roster = rosterWithRole(roster, employeeId, role);
+	}
+	return roster;
+}
+
 function isTrackingEnabledOf(member: TOrganizationTeamEmployee): boolean {
 	return canMemberTrackTime(member);
 }
@@ -200,6 +225,7 @@ export function useTeamMembersSettings() {
 	const { data: user } = useUserQuery();
 	const activeTeam = useAtomValue(activeTeamState);
 	const setTeams = useSetAtom(organizationTeamsState);
+	const store = useStore();
 	const getActiveTeam = useGetActiveTeam();
 	const { editOrganizationTeam } = useEditOrganizationTeam({ toastOnError: false });
 	const { deleteEmployeeFromTasks } = useDeleteTask();
@@ -213,6 +239,10 @@ export function useTeamMembersSettings() {
 	const { roles: workspaceRoles } = useRolesQuery({ enabled: readsWorkspaceRoles(myPermissions) });
 
 	const [roleOverrides, setRoleOverrides] = useState<Overrides<TeamRole>>({});
+	// The same roles, read by a change while the state of an earlier one has not rendered yet
+	const chosenRolesRef = useRef<Overrides<TeamRole>>({});
+	// The team writes of this page, role changes and removals, one after another
+	const roleWritesRef = useRef<Promise<void>>(Promise.resolve());
 	const [trackingOverrides, setTrackingOverrides] = useState<Overrides<boolean>>({});
 	const [workspaceRoleOverrides, setWorkspaceRoleOverrides] = useState<Overrides<string>>({});
 	const [pendingRoles, setPendingRoles] = useState<ReadonlySet<string>>(new Set());
@@ -231,6 +261,10 @@ export function useTeamMembersSettings() {
 		() => ({ userId, permissions: myPermissions, workspaceRoles, assignableRoles, workspaceRoleOverrides }),
 		[assignableRoles, myPermissions, userId, workspaceRoleOverrides, workspaceRoles]
 	);
+
+	useEffect(() => {
+		chosenRolesRef.current = roleOverrides;
+	}, [roleOverrides]);
 
 	useEffect(() => {
 		const memberById = new Map(members.map((member) => [member.id ?? '', member]));
@@ -373,18 +407,21 @@ export function useTeamMembersSettings() {
 		[getActiveTeam]
 	);
 
-	const changeRole = useCallback(
+	const writeChosenRole = useCallback(
 		async (rowId: string, role: TeamRole) => {
-			setRoleOverrides((current) => ({ ...current, [rowId]: role }));
-			setPendingRoles((current) => new Set(current).add(rowId));
 			let name = '';
 			try {
-				const { team, member, employeeId } = findMember(rowId);
+				const { team, member } = findMember(rowId);
 				name = memberNameOf(member);
-				const roster = rosterWithRole(teamRosterOf(team.members ?? [], isTeamManagerMember), employeeId, role);
+				const roster = rosterWithChosenRoles(team.members ?? [], chosenRolesRef.current);
 				await editOrganizationTeam({ ...team, ...roster });
 			} catch (error) {
-				setRoleOverrides((current) => withoutKey(current, rowId));
+				// Taken back only while it is still the row's choice: a later change of the same row stands
+				const isStillChosen = chosenRolesRef.current[rowId] === role;
+				if (isStillChosen) {
+					chosenRolesRef.current = withoutKey(chosenRolesRef.current, rowId);
+					setRoleOverrides((current) => withoutKey(current, rowId));
+				}
 				showFailure('settings.members.ROLE_NOT_SAVED', { name }, error);
 			} finally {
 				setPendingRoles((current) => {
@@ -397,9 +434,23 @@ export function useTeamMembersSettings() {
 		[editOrganizationTeam, findMember, showFailure]
 	);
 
+	const changeRole = useCallback(
+		(rowId: string, role: TeamRole) => {
+			chosenRolesRef.current = { ...chosenRolesRef.current, [rowId]: role };
+			setRoleOverrides((current) => ({ ...current, [rowId]: role }));
+			setPendingRoles((current) => new Set(current).add(rowId));
+			// Role writes go one after another, each roster built once the write before it is answered: a choice the
+			// server refused never rides in a roster sent before its refusal came back
+			const write = roleWritesRef.current.then(() => writeChosenRole(rowId, role));
+			roleWritesRef.current = write;
+			return write;
+		},
+		[writeChosenRole]
+	);
+
 	const removeMember = useCallback(
 		async (rowId: string) => {
-			const { member, employeeId } = findMember(rowId);
+			const { team: selectedTeam, member, employeeId } = findMember(rowId);
 			const name = memberNameOf(member);
 			try {
 				await deleteEmployeeFromTasks(employeeId);
@@ -407,19 +458,34 @@ export function useTeamMembersSettings() {
 				// As before: the team update below still removes the member, and Gauzy unassigns their tasks itself
 				logErrorInDev('Unassigning the removed member from the team tasks failed:', error);
 			}
-			const team = getActiveTeam();
-			if (!team) {
-				throw new Error('No active team');
-			}
-			const roster = rosterWithout(teamRosterOf(team.members ?? [], isTeamManagerMember), employeeId);
-			try {
-				await editOrganizationTeam({ ...team, ...roster });
-			} catch (error) {
-				showFailure('settings.members.REMOVE_FAILED', { name }, error);
-				throw error;
-			}
+			// Behind the role writes still unanswered, with the roles chosen on this page: sent at once from the team as
+			// read, the removal carried a member whose role change was in flight with their old role, and the server
+			// dropped that change while the row still printed the new one
+			const write = roleWritesRef.current.then(async () => {
+				try {
+					// The team the member was removed from, as the writes before left it: never the team active by
+					// then, which may hold the same employee
+					const team = store
+						.get(organizationTeamsState)
+						.find((candidate) => candidate.id === selectedTeam.id);
+					if (!team) {
+						throw new Error('Team not found');
+					}
+					const roster = rosterWithout(
+						rosterWithChosenRoles(team.members ?? [], chosenRolesRef.current),
+						employeeId
+					);
+					await editOrganizationTeam({ ...team, ...roster });
+				} catch (error) {
+					showFailure('settings.members.REMOVE_FAILED', { name }, error);
+					throw error;
+				}
+			});
+			// A refused removal does not hold up the next write; the caller still gets the refusal
+			roleWritesRef.current = write.catch(() => undefined);
+			return write;
 		},
-		[deleteEmployeeFromTasks, editOrganizationTeam, findMember, getActiveTeam, showFailure]
+		[deleteEmployeeFromTasks, editOrganizationTeam, findMember, showFailure, store]
 	);
 
 	const renameMember = useCallback(

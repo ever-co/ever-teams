@@ -1432,6 +1432,10 @@ export const apiRoutes: ApiRoute[] = [
 		verbs: ['GET', 'POST']
 	},
 	{
+		path: '/api/tasks/[id]/members/[employeeId]',
+		verbs: ['PUT']
+	},
+	{
 		path: '/api/tasks/[id]/recover',
 		verbs: ['PUT']
 	},

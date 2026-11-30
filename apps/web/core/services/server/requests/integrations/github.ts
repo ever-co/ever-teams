@@ -4,6 +4,10 @@ import qs from 'qs';
 import { IGithubRepositories } from '@/core/types/interfaces/integrations/github-repositories';
 import { IOrganizationProjectRepository } from '@/core/types/interfaces/project/organization-project';
 
+/**
+ * @param options `keepsStatusOnError`: a refusal whose body carries no status keeps the answer's HTTP status, so the
+ * route passes it on instead of a 502.
+ */
 export function installGitHubIntegration(
 	data: {
 		tenantId: string;
@@ -11,14 +15,16 @@ export function installGitHubIntegration(
 		installation_id: string;
 		setup_action: string;
 	},
-	bearer_token: string
+	bearer_token: string,
+	options: { keepsStatusOnError?: boolean } = {}
 ) {
 	return serverFetch<any>({
 		path: '/integration/github/install',
 		method: 'POST',
 		bearer_token,
 		body: data,
-		tenantId: data.tenantId
+		tenantId: data.tenantId,
+		keepsStatusOnError: options.keepsStatusOnError
 	});
 }
 

@@ -74,13 +74,13 @@ interface OverlapLookup {
 	ignoredLogId?: string;
 }
 
-/** What saving the periods would remove, asked to the API. It fails when a lookup does. */
+/** Look up and summarize the conflicts for all proposed periods. */
 export async function overlapOfPeriods(queryClient: QueryClient, lookup: OverlapLookup): Promise<OverlapSummary> {
 	const { employeeId, periods, ignoredLogId } = lookup;
 	const lookups = periods.map((period) => conflictsOfPeriod(queryClient, employeeId, period, ignoredLogId));
 	const conflictsPerPeriod = await Promise.all(lookups);
 	const logs = conflictsPerPeriod.flat();
-	// An entry the save would remove but the warning cannot show: an incomplete answer, not an empty one
+	// An unreadable conflict makes the lookup incomplete.
 	const hasUnreadableEntry = logs.some((log) => log.id !== ignoredLogId && hasUnreadableInterval(log));
 	if (hasUnreadableEntry) {
 		throw new Error('The overlap lookup returned an entry whose time cannot be read');
@@ -89,11 +89,9 @@ export async function overlapOfPeriods(queryClient: QueryClient, lookup: Overlap
 }
 
 /**
- * Stands between a manual time dialog and its save. The API removes, without a word, every other entry of the
- * member that a manual entry overlaps, whole: this asks the API what overlaps first, saves at once when nothing
- * does, and otherwise holds the save until the member confirms what would be removed. A lookup that fails
- * saves nothing. A dialog closed or unmounted while its lookup runs saves nothing either, and opens again
- * without the confirmation.
+ * Stands between a manual time dialog and its save. The API cuts shared time from other stopped entries of the
+ * member: this asks the API what overlaps first, saves at once when nothing does, and otherwise holds the save
+ * until the member confirms. A failed lookup or a dismissed dialog drops the pending save.
  */
 export function useTimeOverlapGuard({ isOpen = true }: TimeOverlapGuardOptions = {}) {
 	const queryClient = useQueryClient();
@@ -172,8 +170,7 @@ export function useTimeOverlapGuard({ isOpen = true }: TimeOverlapGuardOptions =
 			if (attempt !== attemptRef.current) {
 				return;
 			}
-			const removesNothing = overlap.entries.length === 0;
-			if (removesNothing) {
+			if (overlap.entries.length === 0) {
 				await save();
 				return;
 			}

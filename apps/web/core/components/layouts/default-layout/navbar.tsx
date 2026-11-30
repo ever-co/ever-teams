@@ -92,6 +92,7 @@ export function Navbar({
 	}, [pathname]);
 
 	const isPublicTeam = publicTeam || false;
+	const hasAccountMenu = !isPublicTeam;
 	const isNotFound = notFound || false;
 	const waitsForUser = !user && !isNotFound && !isPublicTeam;
 	const showSkeleton = waitsForUser || isLoading;
@@ -99,6 +100,13 @@ export function Navbar({
 	const areTeamsSettled = useAtomValue(teamsSettledAtom);
 	const pageCarriesItsOwnTimer = pathCarriesItsOwnTimer(pathname ?? '');
 	const keepsTimerSlot = !showTimer && !areTeamsSettled && !pageCarriesItsOwnTimer;
+	const viewControls = (
+		<>
+			<KeyboardShortcuts />
+			{/* One icon for light and dark (spec A4). On phones the account menu beside it keeps its theme row. */}
+			<ThemeToggleButton />
+		</>
+	);
 
 	if (showSkeleton) {
 		return <HeaderSkeleton showTimer={Boolean(showTimer)} />;
@@ -131,7 +139,16 @@ export function Navbar({
 
 			{!isPublicTeam && <NotificationBell />}
 
-			<div className="hidden items-center gap-2 md:flex">
+			{/* From a 56rem bar up. Below it the account menu carries them (user-nav-menu), so none is out of reach.
+			    A public team page's bar holds less, so its team switcher fits from a 42rem bar. */}
+			<div
+				data-top-bar-controls
+				className={cn(
+					'hidden items-center gap-2',
+					hasAccountMenu && '@4xl/bar:flex',
+					isPublicTeam && '@2xl/bar:flex'
+				)}
+			>
 				{!isPublicTeam && (
 					<Suspense fallback={<CollaborateSkeleton />}>
 						<LazyCollaborate />
@@ -144,11 +161,11 @@ export function Navbar({
 					</Suspense>
 				)}
 
-				<KeyboardShortcuts />
-
-				{/* One icon for light and dark (spec A4). On phones the account menu beside it keeps its theme row. */}
-				<ThemeToggleButton />
+				{hasAccountMenu && viewControls}
 			</div>
+
+			{/* Public team pages have no account menu to carry these two, so they keep their place from md up */}
+			{isPublicTeam && <div className="hidden items-center gap-2 md:flex">{viewControls}</div>}
 
 			<HeaderAppSwitcher />
 

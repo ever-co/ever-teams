@@ -35,7 +35,34 @@ type Props = IClassName & {
 	plan?: TDailyPlan;
 	allowEmptyTask?: boolean;
 	useActiveTeamTaskByDefault?: boolean;
+	/**
+	 * A view that writes nothing, such as the public team page. `showsEstimateEditing` cannot tell a member of the shown
+	 * team from a signed-in visitor of it: `isAuthTeamManager` reads the viewer's own active team.
+	 */
+	readOnly?: boolean;
 };
+
+type EstimateEditingFacts = {
+	isSignedIn: boolean;
+	allowEmptyTask: boolean;
+	isAuthUser: boolean;
+	isAuthTeamManager: boolean;
+	hasTask: boolean;
+};
+
+/**
+ * Whether the estimate is a field to edit. A signed-out visitor of a public team page edits nothing: the API refuses
+ * the write. Signed in, the cards that pass `allowEmptyTask={false}` keep the field on every row with a task.
+ */
+export function showsEstimateEditing(facts: EstimateEditingFacts): boolean {
+	if (!facts.isSignedIn) {
+		return false;
+	}
+	if (facts.allowEmptyTask) {
+		return facts.isAuthUser || facts.isAuthTeamManager;
+	}
+	return facts.hasTask;
+}
 
 export function TaskEstimateInfo({
 	className,
@@ -44,12 +71,24 @@ export function TaskEstimateInfo({
 	radial = false,
 	useActiveTeamTaskByDefault = true,
 	allowEmptyTask = true,
+	readOnly = false,
 	...rest
 }: Props) {
 	const { memberInfo, edition } = rest;
 	const t = useTranslations();
 	const loadingRef = useRef<boolean>(false);
 	const task = edition.task || memberInfo.memberTask;
+	// The signed-in user alone, as in TaskEstimateInput: the session hook would re-render this cell on every refresh
+	const { data: authUser } = useUserQuery();
+	const showsEditing =
+		!readOnly &&
+		showsEstimateEditing({
+			isSignedIn: Boolean(authUser?.id),
+			allowEmptyTask,
+			isAuthUser: memberInfo.isAuthUser,
+			isAuthTeamManager: memberInfo.isAuthTeamManager,
+			hasTask: Boolean(task)
+		});
 	const closeFn = () => {
 		setTimeout(() => {
 			!loadingRef.current && edition.setEstimateEditMode(false);
@@ -68,9 +107,7 @@ export function TaskEstimateInfo({
 							closeable_fc={closeFn}
 							onOpenEdition={() => edition.setEstimateEditMode(true)}
 							onCloseEdition={() => edition.setEstimateEditMode(false)}
-							showEditAndSaveButton={
-								allowEmptyTask ? memberInfo.isAuthUser || memberInfo.isAuthTeamManager : Boolean(task)
-							}
+							showEditAndSaveButton={showsEditing}
 							useActiveTeamTaskByDefault={useActiveTeamTaskByDefault}
 						/>
 					</div>

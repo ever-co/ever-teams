@@ -2692,6 +2692,8 @@
 			"EPICS_CREATE_CLOSE": "Epics erstellen/schließen",
 			"ISSUE_CREATE_CLOSE": "Ticket erstellen/schließen",
 			"ISSUE_ASSIGN_UNASSIGN": "Ticket zuweisen/entziehen",
+			"TASKS_CREATE_EDIT": "Aufgaben erstellen und bearbeiten",
+			"TASKS_CREATE_EDIT_DESCRIPTION": "Epics und Tickets schätzen, erstellen und schließen, Tickets zuweisen und entziehen",
 			"INVITE_MEMBERS": "Mitglieder einladen",
 			"REMOVE_MEMBERS": "Mitglieder entfernen",
 			"HANDLE_REQUESTS": "Anfragen bearbeiten",
@@ -3481,6 +3483,8 @@
 	"team": {
 		"BACK_LABEL": "Zurück zum Team",
 		"PUBLIC_TEAM": "Öffentliches Team",
+		"LOAD_ERROR_TITLE": "Das Team konnte nicht geladen werden",
+		"LOAD_ERROR_MESSAGE": "Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.",
 		"PRIVATE_TEAM": "Privates Team",
 		"creation": {
 			"NEW": "Neues Team erstellen"
@@ -7507,8 +7511,9 @@
 		"ABOUT_LINK": "Über {appName}"
 	},
 	"timeOverlap": {
-		"TITLE": "Dadurch werden {duration} erfasste Zeit entfernt",
-		"DESCRIPTION": "{count, plural, one {Die Zeit überschneidet sich mit # bereits erfassten Eintrag. Beim Speichern wird dieser Eintrag vollständig entfernt, nicht nur die gemeinsame Zeit.} other {Die Zeit überschneidet sich mit # bereits erfassten Einträgen. Beim Speichern werden diese Einträge vollständig entfernt, nicht nur die gemeinsame Zeit.}}",
+		"TITLE": "Überschneidende erfasste Zeit: {duration}",
+		"DESCRIPTION": "{count, plural, one {Die Zeit überschneidet sich mit # bereits erfasstem Eintrag.} other {Die Zeit überschneidet sich mit # bereits erfassten Einträgen.}} Beim Speichern wird normalerweise die überschneidende Zeit entfernt. Einträge können gelöscht werden, wenn sie vollständig im neuen Zeitraum liegen oder zu wenig erfasste Zeit übrig bleibt.",
+		"ENTRY_OVERLAPPING": "{when} · {duration} Überschneidung",
 		"ENTRY_REMOVED": "{when} · {duration} werden entfernt",
 		"RUNNING_SINCE": "Läuft seit {start}",
 		"NO_TASK": "Keine Aufgabe",
@@ -7558,6 +7563,11 @@
 		"NO_LONGER_IN_TRASH": "„{title}“ ist nicht mehr im Papierkorb: Sie wurde inzwischen wiederhergestellt oder gelöscht. Die Liste wurde aktualisiert.",
 		"STILL_LINKED": "„{title}“ bleibt im Papierkorb: Andere Aufgaben oder Schlüsselergebnisse sind noch damit verknüpft. Entfernen Sie zuerst diese Verknüpfungen.",
 		"DELETE_FAILED": "Die Aufgabe wurde nicht gelöscht. Versuchen Sie es erneut.",
+		"MOVED_TO_TRASH": "„{title}“ wurde in den Papierkorb verschoben",
+		"OPEN_TRASH": "Papierkorb öffnen",
+		"TRACKED_BY": "{name} erfasst gerade Zeit für diese Aufgabe. Stoppen Sie zuerst den Timer.",
+		"TRACKED_BY_YOU": "Sie erfassen gerade Zeit für diese Aufgabe. Stoppen Sie zuerst Ihren Timer.",
+		"TRACKED_BY_TEAMMATE": "Ein Teammitglied erfasst gerade Zeit für diese Aufgabe. Stoppen Sie zuerst den Timer.",
 		"DELETED_BY": "Gelöscht von {name} · {date}",
 		"DELETED_AT": "Gelöscht {date}",
 		"LOAD_MORE": "Mehr laden ({shown} von {total})",
