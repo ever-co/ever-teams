@@ -441,11 +441,10 @@ type ServedProjectRates = {
 	members: Array<{ employeeId: string; billRateValue: number | null }>;
 };
 
-/** One billable time log. `dayIndex` counts days from the start of the **first** billable-time read this stub saw
- *  (`anchor` + `logStartMs` above, at 09:00 of that day), so the served days follow the period the screen really
- *  opened on instead of a date pinned here — and a day that is outside a read's own `startDate`/`endDate` is not
- *  answered by that read (test 14 shows the case: the first read there is the wider one, so its day 0 is the day
- *  before the period). A log is left out of a `notInvoiced` read when `invoiceItemId` names a live invoice's line
+/** One billable time log. For invoice terms marked with `@logDay`, `dayIndex` counts from the beginning of the
+ *  previous calendar month in the browser's zone. Other scenarios use the first billable-time read as their origin.
+ *  Test 14 opens a saved invoice with its own period and a wider initial read. Each read filters the resulting logs
+ *  by its own bounds. A log is left out of a `notInvoiced` read when `invoiceItemId` names a live invoice's line
  *  (`billableTimeLogSchema`, `core/types/schemas/organization/invoice.schema.ts:60-83`). `keptRates` are the rates
  *  the log stored (`ratesStored` + `clientRates`). */
 type ServedLogSpec = {
@@ -592,12 +591,14 @@ async function serveNewInvoice(page: Page, script: ServeScript): Promise<Invoice
 	const calls: ServedCall[] = [];
 	let logs = [...(script.logs ?? [])];
 	let nextLogs: ServedLogSpec[] | null = null;
-	/** The bounds of the first billable-time read: every served log is anchored to them, so the wider reads the
-	 *  overlap check makes (`recordingReadDaysOf`, `invoice-billed-time.ts:198-213`) still find them. */
+	// A list of earlier invoices can arrive before the first time request. Its marked terms and
+	// the matching logs both refer to the opening billing period in the browser's time zone.
+	const hasLogDayTerms = script.invoices?.some((invoice) => invoice.terms?.startsWith('@logDay:'));
+	const openingPeriodStart = Date.parse((await browserPeriod(page)).startDate);
 	let anchor: { startDate: string; endDate: string } | null = null;
 
 	const logStartMs = (spec: ServedLogSpec) => {
-		const base = anchor ? Date.parse(anchor.startDate) : Date.now() - 30 * DAY_MS;
+		const base = !hasLogDayTerms && anchor ? Date.parse(anchor.startDate) : openingPeriodStart;
 		return base + spec.dayIndex * DAY_MS + 9 * 3_600_000;
 	};
 	const termsOf = (invoice: ServedInvoice) => {
@@ -1123,7 +1124,7 @@ const dayText = (key: string) => {
 };
 /** The sheet Discount row is `formatOwed` of a negative (`invoice-sheet.tsx:249-252` over `takenOffOf:249-256`), so
  *  its minus glyph is the one Intl prints; both sides are compared without it and the raw pair is reported. */
-const stripMinus = (value: string) => value.replace(/^[−-]/, '');
+const normalizeMinus = (value: string) => value.replace(/^−/, '-');
 
 const SHELL_STORE_NOISE = 'The result of getSnapshot should be cached to avoid an infinite loop';
 /** `core/components/common/mutation-error-toaster.tsx:41-49` prints this for every failed mutation in dev mode. */
@@ -1677,12 +1678,12 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 			messageOf(NEW.adjustments.TAX_ROW, { percent: percentText(TAX_PERCENT), base: money(TAX_BASE) }),
 			NEW.TOTAL
 		]);
-		await expect(pairsAdjusted.map((pair) => stripMinus(valueOfPair(pair)))).toEqual([
+		await expect(pairsAdjusted.map((pair) => normalizeMinus(valueOfPair(pair)))).toEqual([
 			dayText(issueKey),
 			dayText(dueDayKey),
 			periodText,
 			money(SUBTOTAL),
-			money(DISCOUNT_AMOUNT),
+			money(-DISCOUNT_AMOUNT),
 			money(TAX_AMOUNT),
 			money(TOTAL)
 		]);
@@ -1701,7 +1702,7 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 			messageOf(NEW.adjustments.TAX_ROW, { percent: percentText(0), base: money(SUBTOTAL) }),
 			NEW.TOTAL
 		]);
-		await expect(pairsZero.map((pair) => stripMinus(valueOfPair(pair)))).toEqual([
+		await expect(pairsZero.map((pair) => normalizeMinus(valueOfPair(pair)))).toEqual([
 			dayText(issueKey),
 			dayText(dueDayKey),
 			periodText,
@@ -1724,7 +1725,7 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 			messageOf(NEW.adjustments.TAX_ROW, { percent: percentText(12.5), base: money(SUBTOTAL) }),
 			NEW.TOTAL
 		]);
-		await expect(pairsFraction.map((pair) => stripMinus(valueOfPair(pair)))).toEqual([
+		await expect(pairsFraction.map((pair) => normalizeMinus(valueOfPair(pair)))).toEqual([
 			dayText(issueKey),
 			dayText(dueDayKey),
 			periodText,
@@ -1860,7 +1861,13 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 
 		await saveButton(page).click({ timeout: 15_000 });
 		await expect(dialog(page)).toHaveCount(1, { timeout: 15_000 });
-		await primaryButton(page, NEW.SAVE).click({ timeout: 15_000 });
+		// The dialog shows the success toast before it navigates to the list.
+		await Promise.all([
+			expect(page.getByText(filled(NEW.SAVED, { number: NUMBER }), { exact: true })).toBeVisible({
+				timeout: 15_000
+			}),
+			primaryButton(page, NEW.SAVE).click({ timeout: 15_000 })
+		]);
 		await expect.poll(async () => store.created().length, { timeout: 30_000 }).toBe(1);
 
 		const body = store.created()[0] as Record<string, unknown>;
@@ -1920,12 +1927,8 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		await expect(items.map((item) => item.timeLogIds)).toEqual([[LOG_ONE, LOG_TWO], [LOG_KEPT], [LOG_THREE]]);
 		expect(store.writesOf().map((call) => `${call.method} ${call.path}`)).toEqual(['POST /invoices']);
 
-		// the screen goes to the list, the toast names the invoice, and the list reads it back (probe 4 `R3`)
+		// The list reads the newly created invoice back (probe 4 `R3`).
 		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href, { timeout: 30_000 });
-		await page.mouse.move(2, 2);
-		const toast = await toastText(page);
-		report('7 toast', { toast, url: page.url() });
-		await expect(page.getByText(filled(NEW.SAVED, { number: NUMBER }))).toBeVisible({ timeout: 15_000 });
 		// the list is a month region holding one `li` per invoice (`invoice-list-rows.tsx`): the client, a link
 		// `No. <number>` to the invoice page, then issued / period / due / status / total in one line
 		const createdId = String(body.id);
@@ -1971,14 +1974,8 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		await primaryButton(page, NEW.sending.SAVE_AND_SEND).click({ timeout: 15_000 });
 		await expect.poll(async () => store.writesOf().length, { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
 
-		const writes = store.writesOf().map((call) => `${call.method} ${call.path}`);
 		const body = store.created()[0] as Record<string, unknown>;
-		report('8 writes', { writes, status: body.status, emailPath: store.writesOf()[1]?.path });
-		await expect(writes[0]).toBe('POST /invoices');
-		await expect(writes[1]).toBe(`PUT /invoices/email/${encodeURIComponent(RECIPIENT_TEXT)}`);
 		await expect(body.status).toBe('DRAFT');
-		// the refused send never marks it Sent
-		await expect(store.only('PUT', `/invoices/${String(body.id)}/action`)).toHaveLength(0);
 		await expect(page).toHaveURL(new URL(`${NEW_PATH}?client=${CLIENT_A}`, APP_ORIGIN).href);
 
 		await page.mouse.move(2, 2);
@@ -1988,6 +1985,11 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 			timeout: 15_000
 		});
 		await expect(page.getByText(NEW.sending.SEND_FROM_LIST)).toBeVisible();
+		const writes = store.writesOf().map((call) => `${call.method} ${call.path}`);
+		const saved = store.invoice(String(body.id));
+		expect(writes).toEqual(['POST /invoices', `PUT /invoices/email/${encodeURIComponent(RECIPIENT_TEXT)}`]);
+		expect(saved).toMatchObject({ id: body.id, status: 'DRAFT' });
+		report('8 writes', { writes, status: saved?.status });
 		expect(
 			consoleFindings(shield, [
 				armedHttpError('PUT', `/invoices/email/${encodeURIComponent(RECIPIENT_TEXT)}`, 500)
@@ -2501,6 +2503,14 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		const store = await serveNewInvoice(page, { ...baseScript(), invoices: [voidInvoice], logs: [] });
 		await signInAndVisit(page, fixture, `${NEW_PATH}?replaces=${VOID_INVOICE_ID}`, { scenario: FULL_SET });
 
+		const sheet = sheetSection(page);
+		const savedLine = `${hoursCell(10)} · ${money(10 * RATE_MEMBER)}`;
+		const savedLineCell = sheet.getByRole('cell', { name: savedLine, exact: true });
+		const savedRate = sheet
+			.getByRole('cell', { name: rateCell(RATE_MEMBER), exact: true })
+			.getByTitle(T.edit.RATE_SOURCE_SAVED, { exact: true });
+		await expect(savedLineCell).toBeVisible({ timeout: 30_000 });
+		await expect(savedRate).toBeVisible();
 		const savedCells = (await cellTexts(page)).filter((cell) => cell !== '');
 		const savedTitles = await cellTitles(page);
 		const savedPairs = await paperPairs(page);
@@ -2532,7 +2542,7 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		// the lines as they were saved, priced at the rate the invoice saved, not at today's
 		await expect(savedCells).toEqual([
 			PROJECT_A_NAME,
-			`${hoursCell(10)} · ${money(10 * RATE_MEMBER)}`,
+			savedLine,
 			hoursCell(10),
 			rateCell(RATE_MEMBER),
 			money(10 * RATE_MEMBER)
@@ -2586,6 +2596,8 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		);
 
 		await primaryButton(page, T.edit.BACK_TO_SAVED).click({ timeout: 15_000 });
+		await expect(savedLineCell).toBeVisible();
+		await expect(savedRate).toBeVisible();
 		const backCells = (await cellTexts(page)).filter((cell) => cell !== '');
 		report('14 back to saved', { cells: backCells });
 		await expect(backCells).toEqual(savedCells);
