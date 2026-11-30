@@ -1031,6 +1031,7 @@ test('the move past the built-in status is refused: the disabled item and no req
 	await expect
 		.poll(() => rowsShape(page))
 		.toEqual(statusRowsShape(statuses, ['open', 'queue', 'triage', 'doing', 'blocked', 'signed', 'obsolete']));
+	expect(api.writesOf('PATCH'), 'only the enabled move wrote the saved order').toEqual([patch]);
 
 	report(
 		'calls',
