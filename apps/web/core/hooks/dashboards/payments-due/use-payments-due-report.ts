@@ -347,6 +347,8 @@ export function usePaymentsDueReport({ unnamedLabel }: Readonly<{ unnamedLabel: 
 	const isLoading = !isTeamReady || !isOrganizationReady || isWaitingForData;
 	const showsNoMembers = isTeamReady && !hasMembers;
 	const isUpdating = query.isFetching && hasData;
+	// While a new filter or period is read, the previous result stays on screen: it is not what the page now asks for
+	const showsPreviousSelection = query.isPlaceholderData;
 	const showsError = query.isError && !hasData;
 
 	const refetchQuery = query.refetch;
@@ -410,6 +412,7 @@ export function usePaymentsDueReport({ unnamedLabel }: Readonly<{ unnamedLabel: 
 		setChartKey: setPickedChartKey,
 		isLoading,
 		isUpdating,
+		showsPreviousSelection,
 		showsError,
 		showsNoMembers,
 		refetch

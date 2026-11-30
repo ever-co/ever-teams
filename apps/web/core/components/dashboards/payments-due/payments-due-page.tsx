@@ -59,7 +59,8 @@ export function PaymentsDuePage() {
 	const periodText = formatPeriod(report.requestPeriod, locale);
 	const membersText = t('dashboard.paymentsDue.MEMBERS_COUNT', { count: report.populationCount });
 	const meta = `${periodText} · ${membersText}`;
-	const isExportDisabled = !hasRows || report.isLoading;
+	const hasNothingToExport = !hasRows || report.isLoading;
+	const isExportDisabled = hasNothingToExport || report.showsPreviousSelection;
 	const showsReport = !report.showsError && !report.showsNoMembers;
 
 	const breadcrumbPaths = [
