@@ -123,6 +123,7 @@ function MyWeekBody({ page, canTrackTime }: Readonly<{ page: MyWeekPageState; ca
 					entries={page.recentEntries}
 					entryCount={page.entryCount}
 					canTrackTime={canTrackTime}
+					dayZone={page.dayZone}
 				/>
 			</div>
 		</>

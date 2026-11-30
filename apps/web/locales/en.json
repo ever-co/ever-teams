@@ -5797,7 +5797,7 @@
 			"LANGUAGE_LOAD_FAILED": "The languages could not load.",
 			"LANGUAGE_EMPTY": "No language is available.",
 			"TIME_ZONE": "Time zone",
-			"TIME_ZONE_DESCRIPTION": "Timesheets and reports count your days in this zone.",
+			"TIME_ZONE_DESCRIPTION": "Timesheets, My week and the Work diary count your days in this zone.",
 			"TIME_ZONE_PICK": "Pick a time zone",
 			"TIME_ZONE_SEARCH": "Search by city or region",
 			"TIME_ZONE_EMPTY": "No time zone matches.",
@@ -8519,7 +8519,7 @@
 	},
 	"timeZoneNotice": {
 		"TITLE": "Your profile uses {profileZone} ({profileOffset}). This browser is in {browserZone} ({browserOffset}).",
-		"DESCRIPTION": "Timesheets count your days in your profile's zone and the other reports in this browser's, so an entry near midnight can land on a different day.",
+		"DESCRIPTION": "Timesheets, My week and the Work diary count your days in your profile's zone and the other reports in this browser's, so an entry near midnight can land on a different day.",
 		"TITLE_NO_PROFILE_ZONE": "Your profile has no time zone. This browser is in {browserZone} ({browserOffset}).",
 		"DESCRIPTION_NO_PROFILE_ZONE": "Until you choose one, Timesheets count your days in UTC and the other reports in this browser's zone.",
 		"USE": "Use {zone}",

@@ -5797,7 +5797,7 @@
 			"LANGUAGE_LOAD_FAILED": "Les langues n'ont pas pu être chargées.",
 			"LANGUAGE_EMPTY": "Aucune langue n'est disponible.",
 			"TIME_ZONE": "Fuseau horaire",
-			"TIME_ZONE_DESCRIPTION": "Les feuilles de temps et les rapports comptent vos journées dans ce fuseau.",
+			"TIME_ZONE_DESCRIPTION": "Les feuilles de temps, Ma semaine et le Journal de travail comptent vos journées dans ce fuseau.",
 			"TIME_ZONE_PICK": "Choisir un fuseau horaire",
 			"TIME_ZONE_SEARCH": "Rechercher une ville ou une région",
 			"TIME_ZONE_EMPTY": "Aucun fuseau horaire ne correspond.",
@@ -8519,7 +8519,7 @@
 	},
 	"timeZoneNotice": {
 		"TITLE": "Votre profil utilise {profileZone} ({profileOffset}). Ce navigateur est sur {browserZone} ({browserOffset}).",
-		"DESCRIPTION": "Les feuilles de temps comptent vos journées dans le fuseau de votre profil et les autres rapports dans celui de ce navigateur : une entrée proche de minuit peut tomber un autre jour.",
+		"DESCRIPTION": "Les feuilles de temps, Ma semaine et le Journal de travail comptent vos journées dans le fuseau de votre profil et les autres rapports dans celui de ce navigateur : une entrée proche de minuit peut tomber un autre jour.",
 		"TITLE_NO_PROFILE_ZONE": "Votre profil n'a pas de fuseau horaire. Ce navigateur est sur {browserZone} ({browserOffset}).",
 		"DESCRIPTION_NO_PROFILE_ZONE": "Tant que vous n'en choisissez pas, les feuilles de temps comptent vos journées en UTC et les autres rapports dans le fuseau de ce navigateur.",
 		"USE": "Utiliser {zone}",

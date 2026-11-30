@@ -106,12 +106,14 @@ export function isSamePeriod(first: Period, second: Period) {
 	return isSameStart && isSameEnd;
 }
 
+/** The preset a period is, its presets counted from `now` (today, in the zone the page counts its days in). */
 export function presetOfPeriod(
 	period: Period,
 	presets: ReadonlyArray<PeriodPresetKey>,
-	weekStartsOn: WeekStart
+	weekStartsOn: WeekStart,
+	now = new Date()
 ): PeriodPresetKey | null {
-	const match = presets.find((key) => isSamePeriod(periodOfPreset(key, weekStartsOn), period));
+	const match = presets.find((key) => isSamePeriod(periodOfPreset(key, weekStartsOn, now), period));
 	return match ?? null;
 }
 

@@ -5797,7 +5797,7 @@
 			"LANGUAGE_LOAD_FAILED": "Nie udało się wczytać języków.",
 			"LANGUAGE_EMPTY": "Brak dostępnych języków.",
 			"TIME_ZONE": "Strefa czasowa",
-			"TIME_ZONE_DESCRIPTION": "Karty czasu i raporty liczą twoje dni w tej strefie.",
+			"TIME_ZONE_DESCRIPTION": "Karty czasu, Mój tydzień i Dziennik pracy liczą twoje dni w tej strefie.",
 			"TIME_ZONE_PICK": "Wybierz strefę czasową",
 			"TIME_ZONE_SEARCH": "Szukaj według miasta lub regionu",
 			"TIME_ZONE_EMPTY": "Brak pasującej strefy czasowej.",
@@ -8519,7 +8519,7 @@
 	},
 	"timeZoneNotice": {
 		"TITLE": "Twój profil używa strefy {profileZone} ({profileOffset}). Ta przeglądarka jest w strefie {browserZone} ({browserOffset}).",
-		"DESCRIPTION": "Karty czasu liczą twoje dni w strefie z twojego profilu, a pozostałe raporty w strefie tej przeglądarki, więc wpis blisko północy może trafić na inny dzień.",
+		"DESCRIPTION": "Karty czasu, Mój tydzień i Dziennik pracy liczą twoje dni w strefie z twojego profilu, a pozostałe raporty w strefie tej przeglądarki, więc wpis blisko północy może trafić na inny dzień.",
 		"TITLE_NO_PROFILE_ZONE": "Twój profil nie ma strefy czasowej. Ta przeglądarka jest w strefie {browserZone} ({browserOffset}).",
 		"DESCRIPTION_NO_PROFILE_ZONE": "Dopóki jej nie wybierzesz, karty czasu liczą twoje dni w UTC, a pozostałe raporty w strefie tej przeglądarki.",
 		"USE": "Użyj {zone}",

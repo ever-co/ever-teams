@@ -5797,7 +5797,7 @@
 			"LANGUAGE_LOAD_FAILED": "No se pudieron cargar los idiomas.",
 			"LANGUAGE_EMPTY": "No hay ningún idioma disponible.",
 			"TIME_ZONE": "Zona horaria",
-			"TIME_ZONE_DESCRIPTION": "Las hojas de horas y los informes cuentan tus días en esta zona.",
+			"TIME_ZONE_DESCRIPTION": "Las hojas de horas, Mi semana y el Diario de trabajo cuentan tus días en esta zona.",
 			"TIME_ZONE_PICK": "Elige una zona horaria",
 			"TIME_ZONE_SEARCH": "Buscar por ciudad o región",
 			"TIME_ZONE_EMPTY": "Ninguna zona horaria coincide.",
@@ -8519,7 +8519,7 @@
 	},
 	"timeZoneNotice": {
 		"TITLE": "Tu perfil usa {profileZone} ({profileOffset}). Este navegador está en {browserZone} ({browserOffset}).",
-		"DESCRIPTION": "Las hojas de horas cuentan tus días en la zona de tu perfil y los demás informes en la de este navegador, así que una entrada cerca de la medianoche puede caer en otro día.",
+		"DESCRIPTION": "Las hojas de horas, Mi semana y el Diario de trabajo cuentan tus días en la zona de tu perfil y los demás informes en la de este navegador, así que una entrada cerca de la medianoche puede caer en otro día.",
 		"TITLE_NO_PROFILE_ZONE": "Tu perfil no tiene zona horaria. Este navegador está en {browserZone} ({browserOffset}).",
 		"DESCRIPTION_NO_PROFILE_ZONE": "Hasta que elijas una, las hojas de horas cuentan tus días en UTC y los demás informes en la zona de este navegador.",
 		"USE": "Usar {zone}",

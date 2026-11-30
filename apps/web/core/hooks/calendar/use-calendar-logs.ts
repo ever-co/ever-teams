@@ -9,6 +9,7 @@ import type { Period } from '@/core/lib/utils/dashboard-period';
 import { type CalendarView, requestDaysOf } from '@/core/lib/utils/calendar-view';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
 import { useEntryLabelsSupport } from '@/core/hooks/timer/use-entry-labels-support';
+import { dayOfInstantIn } from '@/core/lib/utils/zoned-time';
 
 const STALE_TIME = 1000 * 60 * 3;
 const GC_TIME = 1000 * 60 * 15;
@@ -102,7 +103,9 @@ export function useCalendarLogs(scope: CalendarLogsScope) {
 	const isReady = hasTenant && hasOrganization && hasEmployee;
 	const firstShownKey = localDayKeyOf(scope.range.from);
 	const lastShownKey = localDayKeyOf(scope.range.to);
-	const isLive = isLiveDayRange(firstShownKey, lastShownKey);
+	// Today in the zone the days are counted in: the one the page shows as today
+	const today = dayOfInstantIn(new Date(), scope.timeZone);
+	const isLive = isLiveDayRange(firstShownKey, lastShownKey, today);
 	const logsKey = queryKeys.timesheet.logs(scope.tenantId, scope.organizationId, startDate, endDate, [employeeId]);
 
 	return useQuery({

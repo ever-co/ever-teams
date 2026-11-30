@@ -20,6 +20,7 @@ import {
 import type { SheetMember } from '@/core/lib/utils/dashboards/timesheets';
 import { useWorkspaceLocale } from '@/core/hooks/common/use-workspace-locale';
 import { dateFormatOf } from '@/core/lib/utils/workspace-formats';
+import { dayOfInstantIn } from '@/core/lib/utils/zoned-time';
 import { useWorkspaceWeekStart } from '@/core/hooks/common/use-workspace-week-start';
 import {
 	memberNameOrFallback,
@@ -91,17 +92,17 @@ interface PickedDay {
 }
 
 /** A day picked for one member does not follow to the next: each member opens on their own latest day with time. */
-function wantedDayOf(pickedDay: PickedDay | null, member: SheetMember | null, period: Period) {
+function wantedDayOf(pickedDay: PickedDay | null, member: SheetMember | null, period: Period, zone: string | null) {
 	const memberId = member?.id ?? null;
 	const isForMember = pickedDay !== null && pickedDay.memberId === memberId;
 	if (isForMember) {
 		return pickedDay.day;
 	}
-	const latest = latestLogDayOf(member?.logs ?? []);
+	const latest = latestLogDayOf(member?.logs ?? [], zone);
 	if (latest) {
 		return latest;
 	}
-	return defaultDayOfPeriod(period, new Date());
+	return defaultDayOfPeriod(period, dayOfInstantIn(new Date(), zone));
 }
 
 /**
@@ -116,6 +117,7 @@ export function TimesheetsScreenshotsView({
 	ownEmployeeId,
 	preferredEmployeeId,
 	teamId,
+	dayZone = null,
 	emptyContent
 }: Readonly<{
 	period: Period;
@@ -123,6 +125,8 @@ export function TimesheetsScreenshotsView({
 	ownEmployeeId: string | null;
 	preferredEmployeeId: string | null;
 	teamId: string | null;
+	/** The zone the page counts its days in (#5725), the browser's when null. */
+	dayZone?: string | null;
 	emptyContent: ReactNode;
 }>) {
 	const locale = useWorkspaceLocale();
@@ -135,13 +139,13 @@ export function TimesheetsScreenshotsView({
 	const employeeId = shownMemberIdOf(members, pickedMemberId, preferredEmployeeId, ownEmployeeId);
 	const member = members.find((item) => item.id === employeeId) ?? null;
 	const isOwn = employeeId === ownEmployeeId;
-	const wantedDay = wantedDayOf(pickedDay, member, period);
+	const wantedDay = wantedDayOf(pickedDay, member, period, dayZone);
 	const day = clampedDayOfPeriod(wantedDay, period);
 	const weekStart = useWorkspaceWeekStart();
 	const days = diaryStripDaysOf(period, day, weekStart);
 	const memberLogs = member?.logs ?? [];
-	const trackedKeys = trackedDayKeysOf(memberLogs, employeeId);
-	const state = useWorkDiaryDay({ employeeId, isOwn, teamId, day });
+	const trackedKeys = trackedDayKeysOf(memberLogs, employeeId, dayZone);
+	const state = useWorkDiaryDay({ employeeId, isOwn, teamId, day, zone: dayZone });
 
 	const timeFormat = useMemo(() => dateFormatOf(locale, { hour: 'numeric', minute: '2-digit' }), [locale]);
 	const hourFormat = useMemo(() => dateFormatOf(locale, { hour: 'numeric' }), [locale]);
@@ -220,7 +224,14 @@ export function TimesheetsScreenshotsView({
 					)}
 				</div>
 				<div className="flex flex-col gap-4 px-4 pb-4">
-					<DiaryDayStrip days={days} day={day} trackedKeys={trackedKeys} period={period} onPick={pickDay} />
+					<DiaryDayStrip
+						days={days}
+						day={day}
+						trackedKeys={trackedKeys}
+						period={period}
+						dayZone={dayZone}
+						onPick={pickDay}
+					/>
 					{body}
 				</div>
 			</div>

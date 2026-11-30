@@ -57,6 +57,8 @@ export interface SheetWriteScope {
 	 * does: a write is only ever planned on what is saved.
 	 */
 	readSavedMemberLogs: () => Promise<ReadonlyArray<ITimeLog>>;
+	/** The zone the sheet counts its days in (#5725), the browser's without one: a cell's time stays in its day there. */
+	dayZone?: string | null;
 }
 
 export type CellCommitOutcome = 'saved' | 'unchanged' | 'refused';
@@ -78,9 +80,9 @@ export interface CopyRunResult {
 	isStopped: boolean;
 }
 
-function logsOfDay(logs: ReadonlyArray<ITimeLog>, dayKey: string) {
+function logsOfDay(logs: ReadonlyArray<ITimeLog>, dayKey: string, zone: string | null) {
 	return logs.filter((log) => {
-		const workDay = workDayOfLog(log);
+		const workDay = workDayOfLog(log, zone);
 		if (!workDay) {
 			return false;
 		}
@@ -99,8 +101,8 @@ export function writtenRowKeyOf(identity: SheetRowIdentity) {
 	return sheetRowKeyFor(identity.projectId, identity.taskId, labelIds, identity.isBillable);
 }
 
-function logsOfCell(logs: ReadonlyArray<ITimeLog>, identity: SheetRowIdentity, dayKey: string) {
-	const dayLogs = logsOfDay(logs, dayKey);
+function logsOfCell(logs: ReadonlyArray<ITimeLog>, identity: SheetRowIdentity, dayKey: string, zone: string | null) {
+	const dayLogs = logsOfDay(logs, dayKey, zone);
 	const rowKey = writtenRowKeyOf(identity);
 	return dayLogs.filter((log) => sheetRowKeyOf(log) === rowKey);
 }
@@ -125,9 +127,10 @@ function freeWindowsOfDay(
 	memberLogs: ReadonlyArray<ITimeLog>,
 	day: SheetDay,
 	extraBusy: ReadonlyArray<TimeWindow>,
-	allowsFutureDates: boolean
+	allowsFutureDates: boolean,
+	zone: string | null
 ): TimeWindow[] {
-	const bounds = dayBoundsOf(day.date);
+	const bounds = dayBoundsOf(day.date, zone);
 	const logBusy = busyWindowsOf(memberLogs, bounds);
 	const busy = [...logBusy, ...extraBusy];
 	const now = new Date();
@@ -161,7 +164,7 @@ export function useSheetCellWrites(scope: SheetWriteScope) {
 	const [savingCellKeys, setSavingCellKeys] = useState<ReadonlySet<string>>(() => new Set());
 	const [isCopying, setIsCopying] = useState(false);
 	const { memberId, defaultTeamId, allowsFutureDates, readMemberLogs, readSavedMemberLogs } = scope;
-	const { mayDeleteTime, mayModifyTime } = scope;
+	const { mayDeleteTime, mayModifyTime, dayZone = null } = scope;
 
 	const translate = useCallback(
 		(key: string, values?: Record<string, string | number>) => {
@@ -274,7 +277,7 @@ export function useSheetCellWrites(scope: SheetWriteScope) {
 			onWrite: () => void
 		): Promise<CellCommitOutcome> => {
 			const memberLogs = await readSavedMemberLogs();
-			const cellLogs = logsOfCell(memberLogs, identity, day.key);
+			const cellLogs = logsOfCell(memberLogs, identity, day.key, dayZone);
 			const currentSeconds = totalOf(cellLogs);
 			const shownSeconds = wholeMinutesOf(currentSeconds);
 			const isUnchanged = shownSeconds === targetSeconds;
@@ -282,7 +285,7 @@ export function useSheetCellWrites(scope: SheetWriteScope) {
 				return 'unchanged';
 			}
 			// The week may have been approved since the sheet was read: its time is no longer changed from here
-			const isDayApproved = approvedDayKeysOf(memberLogs).has(day.key);
+			const isDayApproved = approvedDayKeysOf(memberLogs, dayZone).has(day.key);
 			if (isDayApproved) {
 				toast.error(translate('dashboard.timesheets.SHEET.EDIT.SAVE_FAILED'), {
 					description: translate('dashboard.timesheets.SHEET.EDIT.LOCK_APPROVED')
@@ -292,8 +295,8 @@ export function useSheetCellWrites(scope: SheetWriteScope) {
 			const isRaise = targetSeconds > currentSeconds;
 			if (isRaise) {
 				const addedSeconds = addedSecondsOf(targetSeconds, currentSeconds);
-				const freeWindows = freeWindowsOfDay(memberLogs, day, [], allowsFutureDates);
-				const pieces = placementOf(addedSeconds, freeWindows, day.date);
+				const freeWindows = freeWindowsOfDay(memberLogs, day, [], allowsFutureDates, dayZone);
+				const pieces = placementOf(addedSeconds, freeWindows, day.date, dayZone);
 				if (!pieces) {
 					const freeSeconds = freeSecondsOf(freeWindows);
 					const free = formatDurationShort(freeSeconds);
@@ -324,7 +327,7 @@ export function useSheetCellWrites(scope: SheetWriteScope) {
 			}
 			return 'saved';
 		},
-		[allowsFutureDates, createEntries, readSavedMemberLogs, takeBack, translate]
+		[allowsFutureDates, createEntries, dayZone, readSavedMemberLogs, takeBack, translate]
 	);
 
 	const commitCell = useCallback(
@@ -368,9 +371,9 @@ export function useSheetCellWrites(scope: SheetWriteScope) {
 		(plans: ReadonlyArray<CopyCellPlan>): CopyFit => {
 			const memberLogs = readMemberLogs();
 			const now = new Date();
-			return copyFitOf(plans, memberLogs, now, allowsFutureDates);
+			return copyFitOf(plans, memberLogs, now, allowsFutureDates, dayZone);
 		},
-		[allowsFutureDates, readMemberLogs]
+		[allowsFutureDates, dayZone, readMemberLogs]
 	);
 
 	/**
@@ -398,7 +401,7 @@ export function useSheetCellWrites(scope: SheetWriteScope) {
 				};
 				try {
 					const memberLogs = await readSavedMemberLogs();
-					const approvedDayKeys = approvedDayKeysOf(memberLogs);
+					const approvedDayKeys = approvedDayKeysOf(memberLogs, dayZone);
 					for (const plan of plans) {
 						copiedCell.savedEntries = 0;
 						const isDayApproved = approvedDayKeys.has(plan.day.key);
@@ -406,15 +409,21 @@ export function useSheetCellWrites(scope: SheetWriteScope) {
 							result.skippedCount += 1;
 							continue;
 						}
-						const cellLogs = logsOfCell(memberLogs, plan.identity, plan.day.key);
+						const cellLogs = logsOfCell(memberLogs, plan.identity, plan.day.key, dayZone);
 						const isCellFilled = cellLogs.length > 0;
 						if (isCellFilled) {
 							result.skippedCount += 1;
 							continue;
 						}
 						const placedBefore = placedByDay.get(plan.day.key) ?? [];
-						const freeWindows = freeWindowsOfDay(memberLogs, plan.day, placedBefore, allowsFutureDates);
-						const pieces = placementOf(plan.seconds, freeWindows, plan.day.date);
+						const freeWindows = freeWindowsOfDay(
+							memberLogs,
+							plan.day,
+							placedBefore,
+							allowsFutureDates,
+							dayZone
+						);
+						const pieces = placementOf(plan.seconds, freeWindows, plan.day.date, dayZone);
 						if (!pieces) {
 							result.skippedCount += 1;
 							continue;
@@ -441,7 +450,16 @@ export function useSheetCellWrites(scope: SheetWriteScope) {
 				return result;
 			});
 		},
-		[allowsFutureDates, createEntries, enqueue, readSavedMemberLogs, refreshOtherViews, refreshSheet, translate]
+		[
+			allowsFutureDates,
+			createEntries,
+			dayZone,
+			enqueue,
+			readSavedMemberLogs,
+			refreshOtherViews,
+			refreshSheet,
+			translate
+		]
 	);
 
 	return useMemo(
