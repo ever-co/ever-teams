@@ -1712,6 +1712,7 @@
 			"FIGURE_ENTRIES": "الإدخالات",
 			"SHARE_OF_TRACKED": "من {tracked} مسجّلة",
 			"SHARE_NO_BILLABLE_SPLIT": "الوقت المسجّل غير مقسّم حسب الفوترة",
+			"SHARE_NO_TASK_SPLIT": "الوقت المسجّل بلا مهمة لا يُحسب على حدة",
 			"SHARE_NO_TRACKED_TIME": "لم يُسجَّل وقت في هذه الفترة",
 			"SHARE_UNAVAILABLE": "تعذّر تحميل الوقت المسجّل",
 			"CHART_TITLE": "الوقت اليدوي لكل يوم",

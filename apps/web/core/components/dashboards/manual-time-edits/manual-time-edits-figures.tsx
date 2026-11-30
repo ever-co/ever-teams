@@ -55,6 +55,9 @@ function shareHintOf(share: TrackedShare, t: Translate) {
 	if (share.status === 'billable-filter') {
 		return t('dashboard.manualTimeEdits.SHARE_NO_BILLABLE_SPLIT');
 	}
+	if (share.status === 'no-task-filter') {
+		return t('dashboard.manualTimeEdits.SHARE_NO_TASK_SPLIT');
+	}
 	if (share.status === 'no-time') {
 		return t('dashboard.manualTimeEdits.SHARE_NO_TRACKED_TIME');
 	}

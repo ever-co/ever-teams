@@ -1777,6 +1777,7 @@
 			"FIGURE_ENTRIES": "Записи",
 			"SHARE_OF_TRACKED": "из {tracked} учтённого",
 			"SHARE_NO_BILLABLE_SPLIT": "Учтённое время не разделено по оплачиваемости",
+			"SHARE_NO_TASK_SPLIT": "Учтённое время без задачи не считается отдельно",
 			"SHARE_NO_TRACKED_TIME": "За этот период время не учтено",
 			"SHARE_UNAVAILABLE": "Не удалось загрузить учтённое время",
 			"CHART_TITLE": "Ручное время по дням",

@@ -1777,6 +1777,7 @@
 			"FIGURE_ENTRIES": "Entries",
 			"SHARE_OF_TRACKED": "of {tracked} tracked",
 			"SHARE_NO_BILLABLE_SPLIT": "Tracked time has no billable split",
+			"SHARE_NO_TASK_SPLIT": "Tracked time without a task is not counted apart",
 			"SHARE_NO_TRACKED_TIME": "No time tracked in this period",
 			"SHARE_UNAVAILABLE": "Tracked time could not load",
 			"CHART_TITLE": "Manual time per day",

@@ -1777,6 +1777,7 @@
 			"FIGURE_ENTRIES": "条目",
 			"SHARE_OF_TRACKED": "占已记录的 {tracked}",
 			"SHARE_NO_BILLABLE_SPLIT": "已记录时间未按计费拆分",
+			"SHARE_NO_TASK_SPLIT": "无任务的已记录时间不单独计算",
 			"SHARE_NO_TRACKED_TIME": "此期间没有记录时间",
 			"SHARE_UNAVAILABLE": "无法加载已记录时间",
 			"CHART_TITLE": "每天的手动时间",

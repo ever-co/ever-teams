@@ -1777,6 +1777,7 @@
 			"FIGURE_ENTRIES": "רשומות",
 			"SHARE_OF_TRACKED": "מתוך {tracked} שנרשמו",
 			"SHARE_NO_BILLABLE_SPLIT": "הזמן שנרשם אינו מחולק לפי חיוב",
+			"SHARE_NO_TASK_SPLIT": "זמן שנרשם ללא משימה אינו נספר בנפרד",
 			"SHARE_NO_TRACKED_TIME": "לא נרשם זמן בתקופה זו",
 			"SHARE_UNAVAILABLE": "לא ניתן היה לטעון את הזמן שנרשם",
 			"CHART_TITLE": "זמן ידני לפי יום",

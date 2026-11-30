@@ -1777,6 +1777,7 @@
 			"FIGURE_ENTRIES": "Entradas",
 			"SHARE_OF_TRACKED": "de {tracked} registradas",
 			"SHARE_NO_BILLABLE_SPLIT": "El tiempo registrado no se divide por facturación",
+			"SHARE_NO_TASK_SPLIT": "El tiempo registrado sin tarea no se cuenta por separado",
 			"SHARE_NO_TRACKED_TIME": "No se registró tiempo en este periodo",
 			"SHARE_UNAVAILABLE": "No se pudo cargar el tiempo registrado",
 			"CHART_TITLE": "Tiempo manual por día",

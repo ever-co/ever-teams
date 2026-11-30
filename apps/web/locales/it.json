@@ -1777,6 +1777,7 @@
 			"FIGURE_ENTRIES": "Voci",
 			"SHARE_OF_TRACKED": "su {tracked} tracciate",
 			"SHARE_NO_BILLABLE_SPLIT": "Il tempo tracciato non è diviso per fatturazione",
+			"SHARE_NO_TASK_SPLIT": "Il tempo tracciato senza attività non viene contato a parte",
 			"SHARE_NO_TRACKED_TIME": "Nessun tempo tracciato in questo periodo",
 			"SHARE_UNAVAILABLE": "Impossibile caricare il tempo tracciato",
 			"CHART_TITLE": "Tempo manuale per giorno",

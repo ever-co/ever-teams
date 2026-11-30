@@ -1777,6 +1777,7 @@
 			"FIGURE_ENTRIES": "Записи",
 			"SHARE_OF_TRACKED": "от {tracked} отчетени",
 			"SHARE_NO_BILLABLE_SPLIT": "Отчетеното време не е разделено по платимост",
+			"SHARE_NO_TASK_SPLIT": "Отчетеното време без задача не се брои отделно",
 			"SHARE_NO_TRACKED_TIME": "Няма отчетено време за този период",
 			"SHARE_UNAVAILABLE": "Отчетеното време не можа да се зареди",
 			"CHART_TITLE": "Ръчно време по дни",
