@@ -5,7 +5,6 @@ import {
 	differenceInCalendarDays,
 	eachDayOfInterval,
 	endOfWeek,
-	isSameDay,
 	startOfDay,
 	startOfWeek
 } from 'date-fns';
@@ -15,11 +14,11 @@ import type { TTimeSlotsData } from '@/core/types/schemas/timer/time-slot.schema
 import { entryNotesOf } from '@/core/lib/utils/timer/timer-notes';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
 import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
+import { dayKeyOfInstantIn, dayOfInstantIn } from '@/core/lib/utils/zoned-time';
 import { startOfLog, TIMESHEET_WEEK_START } from './timesheets';
 
 const SLOT_MINUTES = 10;
 const SLOTS_PER_HOUR = 6;
-const HOURS_PER_DAY = 24;
 const DAYS_PER_WEEK = 7;
 /** A period up to two weeks shows every day; a longer one shows the week of the day on screen. */
 const MAX_STRIP_DAYS = 14;
@@ -157,45 +156,59 @@ function weightedActivityOf(slots: ReadonlyArray<DiarySlot>) {
 	return weightedSum / weight;
 }
 
-/** The day's ten-minute slots, hour by hour, each hour with its six places so the grid lines up by the minute. */
-export function diaryDayOf(timeSlots: ReadonlyArray<TTimeSlotsData>, day: Date): DiaryDay {
+/**
+ * The instant the hour of the browser's clock an instant falls in started at, counted back by the minutes the clock
+ * shows rather than set on it: when the browser's clocks go back, both showings of the repeated hour read alike, and
+ * setting the clock to the hour would give the second the first one's start.
+ */
+function hourStartOf(instant: Date): number {
+	const intoHour = (instant.getMinutes() * 60 + instant.getSeconds()) * 1000 + instant.getMilliseconds();
+	return instant.getTime() - intoHour;
+}
+
+/**
+ * The day's ten-minute slots, hour by hour in the order they came, each hour with its six places so the grid lines up
+ * by the minute. The day is the one of `zone` (the profile's, #5725), the browser's without one; the hours keep the
+ * browser's clock, as every time on the page does.
+ */
+export function diaryDayOf(timeSlots: ReadonlyArray<TTimeSlotsData>, day: Date, zone: string | null = null): DiaryDay {
+	const dayKey = localDayKeyOf(day);
 	const slots: DiarySlot[] = [];
 	for (const raw of timeSlots) {
 		const slot = diarySlotOf(raw);
 		if (!slot) {
 			continue;
 		}
-		const isOfDay = isSameDay(slot.start, day);
+		const isOfDay = dayKeyOfInstantIn(slot.start, zone) === dayKey;
 		if (isOfDay) {
 			slots.push(slot);
 		}
 	}
 	slots.sort((first, second) => first.start.getTime() - second.start.getTime());
+	// By the hour each slot was worked in: a day of 25 hours, the profile's or the browser's, shows one hour of the
+	// browser's clock twice, and each keeps its own row
 	const byHour = new Map<number, DiaryHour>();
 	let seconds = 0;
 	let shotCount = 0;
 	for (const slot of slots) {
+		const hourStart = hourStartOf(slot.start);
 		const hour = slot.start.getHours();
 		const minutes = slot.start.getMinutes();
 		const positionIndex = Math.floor(minutes / SLOT_MINUTES);
-		const entry = byHour.get(hour) ?? {
+		const entry = byHour.get(hourStart) ?? {
 			hour,
 			seconds: 0,
 			positions: Array.from({ length: SLOTS_PER_HOUR }, () => null)
 		};
 		entry.positions[positionIndex] = slot;
 		entry.seconds += slot.seconds;
-		byHour.set(hour, entry);
+		byHour.set(hourStart, entry);
 		seconds += slot.seconds;
 		shotCount += slot.shots.length;
 	}
-	const hours: DiaryHour[] = [];
-	for (let hour = 0; hour < HOURS_PER_DAY; hour += 1) {
-		const entry = byHour.get(hour);
-		if (entry) {
-			hours.push(entry);
-		}
-	}
+	// The slots are sorted, so the hours come in the order they were worked: past midnight on the browser's clock
+	// when the profile's day starts on the browser's evening
+	const hours = [...byHour.values()];
 	return { hours, seconds, slotCount: slots.length, shotCount, activityPercent: weightedActivityOf(slots) };
 }
 
@@ -226,8 +239,8 @@ export function shiftedDiaryWeekOf(day: Date, direction: 1 | -1, period: Period)
 	return clampedDayOfPeriod(shifted, period);
 }
 
-/** The latest day the logs hold, at midnight: where a member's diary opens. */
-export function latestLogDayOf(logs: ReadonlyArray<ITimeLog>): Date | null {
+/** The latest day the logs hold (in `zone`, the browser's without one), at midnight: where a member's diary opens. */
+export function latestLogDayOf(logs: ReadonlyArray<ITimeLog>, zone: string | null = null): Date | null {
 	let latest: Date | null = null;
 	for (const log of logs) {
 		const start = startOfLog(log);
@@ -242,11 +255,11 @@ export function latestLogDayOf(logs: ReadonlyArray<ITimeLog>): Date | null {
 	if (!latest) {
 		return null;
 	}
-	return startOfDay(latest);
+	return dayOfInstantIn(latest, zone);
 }
 
-/** The days the member tracked time on, by local day key, from the logs the timesheet already holds. */
-export function trackedDayKeysOf(logs: ReadonlyArray<ITimeLog>, employeeId: string | null) {
+/** The days the member tracked time on, by day key in `zone` (the browser's without one), from the timesheet's logs. */
+export function trackedDayKeysOf(logs: ReadonlyArray<ITimeLog>, employeeId: string | null, zone: string | null = null) {
 	const keys = new Set<string>();
 	if (!employeeId) {
 		return keys;
@@ -258,7 +271,7 @@ export function trackedDayKeysOf(logs: ReadonlyArray<ITimeLog>, employeeId: stri
 		}
 		const start = startOfLog(log);
 		if (start) {
-			keys.add(localDayKeyOf(start));
+			keys.add(dayKeyOfInstantIn(start, zone));
 		}
 	}
 	return keys;

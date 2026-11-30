@@ -35,8 +35,8 @@ export interface TimesheetExportRow {
 	labels: string;
 }
 
-function dayKeyOf(log: ITimeLog) {
-	const day = workDayOfLog(log);
+function dayKeyOf(log: ITimeLog, zone: string | null) {
+	const day = workDayOfLog(log, zone);
 	if (!day) {
 		return '';
 	}
@@ -59,12 +59,12 @@ function exportedProjectOf(log: ITimeLog, hiddenProjectLabel: string) {
 	return log.project?.name ?? '';
 }
 
-function timesheetExportRowOf(log: ITimeLog, hiddenProjectLabel: string): TimesheetExportRow {
+function timesheetExportRowOf(log: ITimeLog, hiddenProjectLabel: string, zone: string | null): TimesheetExportRow {
 	const start = startOfLog(log);
 	const end = endOfLog(log);
 	return {
 		id: log.id,
-		dayKey: dayKeyOf(log),
+		dayKey: dayKeyOf(log, zone),
 		start: clockTimeOf(start),
 		end: clockTimeOf(end),
 		member: log.employee?.fullName ?? '',
@@ -86,10 +86,17 @@ function exportedLogsOf(logs: ReadonlyArray<ITimeLog>): ITimeLog[] {
 	return logs.filter((log) => !isBreakLog(log));
 }
 
-/** The rows of a flat file (CSV, XLSX): one per log of work, in the order the logs started. */
-export function timesheetExportRowsOf(logs: ReadonlyArray<ITimeLog>, hiddenProjectLabel = ''): TimesheetExportRow[] {
+/**
+ * The rows of a flat file (CSV, XLSX): one per log of work, in the order the logs started, each on its day in the
+ * zone the page counts days in (the browser's without one).
+ */
+export function timesheetExportRowsOf(
+	logs: ReadonlyArray<ITimeLog>,
+	hiddenProjectLabel = '',
+	zone: string | null = null
+): TimesheetExportRow[] {
 	const sorted = exportedLogsOf(logs).sort((first, second) => startTimeValueOf(first) - startTimeValueOf(second));
-	return sorted.map((log) => timesheetExportRowOf(log, hiddenProjectLabel));
+	return sorted.map((log) => timesheetExportRowOf(log, hiddenProjectLabel, zone));
 }
 
 export interface TimesheetExportDay {
@@ -100,13 +107,17 @@ export interface TimesheetExportDay {
 }
 
 /** The rows of a printed file, grouped as the list shows them: one group per day worked, the latest day first. */
-export function timesheetExportDaysOf(logs: ReadonlyArray<ITimeLog>, hiddenProjectLabel = ''): TimesheetExportDay[] {
-	const days = groupLogsByWorkDay(exportedLogsOf(logs));
+export function timesheetExportDaysOf(
+	logs: ReadonlyArray<ITimeLog>,
+	hiddenProjectLabel = '',
+	zone: string | null = null
+): TimesheetExportDay[] {
+	const days = groupLogsByWorkDay(exportedLogsOf(logs), zone);
 	return days.map((day) => ({
 		key: day.key,
 		date: day.date,
 		seconds: day.totalSeconds,
-		rows: day.logs.map((log) => timesheetExportRowOf(log, hiddenProjectLabel))
+		rows: day.logs.map((log) => timesheetExportRowOf(log, hiddenProjectLabel, zone))
 	}));
 }
 

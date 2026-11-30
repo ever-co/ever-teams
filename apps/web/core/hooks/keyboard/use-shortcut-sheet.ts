@@ -7,6 +7,7 @@ import { TASK_SEARCH_FOCUS_ID, TASK_SEARCH_FOCUS_KEY } from '@/core/components/t
 import { useDetectOS } from '@/core/hooks/common/use-detect-os';
 import { HostKeysMapping, useBoundHotkeys } from '@/core/hooks/common/use-hotkeys';
 import { availableShortcutCommands } from '@/core/lib/keyboard/available-commands';
+import { LIST_SELECT_ALL_BINDING, LIST_SELECT_ALL_KEY_ID } from '@/core/lib/keyboard/shortcuts';
 import { shortcutSheetOf, type OwnKeyLine, type ShortcutSheetSection } from '@/core/lib/keyboard/shortcut-sheet';
 import { shortcutHandlersAtom } from '@/core/stores/common/shortcuts';
 import { useAnsweredKeySet } from './use-answered-keys';
@@ -25,6 +26,13 @@ const OWN_KEYS: readonly OwnKeyLine[] = [
 		group: 'tasks',
 		labelKey: 'shortcuts.commands.taskSearchFocus',
 		binding: TASK_SEARCH_FOCUS_KEY,
+		onlyWhereAnswered: true
+	},
+	{
+		id: LIST_SELECT_ALL_KEY_ID,
+		group: 'tasks',
+		labelKey: 'shortcuts.commands.listSelectAll',
+		binding: LIST_SELECT_ALL_BINDING,
 		onlyWhereAnswered: true
 	}
 ];

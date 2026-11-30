@@ -2,11 +2,15 @@
 
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { useLocalStorageState } from '@/core/hooks/common/use-local-storage-state';
+import { getOrganizationIdCookie } from '@/core/lib/helpers/cookies';
 import { type Period, periodOfPreset } from '@/core/lib/utils/dashboard-period';
 import {
+	BUDGET_FILTERS_STORAGE_KEY,
 	BUDGET_PROJECT_PARAM,
 	BUDGET_WEEK_START,
 	budgetFiguresOf,
+	budgetFiltersFromStorage,
 	budgetFiltersOfLink,
 	budgetGroupsOf,
 	budgetLanesOf,
@@ -19,7 +23,8 @@ import {
 	unbudgetedRowsOf,
 	type BudgetFilterField,
 	type BudgetFilters,
-	type BudgetScope
+	type BudgetScope,
+	type StoredBudgetFilters
 } from '@/core/lib/utils/dashboards/project-budget';
 import { useProjectBudgetRows } from './use-project-budget-rows';
 
@@ -27,6 +32,14 @@ export type { ProjectBudgetShown } from '@/core/lib/utils/dashboards/project-bud
 
 function uniqueValuesOf<T extends string>(values: ReadonlyArray<T>): T[] {
 	return [...new Set(values)];
+}
+
+function linkedFiltersOf(linkedProjectId: string | null | undefined): BudgetFilters | null {
+	const hasLink = Boolean(linkedProjectId?.trim());
+	if (!hasLink) {
+		return null;
+	}
+	return budgetFiltersOfLink(linkedProjectId);
 }
 
 export function useProjectBudgetReport({
@@ -38,7 +51,15 @@ export function useProjectBudgetReport({
 
 	const [scope, setScope] = useState<BudgetScope>('whole');
 	const [period, setPeriod] = useState<Period>(() => periodOfPreset('thisMonth', BUDGET_WEEK_START));
-	const [filters, setFilters] = useState<BudgetFilters>(() => budgetFiltersOfLink(linkedProjectId));
+	const organizationId = getOrganizationIdCookie();
+	const [storedFilters, setStoredFilters] = useLocalStorageState<unknown>(BUDGET_FILTERS_STORAGE_KEY, null);
+	// A link to one project opens on it; otherwise the report opens on the filters last used in this organization
+	const [pickedFilters, setPickedFilters] = useState<BudgetFilters | null>(() => linkedFiltersOf(linkedProjectId));
+	const savedFilters = useMemo(
+		() => budgetFiltersFromStorage(storedFilters, organizationId),
+		[organizationId, storedFilters]
+	);
+	const filters = pickedFilters ?? savedFilters;
 
 	const budgets = useProjectBudgetRows({
 		scope,
@@ -77,18 +98,34 @@ export function useProjectBudgetReport({
 
 	const isFiltered = hasBudgetFilters(filters);
 
-	const setFilter = useCallback((field: BudgetFilterField, values: string[]) => {
-		setFilters((current) => ({ ...current, [field]: values }));
-	}, []);
+	const applyFilters = useCallback(
+		(next: BudgetFilters) => {
+			setPickedFilters(next);
+			if (!organizationId) {
+				return;
+			}
+			const stored: StoredBudgetFilters = { organizationId, filters: next };
+			setStoredFilters(stored);
+		},
+		[organizationId, setStoredFilters]
+	);
 
-	const removeFilter = useCallback((field: BudgetFilterField, value: string) => {
-		setFilters((current) => {
-			const remaining = current[field].filter((picked) => picked !== value);
-			return { ...current, [field]: remaining };
-		});
-	}, []);
+	const setFilter = useCallback(
+		(field: BudgetFilterField, values: string[]) => {
+			applyFilters({ ...filters, [field]: values });
+		},
+		[applyFilters, filters]
+	);
 
-	const clearFilters = useCallback(() => setFilters(EMPTY_BUDGET_FILTERS), []);
+	const removeFilter = useCallback(
+		(field: BudgetFilterField, value: string) => {
+			const remaining = filters[field].filter((picked) => picked !== value);
+			applyFilters({ ...filters, [field]: remaining });
+		},
+		[applyFilters, filters]
+	);
+
+	const clearFilters = useCallback(() => applyFilters(EMPTY_BUDGET_FILTERS), [applyFilters]);
 
 	return {
 		scope,

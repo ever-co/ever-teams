@@ -2,6 +2,7 @@
 
 import { HiddenProjectName } from '@/core/components/projects/hidden-project-mark';
 import { memo, useMemo } from 'react';
+import { parseISO } from 'date-fns';
 import dynamic from 'next/dynamic';
 import { useAtomValue } from 'jotai';
 import { useTranslations } from 'next-intl';
@@ -41,8 +42,10 @@ function rowClassOf(showsStart: boolean) {
 	return ROW;
 }
 
-function dayTextOf(start: Date, formatters: TimesheetFormatters, t: Translate) {
-	const relativeDay = relativeDayOf(start);
+/** The day the entry counts on, the one the week's bars put it on (#5725). */
+function dayTextOf(entry: MyWeekEntry, formatters: TimesheetFormatters, t: Translate) {
+	const day = parseISO(entry.dayKey);
+	const relativeDay = relativeDayOf(day, new Date(), formatters.dayZone ?? null);
 	if (relativeDay === 'today') {
 		return t('common.TODAY');
 	}
@@ -50,8 +53,8 @@ function dayTextOf(start: Date, formatters: TimesheetFormatters, t: Translate) {
 		return t('common.YESTERDAY');
 	}
 	return t('dashboard.timesheets.DAY_LABEL', {
-		day: formatters.weekdayShort(start),
-		date: formatters.dayDate(start)
+		day: formatters.weekdayShort(day),
+		date: formatters.dayDate(day)
 	});
 }
 
@@ -91,7 +94,7 @@ const RecentEntryRow = memo(function RecentEntryRow({
 }: Readonly<{ entry: MyWeekEntry; task: TTask | null; showsStart: boolean; formatters: TimesheetFormatters }>) {
 	const t = useTranslations();
 	const runningLabel = t('dashboard.timesheets.RUNNING');
-	const dayText = dayTextOf(entry.start, formatters, t);
+	const dayText = dayTextOf(entry, formatters, t);
 	const rangeText = rangeTextOf(entry, formatters, runningLabel);
 	return (
 		<li className={rowClassOf(showsStart)}>
@@ -141,13 +144,20 @@ function metaOf(shownCount: number, entryCount: number, t: Translate) {
 export function MyWeekRecentEntries({
 	entries,
 	entryCount,
-	canTrackTime
-}: Readonly<{ entries: ReadonlyArray<MyWeekEntry>; entryCount: number; canTrackTime: boolean }>) {
+	canTrackTime,
+	dayZone = null
+}: Readonly<{
+	entries: ReadonlyArray<MyWeekEntry>;
+	entryCount: number;
+	canTrackTime: boolean;
+	/** The zone the week counts its days in (#5725), the browser's when null: which day is today. */
+	dayZone?: string | null;
+}>) {
 	const t = useTranslations();
 	const locale = useWorkspaceLocale();
 	const teamTasks = useAtomValue(teamTasksState);
 	const tasksById = useMemo(() => tasksByIdOf(teamTasks), [teamTasks]);
-	const formatters = useMemo(() => timesheetFormattersOf(locale), [locale]);
+	const formatters = useMemo(() => timesheetFormattersOf(locale, new Date(), dayZone), [dayZone, locale]);
 	const title = t('dashboard.myWeek.RECENT_TITLE');
 	return (
 		<DashboardSection title={title} meta={metaOf(entries.length, entryCount, t)} ariaLabel={title}>

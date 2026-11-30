@@ -4,6 +4,7 @@ import type { TProjectBudgetReport } from '@/core/types/schemas/timer/time-log-r
 import {
 	BUDGET_PROJECT_PARAM,
 	costNoteKeyOf,
+	budgetFiltersFromStorage,
 	budgetFiltersOfLink,
 	budgetRowsOf,
 	EMPTY_BUDGET_FILTERS,
@@ -128,5 +129,48 @@ describe('costNoteKeyOf', () => {
 		expect(costNoteKeyOf('keepsItsRate')).toBe('dashboard.projectBudget.COST_NOTE_STORED_RATES');
 		expect(costNoteKeyOf('takesNewRate')).toBe('dashboard.projectBudget.COST_NOTE');
 		expect(costNoteKeyOf(null)).toBe('dashboard.projectBudget.COST_NOTE');
+	});
+});
+
+describe('budgetFiltersFromStorage', () => {
+	it('gives back the filters an earlier visit saved in the same organization', () => {
+		const stored = {
+			organizationId: 'org-1',
+			filters: { projects: ['p-1', 'p-2'], budgetTypes: [EProjectBudgetType.COST], statuses: ['over'] }
+		};
+
+		expect(budgetFiltersFromStorage(stored, 'org-1')).toEqual({
+			projects: ['p-1', 'p-2'],
+			budgetTypes: [EProjectBudgetType.COST],
+			statuses: ['over']
+		});
+	});
+
+	it("ignores filters saved in another organization, whose projects this one's report does not have", () => {
+		const stored = { organizationId: 'org-2', filters: { projects: ['p-9'], budgetTypes: [], statuses: [] } };
+
+		expect(budgetFiltersFromStorage(stored, 'org-1')).toEqual(EMPTY_BUDGET_FILTERS);
+		expect(budgetFiltersFromStorage(stored, undefined)).toEqual(EMPTY_BUDGET_FILTERS);
+	});
+
+	it('drops what the report no longer knows, and anything that is not a saved filter', () => {
+		const stored = {
+			organizationId: 'org-1',
+			filters: {
+				projects: ['p-1', '', 7, 'p-1'],
+				budgetTypes: ['days', EProjectBudgetType.HOURS],
+				statuses: 'over'
+			}
+		};
+
+		expect(budgetFiltersFromStorage(stored, 'org-1')).toEqual({
+			projects: ['p-1'],
+			budgetTypes: [EProjectBudgetType.HOURS],
+			statuses: []
+		});
+		expect(budgetFiltersFromStorage('{broken', 'org-1')).toEqual(EMPTY_BUDGET_FILTERS);
+		expect(budgetFiltersFromStorage({ organizationId: 'org-1', filters: null }, 'org-1')).toEqual(
+			EMPTY_BUDGET_FILTERS
+		);
 	});
 });

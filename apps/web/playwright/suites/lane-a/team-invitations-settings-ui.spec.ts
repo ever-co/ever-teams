@@ -100,7 +100,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   only). Measured in `-p3.log`.
  * - The dialog's role pick defaults to the **Member** role for an organization admin
  *   (`core/hooks/invitations/use-invite-dialog.ts:52-56`), and the picked role id is what `POST /api/invite/emails`
- *   carries; a team manager who is not an admin gets no pick at all
+ *   carries, except that a picked **Manager** leaves as the Member role with `isTeamManager: true`, a manager of the
+ *   team (`core/lib/utils/invite-role.ts`, #5739); a team manager who is not an admin gets no pick at all
  *   (`core/components/features/teams/invite-form-modal.tsx:177`) and the service's own
  *   `GET /roles/options?name=EMPLOYEE` fallback carries the role instead
  *   (`core/services/client/api/organizations/teams/invites/invite.service.ts:44-48,56`).
@@ -1217,6 +1218,7 @@ test.describe('lane-a · Settings › Team › Members: invitations, requests to
 		shield
 	}) => {
 		const managerRoleId = servedId(fixture.ids, 'role', 2);
+		const memberRoleId = servedId(fixture.ids, 'role', 3);
 		const harness = await serveInvitations(page, fixture.ids, {
 			invitations: [],
 			requests: [],
@@ -1224,7 +1226,7 @@ test.describe('lane-a · Settings › Team › Members: invitations, requests to
 				{ id: fixture.ids.role, name: 'ADMIN', isSystem: true, tenantId: fixture.ids.tenantA },
 				{ id: managerRoleId, name: 'MANAGER', isSystem: true, tenantId: fixture.ids.tenantA },
 				{
-					id: servedId(fixture.ids, 'role', 3),
+					id: memberRoleId,
 					name: 'EMPLOYEE',
 					isSystem: true,
 					tenantId: fixture.ids.tenantA
@@ -1258,8 +1260,14 @@ test.describe('lane-a · Settings › Team › Members: invitations, requests to
 		await send.click();
 		await expect.poll(() => harness.writesOf(EMAILS_ROUTE).length, { timeout: 20_000 }).toBe(1);
 		const body = JSON.parse(String(harness.writesOf(EMAILS_ROUTE)[0]?.body)) as Record<string, unknown>;
-		report('picked role id', { sent: body.roleId, servedManagerRole: managerRoleId });
-		expect(body.roleId, 'the role picked is the role sent').toBe(managerRoleId);
+		report('picked role id', {
+			sent: body.roleId,
+			isTeamManager: body.isTeamManager,
+			servedManagerRole: managerRoleId
+		});
+		// "Manager" makes the person a manager of the team: the Member role, with the team's manager flag (#5739)
+		expect(body.roleId, 'a picked Manager is sent with the Member role').toBe(memberRoleId);
+		expect(body.isTeamManager, 'and made a manager of the team').toBe(true);
 		await expect(appToasts(page).filter({ hasText: phrase('toasts.invites.SENT', { email }) })).toHaveCount(1);
 
 		expect(consoleFindings(shield), 'the served roles list validated cleanly').toEqual([]);

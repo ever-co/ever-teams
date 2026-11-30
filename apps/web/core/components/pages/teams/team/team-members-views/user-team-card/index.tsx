@@ -107,7 +107,7 @@ const ChevronToggleButton = React.memo(
 				variant="ghost"
 				size="icon-sm"
 				onClick={handleClick}
-				className="absolute inset-y-0 right-2 my-auto text-muted-foreground"
+				className="absolute inset-y-0 end-2 my-auto text-muted-foreground"
 			>
 				<ChevronsDown
 					className={clsxm('size-4 transition-transform duration-200', isExpanded && 'rotate-180')}
@@ -275,13 +275,13 @@ export const UserTeamCard = React.memo(function UserTeamCard({
 						isAccordionExpanded && !showActivity && 'hairline-b border-border pb-2'
 					)}
 				>
-					<div className="absolute -left-3.5 top-1/2 -translate-y-1/2 cursor-grab text-muted-foreground/60 opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100">
+					<div className="absolute -start-3.5 top-1/2 -translate-y-1/2 cursor-grab text-muted-foreground/60 opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100">
 						<DragHandle className="size-3.5" />
 					</div>
 
 					{/* Member: avatar, name, e-mail and the details toggle */}
 					<div className={cn(MEMBER_FIRST_CELL, 'relative')}>
-						<UserInfo memberInfo={identity} className="w-full pr-9" publicTeam={publicTeam} />
+						<UserInfo memberInfo={identity} className="w-full pe-9" publicTeam={publicTeam} />
 						{shouldShowChevron && (
 							<ChevronToggleButton
 								isExpanded={isAccordionExpanded}
@@ -424,7 +424,7 @@ export const UserTeamCard = React.memo(function UserTeamCard({
 				</div>
 
 				{/* EverCard menu */}
-				<div className="absolute right-1 top-2">{menu}</div>
+				<div className="absolute end-1 top-2">{menu}</div>
 			</div>
 			{/* {currentExit && (
 				<HorizontalSeparator className="mt-2 !border-primary-light dark:!border-primary-light !border-t-2" />
@@ -451,7 +451,7 @@ function AuthUserTotalWork({ member }: Readonly<{ member: IUserTeamCard['member'
 	);
 
 	return (
-		<div className="mr-10 flex shrink-0 flex-col items-end gap-0.5 whitespace-nowrap font-normal">
+		<div className="me-10 flex shrink-0 flex-col items-end gap-0.5 whitespace-nowrap font-normal">
 			<span className="text-xs text-muted-foreground">{t('common.TOTAL_TIME')}:</span>
 			<Text className="text-xs font-medium tabular-nums">
 				{h}h : {m}m

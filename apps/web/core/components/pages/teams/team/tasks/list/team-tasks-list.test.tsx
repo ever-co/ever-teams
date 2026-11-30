@@ -124,7 +124,7 @@ describe('TeamTasksList keys', () => {
 	});
 
 	it('tells the shortcuts sheet the keys its rows answer, the project and assignee pickers with the registry', () => {
-		const rowKeys = ['listDown', 'listUp', 'listOpen', 'listSelect', 'listClear'];
+		const rowKeys = ['listDown', 'listUp', 'listOpen', 'listSelect', 'listClear', 'listSelectAll'];
 		const pickerKeys = ['taskStatus', 'taskPriority', 'taskLabels', 'taskDueDate'];
 		const withoutRegistry = renderList({ canRebind: false });
 		expect(getDefaultStore().get(answeredKeysAtom)).toEqual([...rowKeys, ...pickerKeys]);
@@ -196,6 +196,32 @@ describe('TeamTasksList keys', () => {
 		expect(commands.openTask).toHaveBeenNthCalledWith(2, 't2');
 		fireEvent.keyDown(row('t2'), key('Escape', 'Escape'));
 		expect(view.clearSelection).toHaveBeenCalledTimes(1);
+	});
+
+	it('selects every task with ⌘/Ctrl+A on a row, whatever the registry, and keeps the page text unselected', () => {
+		for (const canRebind of [false, true]) {
+			const { row, view } = renderList({ canRebind });
+			const isDefaultAllowed = fireEvent.keyDown(row('t2'), key('KeyA', 'a', { ctrlKey: true }));
+			expect(view.setManySelected).toHaveBeenCalledWith(['t1', 't2', 't3'], true);
+			// preventDefault was called: the browser's select-all of the page's text does not run.
+			expect(isDefaultAllowed).toBe(false);
+			fireEvent.keyDown(row('t1'), key('KeyA', 'a', { metaKey: true }));
+			expect(view.setManySelected).toHaveBeenCalledTimes(2);
+			// A layout where the physical A prints another letter (Russian: ф) still selects all, registry on or off.
+			fireEvent.keyDown(row('t1'), key('KeyA', 'ф', { ctrlKey: true }));
+			expect(view.setManySelected).toHaveBeenCalledTimes(3);
+		}
+	});
+
+	it("leaves A and the other ⌘/Ctrl+A chords alone: the assignee picker, the chat's unreads, a sequence under way", () => {
+		const { row, view, commands } = renderList({ canRebind: true });
+		fireEvent.keyDown(row('t1'), key('KeyA', 'a'));
+		expect(commands.openPicker).toHaveBeenCalledWith('assignees', ['t1'], row('t1'), 'A');
+		fireEvent.keyDown(row('t1'), key('KeyA', 'A', { ctrlKey: true, shiftKey: true }));
+		fireEvent.keyDown(row('t1'), key('KeyA', 'a', { ctrlKey: true, altKey: true }));
+		mockSequencePending = true;
+		fireEvent.keyDown(row('t1'), key('KeyA', 'a', { ctrlKey: true }));
+		expect(view.setManySelected).not.toHaveBeenCalled();
 	});
 
 	it('leaves the second key of a sequence to the registry (`G`, then `O`)', () => {

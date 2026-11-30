@@ -1,6 +1,7 @@
 import { createStore } from 'jotai';
 import {
 	activeTeamIdState,
+	isNotInActiveTeamState,
 	isOwnTrackingOffState,
 	isTrackingEnabledState,
 	organizationTeamsState,
@@ -74,6 +75,50 @@ describe('isTrackingEnabledState', () => {
 		store.set(timerStatusState, { running: false } as never);
 
 		expect(store.get(isTrackingEnabledState)).toBe(false);
+	});
+});
+
+describe('isNotInActiveTeamState (#5740)', () => {
+	it('is on for a user who opened a team they are not a member of', () => {
+		const store = storeWith([member('user-b')]);
+
+		expect(store.get(isNotInActiveTeamState)).toBe(true);
+	});
+
+	it('is on for an empty team the user is not in', () => {
+		expect(storeWith([]).get(isNotInActiveTeamState)).toBe(true);
+	});
+
+	it('is off for a member, whatever their tracking switches say', () => {
+		expect(storeWith([member('user-a')]).get(isNotInActiveTeamState)).toBe(false);
+		expect(storeWith([member('user-a', { team: false })]).get(isNotInActiveTeamState)).toBe(false);
+		expect(storeWith([member('user-a', { employee: false })]).get(isNotInActiveTeamState)).toBe(false);
+	});
+
+	it('is off while the team or the user loads', () => {
+		expect(storeWith(undefined).get(isNotInActiveTeamState)).toBe(false);
+		expect(storeWith([member('user-b')], null).get(isNotInActiveTeamState)).toBe(false);
+	});
+
+	it('is off while a timer runs, so it can be stopped', () => {
+		const store = storeWith([member('user-b')]);
+		store.set(timerStatusState, { running: true } as never);
+
+		expect(store.get(isNotInActiveTeamState)).toBe(false);
+	});
+
+	it('is never on together with the tracking-off reason', () => {
+		const cases = [
+			[member('user-a')],
+			[member('user-a', { team: false })],
+			[member('user-b')],
+			[member('user-b', { team: false })]
+		];
+		cases.forEach((members) => {
+			const store = storeWith(members);
+			const isBoth = store.get(isNotInActiveTeamState) && store.get(isOwnTrackingOffState);
+			expect(isBoth).toBe(false);
+		});
 	});
 });
 

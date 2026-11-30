@@ -123,10 +123,13 @@ const mockUpdateActiveTask = jest.fn(async () => undefined);
 const mockUpdateTask = jest.fn();
 const mockSetActiveTask = jest.fn();
 const mockResolveBillable = jest.fn(async () => false);
+/** The bodies the heartbeats sent. */
+const mockHeartbeatBodies: unknown[] = [];
 /** The heartbeats sent, each answered with the status Gauzy has then. */
-const mockSyncTimer = jest.fn(async () => ({
-	data: { running: !!mockGauzy.lastLog?.isRunning, lastLog: mockGauzy.lastLog }
-}));
+const mockSyncTimer = jest.fn(async (heartbeat?: unknown) => {
+	mockHeartbeatBodies.push(heartbeat);
+	return { data: { running: !!mockGauzy.lastLog?.isRunning, lastLog: mockGauzy.lastLog } };
+});
 /** Gauzy's address verification status: `null` where the deployment verifies no address (its route answers 404). */
 const mockGetVerificationStatus = jest.fn();
 /** What the guard of the app shell says of the time a run went on without the app: still to be settled, or not. */
@@ -169,7 +172,7 @@ jest.mock('@/core/services/client/api/timers', () => ({
 			return mockStartTimer();
 		},
 		// The heartbeat, which a stop sends first too
-		syncTimer: () => mockSyncTimer()
+		syncTimer: (heartbeat: unknown) => mockSyncTimer(heartbeat)
 	}
 }));
 jest.mock('@/core/services/client/api/users/emails/email-verification.service', () => ({
@@ -1045,6 +1048,80 @@ describe('a heartbeat the API took', () => {
 		});
 
 		expect(tab.store.get(timerStatusState)?.lastLog?.tags).toEqual([meeting, support]);
+	});
+});
+
+describe('a run this tab started (#5695)', () => {
+	beforeEach(() => {
+		mockGauzy.lastLog = null;
+		mockGauzy.isTrackingTime = false;
+		mockGauzy.statusReadFails = false;
+		mockGauzy.lastLogReadFails = false;
+		mockGauzy.statusReadHold = undefined;
+		mockUnfollowedTime.settled = null;
+		window.localStorage.clear();
+	});
+
+	it('is remembered by the browser with the end the API gave it, its start, before any heartbeat', async () => {
+		// The tab closes before its first heartbeat lands
+		mockSyncTimer.mockImplementationOnce(() => new Promise(() => undefined));
+		const { pressStart } = renderTab();
+
+		const outcome = await pressStart();
+
+		expect(outcome).toBe('started');
+		// A tab closed before the first heartbeat leaves a run the closed-tab rule then reads as followed up to its start
+		expect(JSON.parse(String(window.localStorage.getItem('ever-teams.timer.last-heartbeat')))).toEqual({
+			timeLogId: 'log-new',
+			at: expect.any(Number),
+			stoppedAt: minutesAgo(0)
+		});
+	});
+
+	it('sends its first heartbeat as soon as the start lands, for that run, not a minute later', async () => {
+		mockSyncTimer.mockClear();
+		const { pressStart } = renderTab();
+
+		await pressStart();
+
+		expect(mockSyncTimer).toHaveBeenCalledTimes(1);
+		expect(mockSyncTimer).toHaveBeenCalledWith(
+			expect.objectContaining({ source: ETimeLogSource.TEAMS, timeLogId: 'log-new' })
+		);
+	});
+
+	it('sends no first heartbeat while the time the app did not follow is still to be settled', async () => {
+		mockSyncTimer.mockClear();
+		// The page slept while the start was on its way: the check of that time is due
+		mockUnfollowedTime.settled = new Promise(() => undefined);
+		const { pressStart } = renderTab();
+
+		await pressStart();
+
+		expect(mockSyncTimer).not.toHaveBeenCalled();
+	});
+
+	it('remembers its first heartbeat as sent when it went, not when its answer came back after a sleep', async () => {
+		const sentAt = Date.now();
+		let now = sentAt;
+		const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+		const beatenAt = new Date(NOW + 2_000).toISOString();
+		mockSyncTimer.mockImplementationOnce(async (heartbeat?: unknown) => {
+			mockHeartbeatBodies.push(heartbeat);
+			// The computer slept for ten minutes before the answer came back
+			now = sentAt + 10 * MINUTE;
+			return { data: { running: true, lastLog: { ...(mockGauzy.lastLog as TimeLog), stoppedAt: beatenAt } } };
+		});
+		const { pressStart } = renderTab();
+
+		await pressStart();
+		clock.mockRestore();
+
+		expect(JSON.parse(String(window.localStorage.getItem('ever-teams.timer.last-heartbeat')))).toEqual({
+			timeLogId: 'log-new',
+			at: sentAt,
+			stoppedAt: beatenAt
+		});
 	});
 });
 

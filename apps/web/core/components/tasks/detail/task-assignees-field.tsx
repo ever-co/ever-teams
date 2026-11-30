@@ -2,7 +2,6 @@
 
 import { useCallback, useMemo } from 'react';
 import Link from 'next/link';
-import { useAtomValue } from 'jotai';
 import { useTranslations } from 'next-intl';
 import { Plus } from '@/core/components/icons';
 import { TaskPropertyMenu, type TaskPropertyMenuOption } from '@/core/components/tasks/task-property-menu';
@@ -10,7 +9,7 @@ import { PersonAvatar, personFromTaskMember, personFromTeamMember } from '@/core
 import { useTaskMemberManagement } from '@/core/hooks/tasks/use-task-member-management';
 import { useTaskQueries } from '@/core/hooks/organizations/teams/use-task-queries';
 import { isAssignedTo, useActivateOnSelfAssign } from '@/core/hooks/tasks/use-task-self-assignment';
-import { activeTeamState } from '@/core/stores';
+import { useTaskTeam } from '@/core/hooks/tasks/use-task-team';
 import type { TOrganizationTeamEmployee } from '@/core/types/schemas';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
 import { DETAIL_MUTED_TEXT } from './task-detail-recipes';
@@ -51,8 +50,8 @@ function AssigneeChip({ member }: Readonly<{ member: TaskMember }>) {
 
 export function TaskAssigneesField({ task }: Readonly<{ task: TTask }>) {
 	const t = useTranslations();
-	const activeTeam = useAtomValue(activeTeamState);
-	const teamMembers = useMemo(() => activeTeam?.members ?? [], [activeTeam?.members]);
+	const taskTeam = useTaskTeam(task);
+	const teamMembers = useMemo(() => taskTeam?.members ?? [], [taskTeam?.members]);
 	const { assignMember, unassignMember } = useTaskMemberManagement(task, teamMembers);
 	const { getTaskById } = useTaskQueries();
 	const activateOnSelfAssign = useActivateOnSelfAssign(task);

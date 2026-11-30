@@ -104,7 +104,11 @@ export function TaskIssueRow({ task, statusColor, isLive = false, trailing }: Re
 				onClick={openIssue}
 				className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-lg py-2 pl-0.5 outline-none focus-visible:ring-[3px] focus-visible:ring-inset focus-visible:ring-ring/25"
 			>
-				{number && <span className="shrink-0 tabular-nums text-muted-foreground">#{number}</span>}
+				{number && (
+					<span dir="ltr" className="shrink-0 tabular-nums text-muted-foreground">
+						#{number}
+					</span>
+				)}
 				<span
 					className={cn(
 						'min-w-0 truncate font-medium text-foreground',

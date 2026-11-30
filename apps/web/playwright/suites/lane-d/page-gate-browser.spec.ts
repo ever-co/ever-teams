@@ -236,7 +236,7 @@ test.describe('lane-d · what a signed-out browser is actually given', () => {
 });
 
 test.describe('lane-d · the RTL locale', () => {
-	test('the Arabic render carries lang="ar" and no dir — the app never sets one', async ({ anon }) => {
+	test('the Arabic render carries lang="ar" and dir="rtl"', async ({ anon }) => {
 		// `anon` (fixtures.ts:166-179) navigates without waiting for a shell, which is right here: a sign-in page has
 		// none. `app/auth` pages answer 200 to an anonymous visitor, so this is the page the gate leaves alone.
 		const page = await anon('/ar/auth/passcode');
@@ -252,19 +252,15 @@ test.describe('lane-d · the RTL locale', () => {
 			'ar'
 		);
 
-		// `getAttribute`, not `toHaveAttribute`: an attribute that is simply absent is what is being pinned here, and
-		// Playwright's toHaveAttribute fails on a missing attribute whatever the expected value is.
-		const dir = await html.getAttribute('dir');
-		expect(
-			dir,
-			'finding D-6, the half that is verified: <html> for /ar carries no dir today — it is rendered in three places only (app/[locale]/layout-component.tsx:107-113, app/not-found.tsx:18, app/global-error.tsx:22) and none sets one. If it now carries a dir, that is the moment D-6 changed and the expectation below has to be re-read, not deleted. D-6 is NOT "the app has no RTL": core/components/pages/chat/message-item.tsx:82 + :118 set dir on the message body for ar/he, chat components use Tailwind rtl: utilities, and limit-heatmap.tsx:949 reads getComputedStyle().direction — see PLAN.md D-6 for what is still unmeasured.'
-		).toBeNull();
+		// Finding D-6 is fixed (#5625): the locale layout writes dir from textDirectionOf(locale), right to left for ar
+		// and he. app/not-found.tsx and app/global-error.tsx render their own <html> outside the locale layout.
+		await expect(html, `the Arabic page was not served with dir="rtl" (${page.url()})`).toHaveAttribute(
+			'dir',
+			'rtl'
+		);
 
 		const direction = await page.evaluate(() => getComputedStyle(document.documentElement).direction);
-		expect(
-			direction,
-			`finding D-6: <html> for ar computes direction ${direction}; no <html> in this app sets dir (app/[locale]/layout-component.tsx:107-113, app/not-found.tsx:18, app/global-error.tsx:22), though core/components/pages/chat/message-item.tsx:118 does set it on the chat message body for ar/he`
-		).toBe('ltr');
+		expect(direction, `finding D-6: <html> for ar computes direction ${direction}, not rtl`).toBe('rtl');
 	});
 
 	test('a protected page under /ar/ is gated exactly like the same page with no prefix', async ({ anon }) => {

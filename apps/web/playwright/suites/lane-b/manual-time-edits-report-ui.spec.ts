@@ -135,8 +135,9 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *   `common.TODAY` / `common.YESTERDAY` else the short weekday, `:52-86`) and `EntryMenu` (`common.MORE_OPTIONS` →
  *   `common.EDIT` / `common.DELETE`, `:213-244`).
  * - Toolbar: `manual-time-edits-toolbar.tsx` — `useEditsFilterCategories` `:115-153` (Members / Projects / Billable,
- *   and `KIND_LABEL` **only while the history is ready** `:142-150`); "No project" is the first project option
- *   `:73-82`; `AppliedEditsFilters` renders nothing when no filter is applied `:206-208`, a chip is
+ *   Tasks after Projects since #3157, and `KIND_LABEL` **only while the history is ready** `:142-150`); "No project"
+ *   is the first project option `:73-82`; `AppliedEditsFilters` renders nothing when no filter is applied
+ *   `:206-208`, a chip is
  *   `fieldLabel:` + the name + a button labelled `dashboard.timesheets.REMOVE_FILTER` `:225`, then
  *   `common.CLEAR_FILTERS` `:238`; `EditsActionControl` `allCount = figures.entryCount + figures.deletedCount` `:256`
  *   and hands those counts to the `SegmentedControl` as plain numbers `:244-271`, so a tab reads `All4` while a feed
@@ -1972,8 +1973,8 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		await openFilterCategory(page, C.MEMBERS);
 		expect(
 			await allTextsOf(page.locator('[role=menuitem]:visible')),
-			'the filter menu is not Members, Projects, Billable and Kind of change while the history is ready'
-		).toEqual([C.MEMBERS, SHEET.PROJECTS, SHEET.BILLABLE, M.KIND_LABEL]);
+			'the filter menu is not Members, Projects, Tasks, Billable and Kind of change while the history is ready'
+		).toEqual([C.MEMBERS, SHEET.PROJECTS, C.TASKS, SHEET.BILLABLE, M.KIND_LABEL]);
 		// each option's text carries the avatar initials before the name (`tasks/property-filter-menu.tsx:218-219`)
 		expect(
 			await allTextsOf(page.locator('[role=menuitemcheckbox]:visible')),
@@ -2233,7 +2234,7 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		expect(
 			await allTextsOf(page.locator('[role=menuitem]:visible')),
 			'finding 5: the Kind of change category survived a history that answered nothing'
-		).toEqual([C.MEMBERS, SHEET.PROJECTS, SHEET.BILLABLE]);
+		).toEqual([C.MEMBERS, SHEET.PROJECTS, C.TASKS, SHEET.BILLABLE]);
 		await closeFilterMenu(page);
 
 		report('history-406', {
@@ -2285,7 +2286,7 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		expect(
 			await allTextsOf(page.locator('[role=menuitem]:visible')),
 			'the Kind of change category survived a history that errored'
-		).toEqual([C.MEMBERS, SHEET.PROJECTS, SHEET.BILLABLE]);
+		).toEqual([C.MEMBERS, SHEET.PROJECTS, C.TASKS, SHEET.BILLABLE]);
 		await closeFilterMenu(page);
 
 		report('history-500', {

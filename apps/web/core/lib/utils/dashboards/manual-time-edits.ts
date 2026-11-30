@@ -12,6 +12,7 @@ import {
 	projectFilterValueOf,
 	startOfLog,
 	statusOfLog,
+	taskValueOf,
 	workDayOfLog
 } from '@/core/lib/utils/dashboards/timesheets';
 import { dateFormatOf, hasDateFormat, type FormatLocale } from '@/core/lib/utils/workspace-formats';
@@ -33,6 +34,8 @@ export const BILLABLE_VALUES: ReadonlyArray<BillableValue> = ['billable', 'non-b
 export interface EditsFilters {
 	members: string[];
 	projects: string[];
+	/** The tasks the entries point to, `NO_TASK_VALUE` for an entry without one (#3157). */
+	tasks: string[];
 	billable: string[];
 	/** The kinds of change (time, task or project, billable, deleted), read from the entries' history. */
 	kinds: string[];
@@ -40,7 +43,7 @@ export interface EditsFilters {
 
 export type EditsFilterField = keyof EditsFilters;
 
-export const EMPTY_EDITS_FILTERS: EditsFilters = { members: [], projects: [], billable: [], kinds: [] };
+export const EMPTY_EDITS_FILTERS: EditsFilters = { members: [], projects: [], tasks: [], billable: [], kinds: [] };
 
 export interface EditsMember {
 	employeeId: string;
@@ -302,14 +305,18 @@ function matchesAnyPicked(values: ReadonlyArray<string>, picked: ReadonlyArray<s
 }
 
 /**
- * Projects, billable and kinds of change narrow the loaded entries (logs without a project cannot be asked of Gauzy
- * by id, and the kinds come from the history read beside them).
+ * Projects, tasks, billable and kinds of change narrow the loaded entries (logs without a project or a task cannot be
+ * asked of Gauzy by id, and the kinds come from the history read beside them). A deleted entry's task is the one its
+ * deletion recorded.
  */
 export function entryMatchesFilters(entry: ManualTimeEntry, filters: EditsFilters) {
 	const matchesProject = matchesPicked(entry.projectValue, filters.projects);
+	const matchesTask = matchesPicked(taskValueOf(entry.log), filters.tasks);
 	const matchesBillable = matchesPicked(billableValueOf(entry), filters.billable);
 	const matchesKind = matchesAnyPicked(entry.changeKinds, filters.kinds);
-	return matchesProject && matchesBillable && matchesKind;
+	const matchesWork = matchesProject && matchesTask;
+	const matchesMarks = matchesBillable && matchesKind;
+	return matchesWork && matchesMarks;
 }
 
 export function entryMatchesAction(entry: ManualTimeEntry, action: ChangeAction) {

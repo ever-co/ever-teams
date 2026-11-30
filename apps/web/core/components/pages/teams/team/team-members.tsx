@@ -110,6 +110,8 @@ export const TeamMembersView = memo<TeamMembersViewProps>(
 			return members.filter((member) => member.id !== currentUser?.id).sort(sortByOrder);
 		}, [members, currentUser?.id]);
 
+		const hasCardsToShow = !!currentUser || otherMembers.length > 0;
+
 		// Early return for empty members
 		if (teamsFetching) {
 			return <TeamMembersSkeleton view={view} />;
@@ -138,7 +140,7 @@ export const TeamMembersView = memo<TeamMembersViewProps>(
 		const containerContent = viewConfig.useTransition ? (
 			<Transition
 				as="div"
-				show={!!currentUser}
+				show={hasCardsToShow}
 				enter="transition-opacity duration-75"
 				enterFrom="opacity-0"
 				enterTo="opacity-100"

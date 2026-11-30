@@ -237,4 +237,32 @@ describe('useSheetEditing', () => {
 		expect(mockCreateTimesheetFrom).not.toHaveBeenCalled();
 		expect(mockGetTimeLogs).toHaveBeenCalledWith(expect.objectContaining({ withEntryLabels: true }));
 	});
+
+	it("reads the saved time over the profile's days before a write, the days new time is placed on (#5725)", async () => {
+		mockGetTimeLogs.mockResolvedValue([]);
+		const monday = new Date(2024, 0, 8);
+		const day: SheetDay = { key: localDayKeyOf(monday), date: monday, isToday: false, isWeekend: false };
+		const identity = rowIdentityOfTask({ id: 'task', title: 'Task', projectId: null } as TTask, undefined, null);
+
+		const inProfileZone = renderEditing({
+			source: sourceOf({ dayZone: 'Asia/Tokyo' }),
+			member: VIEWER,
+			organization: organizationOf({})
+		});
+		await act(async () => {
+			await inProfileZone.writes.commitCell(identity, day, 3600);
+		});
+		expect(mockGetTimeLogs).toHaveBeenLastCalledWith(expect.objectContaining({ timeZone: 'Asia/Tokyo' }));
+
+		const withoutProfileZone = renderEditing({
+			source: sourceOf({}),
+			member: VIEWER,
+			organization: organizationOf({})
+		});
+		await act(async () => {
+			await withoutProfileZone.writes.commitCell(identity, day, 3600);
+		});
+		const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		expect(mockGetTimeLogs).toHaveBeenLastCalledWith(expect.objectContaining({ timeZone: browserZone }));
+	});
 });

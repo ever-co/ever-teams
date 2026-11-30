@@ -49,3 +49,12 @@ export const isOwnTrackingOffState = atom<boolean>((get) => {
 	}
 	return !canMemberTrackTime(membership);
 });
+
+/** Whether the signed-in user opened a team they are not a member of. False while the team or the user loads. */
+export const isNotInActiveTeamState = atom<boolean>((get) => {
+	if (get(timerStatusState)?.running) {
+		return false;
+	}
+	const membership = get(ownMembershipState);
+	return membership === undefined;
+});

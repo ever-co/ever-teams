@@ -41,10 +41,11 @@ export function Breadcrumb({ paths, className }: Props) {
 						<React.Fragment key={crumbKeyOf(path)}>
 							{!isFirst && (
 								<li aria-hidden="true" className="shrink-0">
-									<ChevronRight className="size-3.5 text-muted-foreground/70" />
+									<ChevronRight className="size-3.5 text-muted-foreground/70 rtl:-scale-x-100" />
 								</li>
 							)}
 							<li
+								dir="auto"
 								className={clsxm('min-w-0 truncate', isCurrent && 'font-medium text-foreground')}
 								aria-current={isCurrent ? 'page' : undefined}
 							>
