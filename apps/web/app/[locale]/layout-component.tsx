@@ -15,6 +15,7 @@ import { useRuntimeEnvHtmlProps } from '@/core/components/providers/runtime-env-
 import { isPostHogConfigured } from './(main)/integration/posthog/posthog-config';
 import { APP_FAVICON_URL, IS_DEV_MODE } from '@/core/constants/config/constants';
 import { DEFAULT_INTL_TIME_ZONE, browserIntlTimeZone } from '@/core/lib/helpers/intl-time-zone';
+import { textDirectionOf } from '@/core/lib/i18n/text-direction';
 import { cn } from '@/core/lib/helpers';
 import { MutationErrorToaster } from '@/core/components/common/mutation-error-toaster';
 import { DevErrorToaster } from '@/core/components/common/dev-error-toaster';
@@ -106,6 +107,7 @@ const LocaleLayoutComponent = (props: Props) => {
 	return (
 		<html
 			lang={locale}
+			dir={textDirectionOf(locale)}
 			className="font-sans"
 			data-scroll-behavior="smooth"
 			suppressHydrationWarning

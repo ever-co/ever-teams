@@ -142,14 +142,14 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 export const TRACKING_OFF_NOTICE_CLASS_NAME = 'max-w-72 py-2 @4xl/task-block:py-0';
 
 /**
- * The timer sits in the light well of the profile page. Beside the task field it becomes the block's right pane: flush
- * with the card's top, bottom and right edges (cancelling the card padding), its corners inherited, a hairline on its
- * left.
+ * The timer sits in the light well of the profile page. Beside the task field it becomes the block's end pane (the
+ * right one in a left-to-right page): flush with the card's top, bottom and end edges (cancelling the card padding),
+ * its corners inherited, a hairline on its start side.
  */
 export const TIMER_PANE = clsxm(
 	'flex w-full max-w-fit shrink-0 items-center rounded-xl bg-foreground/[0.025] px-2',
-	'@4xl/task-block:-my-4 @4xl/task-block:-mr-4 @4xl/task-block:self-stretch @4xl/task-block:rounded-l-none',
-	'@4xl/task-block:rounded-r-[inherit] @4xl/task-block:hairline-l @4xl/task-block:border-border @4xl/task-block:px-4'
+	'@4xl/task-block:-my-4 @4xl/task-block:-me-4 @4xl/task-block:self-stretch @4xl/task-block:rounded-s-none',
+	'@4xl/task-block:rounded-e-[inherit] @4xl/task-block:hairline-s @4xl/task-block:border-border @4xl/task-block:px-4'
 );
 
 /** While the timer runs the pane takes the brand tint, so the state reads from across the page. */

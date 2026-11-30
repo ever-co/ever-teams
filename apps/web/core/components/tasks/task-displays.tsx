@@ -66,7 +66,7 @@ export function TaskNameInfoDisplay({
 				)}
 				<span className={clsxm('font-normal grow truncate text-foreground', taskTitleClassName)}>
 					<span className={clsxm('font-normal text-muted-foreground tabular-nums', taskNumberClassName)}>
-						#{task?.taskNumber} {dash && '-'}
+						<bdi dir="ltr">#{task?.taskNumber}</bdi> {dash && '-'}
 					</span>
 					{task?.title}
 					{showSize && <span className={clsxm(size && `${color}`)}>{size && '  ' + short}</span>}

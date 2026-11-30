@@ -343,7 +343,11 @@ function TaskRowTitle({
 		<div className={TASK_ROW_TASK_CELL}>
 			<TaskPropertyIcon kind="issueType" name={issueTypeOf(task)} />
 			<TaskDrawerLink taskId={task.id} title={task.title} className={TASK_TITLE_LINK}>
-				{hasNumber && <span className="shrink-0 font-normal tabular-nums text-muted-foreground">{number}</span>}
+				{hasNumber && (
+					<span dir="ltr" className="shrink-0 font-normal tabular-nums text-muted-foreground">
+						{number}
+					</span>
+				)}
 				<span className={clsxm(TASK_TITLE_TEXT, titleClassName)}>{task.title}</span>
 			</TaskDrawerLink>
 			{isCurrent && <LiveMark />}

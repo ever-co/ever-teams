@@ -131,7 +131,7 @@ export function TaskNumberButton({ task, className }: Readonly<{ task: TTask; cl
 							className
 						)}
 					>
-						#{number}
+						<bdi dir="ltr">#{number}</bdi>
 					</button>
 				}
 			/>

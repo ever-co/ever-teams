@@ -18,8 +18,16 @@ const TOOLTIP_DELAY_MS = 400;
  */
 export const APP_RAIL_WIDTH_CLASS = 'w-12 md:[&~.peer]:[--sidebar-width-icon:3rem]';
 
-/** The fixed sidebar moves right by the rail's width. */
-export const APP_RAIL_SIDEBAR_CLASS = 'md:left-12 md:pl-0';
+/**
+ * The fixed sidebar moves away from the rail by the rail's width: to the right in a left-to-right page, to the left in
+ * a right-to-left one, where the rail and the sidebar sit on the right side.
+ */
+export function appRailSidebarClassOf(side: 'left' | 'right'): string {
+	if (side === 'right') {
+		return 'md:right-12 md:pr-0';
+	}
+	return 'md:left-12 md:pl-0';
+}
 
 const RAIL_SLOT = 'flex size-10 items-center justify-center rounded-lg';
 

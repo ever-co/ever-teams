@@ -6,12 +6,10 @@ import { appCallsMatching, jarCookieNames, watchMockApi } from './lane-auth-help
 /**
  * The locale surfaces, rendered.
  *
- * `app/[locale]/layout-component.tsx` writes `<html lang={locale}>` and **nothing else**: no `dir`, anywhere in
- * `app/`, `core/components/layouts/` or `core/components/auth/` (grep for `dir=` finds none there). The only
- * right-to-left handling in the app is `core/components/pages/chat/message-item.tsx`
- * (`RTL_LANGUAGES = new Set(['ar','he'])`, a `dir` on one message body). So an Arabic page is Arabic *copy* in a
- * left-to-right document, and the tests below say that as it is rather than asserting the direction a reader would
- * expect. `ar` and `he` are both in `APPLICATION_LANGUAGES_CODE` (`core/constants/config/constants.tsx`).
+ * `app/[locale]/layout-component.tsx` writes `<html lang={locale} dir={textDirectionOf(locale)}>`
+ * (`core/lib/i18n/text-direction.ts`, #5625): `ar` and `he` read from right to left, the other languages from left to
+ * right. So an Arabic page is Arabic copy in a right-to-left document. `ar` and `he` are both in
+ * `APPLICATION_LANGUAGES_CODE` (`core/constants/config/constants.tsx`).
  *
  * The locale lives in two places that are not the same thing — the URL prefix (`next-intl`,
  * `localePrefix: 'as-needed'`) and the app's own `auth-active-language` cookie — and one test pins that they can
@@ -33,8 +31,8 @@ const documentLocale = (page: {
 		direction: getComputedStyle(document.documentElement).direction
 	}));
 
-test.describe('lane-b · the locale surfaces render, and the direction they do not render', () => {
-	test('an Arabic sign-in page says so in its markup and in its copy — and keeps a left-to-right document', async ({
+test.describe('lane-b · the locale surfaces render, with the direction of their language', () => {
+	test('an Arabic sign-in page says so in its markup and in its copy — and reads from right to left', async ({
 		anon
 	}) => {
 		const view = await anon('/ar/auth/passcode');
@@ -59,17 +57,12 @@ test.describe('lane-b · the locale surfaces render, and the direction they do n
 			'the Arabic sign-in page does not carry the same field id the other locales do'
 		).toBeVisible();
 
-		// REAL DEFECT, asserted as it is: `ar` is a right-to-left language and the document is left-to-right,
-		// because nothing but `lang` is written on <html>. A fix that sets `dir="rtl"` fails these two assertions,
-		// on purpose. The app's only RTL handling is `core/components/pages/chat/message-item.tsx`.
+		// `ar` is a right-to-left language: the layout writes `dir` on <html> from `textDirectionOf(locale)` (#5625).
 		expect(
 			locale.dirAttribute,
-			'the Arabic page now sets a dir attribute — update this pin and say what changed'
-		).toBeNull();
-		expect(
-			locale.direction,
-			`the Arabic page now renders ${locale.direction} — update this pin and say what changed`
-		).toBe('ltr');
+			`the Arabic page was served <html dir="${locale.dirAttribute}">, not dir="rtl"`
+		).toBe('rtl');
+		expect(locale.direction, `the Arabic page renders ${locale.direction}, not rtl`).toBe('rtl');
 	});
 
 	test('a French sign-in page renders French copy', async ({ anon }) => {

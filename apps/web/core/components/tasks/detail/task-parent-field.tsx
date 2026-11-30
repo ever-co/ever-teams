@@ -31,7 +31,11 @@ export function TaskReferenceChip({ task, className }: Readonly<{ task: TTask; c
 	return (
 		<Link href={`/task/${task.id}`} onClick={openTask} title={task.title} className={className ?? DETAIL_TASK_CHIP}>
 			<TaskPropertyIcon kind="issueType" name={task.issueType ?? undefined} className="size-4" />
-			{number && <span className="shrink-0 tabular-nums text-muted-foreground">#{number}</span>}
+			{number && (
+				<span dir="ltr" className="shrink-0 tabular-nums text-muted-foreground">
+					#{number}
+				</span>
+			)}
 			<span className="min-w-0 truncate">{task.title}</span>
 		</Link>
 	);
