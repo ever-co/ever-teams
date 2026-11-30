@@ -356,11 +356,6 @@ export function usePaymentsDueReport({ unnamedLabel }: Readonly<{ unnamedLabel: 
 		void refetchQuery();
 	}, [refetchQuery]);
 
-	const clearMembers = useCallback(() => setSelectedEmployeeIds([]), []);
-	const removeMember = useCallback((employeeId: string) => {
-		setSelectedEmployeeIds((current) => current.filter((id) => id !== employeeId));
-	}, []);
-
 	const filters = useMemo<PaymentsFilterSelection>(
 		() => ({ members: appliedEmployeeIds, projects: selectedProjectIds }),
 		[appliedEmployeeIds, selectedProjectIds]
@@ -393,10 +388,6 @@ export function usePaymentsDueReport({ unnamedLabel }: Readonly<{ unnamedLabel: 
 		grouping,
 		setGrouping,
 		members,
-		appliedEmployeeIds,
-		setSelectedEmployeeIds,
-		clearMembers,
-		removeMember,
 		filters,
 		isFiltered,
 		setFilter,
