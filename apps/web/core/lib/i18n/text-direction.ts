@@ -1,4 +1,4 @@
-export type TextDirection = 'ltr' | 'rtl';
+type TextDirection = 'ltr' | 'rtl';
 
 const RIGHT_TO_LEFT_LANGUAGES = ['ar', 'he'];
 

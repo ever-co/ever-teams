@@ -642,5 +642,33 @@
 	{
 		"id": "removed:testNames:apps/web/playwright/suites/lane-a/my-week-page-ui.spec.ts::a refused week read: the error notice, the page without its body, and Try again sending the read again::#1",
 		"reason": "#5910 renamed this lane test to 'a refused week read: the error notice, the empty body recovers its summary when Try again reads the same week': the same refused read and Try again, now also checking that the week's summary comes back. Test code only."
+	},
+	{
+		"id": "removed:navigation:apps/web/core/hooks/daily-plans/use-plan-editor.ts::router.push=<dynamic:workDiaryPathOf(planDay)>::#1",
+		"reason": "Same navigation to the same Work diary route: #5899 (#5725) passes the day in the profile's time zone as the current day, where the browser's own day was passed (`today`, `new Date()`)."
+	},
+	{
+		"id": "removed:navigation:apps/web/core/hooks/dashboards/work-diary/use-work-diary-page.ts::router.replace=<dynamic:workDiaryPathOf(day, new Date(), nextView)>::#1",
+		"reason": "Same navigation to the same Work diary route: #5899 (#5725) passes the day in the profile's time zone as the current day, where the browser's own day was passed (`today`, `new Date()`)."
+	},
+	{
+		"id": "removed:navigation:apps/web/core/hooks/dashboards/work-diary/use-work-diary-page.ts::router.replace=<dynamic:workDiaryPathOf(next, new Date(), view)>::#1",
+		"reason": "Same navigation to the same Work diary route: #5899 (#5725) passes the day in the profile's time zone as the current day, where the browser's own day was passed (`today`, `new Date()`)."
+	},
+	{
+		"id": "removed:navigation:apps/web/core/hooks/dashboards/work-diary/use-work-diary-page.ts::router.replace=<dynamic:workDiaryPathOf(today, today, view)>::#1",
+		"reason": "Same navigation to the same Work diary route: #5899 (#5725) passes the day in the profile's time zone as the current day, where the browser's own day was passed (`today`, `new Date()`)."
+	},
+	{
+		"id": "removed:testNames:apps/web/playwright/suites/lane-b/locale-rendering.spec.ts::an Arabic sign-in page says so in its markup and in its copy — and keeps a left-to-right document::#1",
+		"reason": "Renamed by #5870 (#5625), which makes Arabic and Hebrew pages read from right to left: the test froze the defect (no dir attribute). The same test now checks dir=\"rtl\"."
+	},
+	{
+		"id": "removed:testNames:apps/web/playwright/suites/lane-b/locale-rendering.spec.ts::lane-b · the locale surfaces render, and the direction they do not render::#1",
+		"reason": "Renamed by #5870 (#5625), which makes Arabic and Hebrew pages read from right to left: the test froze the defect (no dir attribute). The same test now checks dir=\"rtl\"."
+	},
+	{
+		"id": "removed:testNames:apps/web/playwright/suites/lane-d/page-gate-browser.spec.ts::the Arabic render carries lang=\"ar\" and no dir — the app never sets one::#1",
+		"reason": "Renamed by #5870 (#5625), which makes Arabic and Hebrew pages read from right to left: the test froze the defect (no dir attribute). The same test now checks dir=\"rtl\"."
 	}
 ]
