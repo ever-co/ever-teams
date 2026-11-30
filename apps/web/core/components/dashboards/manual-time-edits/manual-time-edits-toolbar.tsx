@@ -10,18 +10,21 @@ import {
 	taskChoiceOfLog,
 	taskFilterOptionsOf
 } from '@/core/components/dashboards/kit/task-filter-options';
-import { Clock, DollarCircle, Folder, History, Task, Trash, Users } from '@/core/components/icons';
+import { Calendar, Clock, DollarCircle, Folder, History, Task, Trash, Users } from '@/core/components/icons';
 import {
 	PropertyFilterMenu,
 	type PropertyFilterCategory,
 	type PropertyFilterOption
 } from '@/core/components/tasks/property-filter-menu';
 import { useOrganizationProjectsQuery } from '@/core/hooks/organizations/projects/use-organization-projects-query';
+import { useWorkspaceLocale } from '@/core/hooks/common/use-workspace-locale';
 import { AppliedPropertyFilters } from '@/core/components/dashboards/kit/applied-property-filters';
 import { imgTitle } from '@/core/lib/helpers/index';
 import { cn } from '@/core/lib/helpers';
 import { NO_PROJECT_VALUE } from '@/core/lib/utils/dashboards/timesheets';
 import { CHANGE_KIND_VALUES, type ChangeKindValue } from '@/core/lib/utils/time-log-history';
+import { dateFormatOf, type FormatLocale } from '@/core/lib/utils/workspace-formats';
+import { editedDayChoicesOf } from '@/core/lib/utils/dashboards/manual-time-edits';
 import type {
 	BillableValue,
 	ChangeAction,
@@ -118,6 +121,20 @@ function kindOptionsOf(t: Translate): PropertyFilterOption[] {
 	return CHANGE_KIND_VALUES.map((kind) => ({ value: kind, name: t(KIND_LABEL_KEYS[kind]), icon: KIND_ICONS[kind] }));
 }
 
+/** A day of this year reads "Thu, Nov 12"; a day of another year carries its year. */
+function editedDayOptionsOf(entries: ReadonlyArray<ManualTimeEntry>, locale: FormatLocale): PropertyFilterOption[] {
+	const thisYear = new Date().getFullYear();
+	const dayFormat = dateFormatOf(locale, { weekday: 'short', month: 'short', day: 'numeric' });
+	const dayOfYearFormat = dateFormatOf(locale, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+	return editedDayChoicesOf(entries).map((choice) => {
+		const isThisYear = choice.day.getFullYear() === thisYear;
+		if (isThisYear) {
+			return { value: choice.key, name: dayFormat.format(choice.day) };
+		}
+		return { value: choice.key, name: dayOfYearFormat.format(choice.day) };
+	});
+}
+
 /** An entry's task as the report shows it: a deleted entry's title comes from its deletion, not from its log. */
 function taskChoiceOfEntry(entry: ManualTimeEntry): ReportTaskChoice {
 	return { ...taskChoiceOfLog(entry.log), title: entry.taskTitle };
@@ -134,6 +151,7 @@ export function useEditsFilterCategories(
 ) {
 	const t = useTranslations();
 	const { organizationProjects } = useOrganizationProjectsQuery();
+	const locale = useWorkspaceLocale();
 	return useMemo<PropertyFilterCategory<EditsFilterField>[]>(() => {
 		const categories: PropertyFilterCategory<EditsFilterField>[] = [
 			{
@@ -174,8 +192,15 @@ export function useEditsFilterCategories(
 				options: kindOptionsOf(t)
 			});
 		}
+		categories.push({
+			field: 'editedDays',
+			keepsCase: true,
+			icon: <Calendar />,
+			label: t('dashboard.manualTimeEdits.COLUMN_EDITED_AT'),
+			options: editedDayOptionsOf(entries, locale)
+		});
 		return categories;
-	}, [entries, hasChangeKinds, members, organizationProjects, t]);
+	}, [entries, hasChangeKinds, locale, members, organizationProjects, t]);
 }
 
 export function EditsFilterMenu({
