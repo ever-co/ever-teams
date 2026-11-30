@@ -6894,7 +6894,8 @@
 			"taskProject": "Changer le projet",
 			"taskAssignee": "Changer les personnes assignées",
 			"sidebarToggle": "Afficher ou masquer la barre latérale",
-			"taskSearchFocus": "Rechercher dans la liste"
+			"taskSearchFocus": "Rechercher dans la liste",
+			"listSelectAll": "Sélectionner toutes les tâches"
 		},
 		"CHAT_SINGLE_KEY": "Une touche du chat est une seule touche, pas une séquence.",
 		"CHAT_TAKEN": "Le chat utilise déjà cette touche (mise en forme, envoi, déplacement ou défilement).",

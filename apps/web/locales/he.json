@@ -6894,7 +6894,8 @@
 			"taskProject": "שינוי הפרויקט",
 			"taskAssignee": "שינוי האחראים",
 			"sidebarToggle": "הצגה או הסתרה של סרגל הצד",
-			"taskSearchFocus": "חיפוש ברשימה"
+			"taskSearchFocus": "חיפוש ברשימה",
+			"listSelectAll": "בחירת כל המשימות"
 		},
 		"CHAT_SINGLE_KEY": "מקש של הצ'אט הוא מקש אחד, לא רצף.",
 		"CHAT_TAKEN": "הצ'אט כבר משתמש במקש הזה (עיצוב, שליחה, תנועה או גלילה).",

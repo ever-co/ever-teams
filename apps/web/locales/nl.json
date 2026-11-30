@@ -6894,7 +6894,8 @@
 			"taskProject": "Project wijzigen",
 			"taskAssignee": "Toegewezen personen wijzigen",
 			"sidebarToggle": "Zijbalk tonen of verbergen",
-			"taskSearchFocus": "In de lijst zoeken"
+			"taskSearchFocus": "In de lijst zoeken",
+			"listSelectAll": "Alle taken selecteren"
 		},
 		"CHAT_SINGLE_KEY": "Een chattoets is één toets, geen reeks.",
 		"CHAT_TAKEN": "De chat gebruikt die toets al (opmaak, verzenden, verplaatsen of scrollen).",

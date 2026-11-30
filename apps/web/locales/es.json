@@ -6894,7 +6894,8 @@
 			"taskProject": "Cambiar el proyecto",
 			"taskAssignee": "Cambiar los asignados",
 			"sidebarToggle": "Mostrar u ocultar la barra lateral",
-			"taskSearchFocus": "Buscar en la lista"
+			"taskSearchFocus": "Buscar en la lista",
+			"listSelectAll": "Seleccionar todas las tareas"
 		},
 		"CHAT_SINGLE_KEY": "Una tecla del chat es una sola tecla, no una secuencia.",
 		"CHAT_TAKEN": "El chat ya usa esa tecla (formato, envío, movimiento o desplazamiento).",

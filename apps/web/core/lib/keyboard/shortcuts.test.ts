@@ -7,6 +7,8 @@ import {
 	effectiveBindings,
 	formatBinding,
 	isBrowserReserved,
+	isListSelectAllChord,
+	LIST_SELECT_ALL_BINDING,
 	matchListKey,
 	matchSequence,
 	overlaps,
@@ -268,6 +270,24 @@ describe('shortcut bindings', () => {
 		// A list key does not fire outside the list.
 		expect(matchSequence([press('KeyJ', 'j')], SHORTCUT_COMMANDS, bindings, ['global']).command).toBeNull();
 		expect(matchSequence([press('KeyJ', 'j')], SHORTCUT_COMMANDS, bindings, ['global', 'list']).command?.id).toBe('listDown');
+	});
+});
+
+describe('the list\'s select all key', () => {
+	it('is ⌘/Ctrl+A with no Shift and no Alt, whatever the layout prints', () => {
+		expect(isListSelectAllChord(press('KeyA', 'a', { ctrlKey: true }))).toBe(true);
+		expect(isListSelectAllChord(press('KeyA', 'a', { metaKey: true }))).toBe(true);
+		// A layout where the physical A prints another letter still selects all.
+		expect(isListSelectAllChord(press('KeyA', 'ф', { ctrlKey: true }))).toBe(true);
+		expect(isListSelectAllChord(parseBinding(LIST_SELECT_ALL_BINDING)![0])).toBe(true);
+	});
+
+	it('leaves the other chords on A alone', () => {
+		expect(isListSelectAllChord(press('KeyA', 'a'))).toBe(false);
+		expect(isListSelectAllChord(press('KeyA', 'A', { shiftKey: true }))).toBe(false);
+		expect(isListSelectAllChord(press('KeyA', 'a', { ctrlKey: true, shiftKey: true }))).toBe(false);
+		expect(isListSelectAllChord(press('KeyA', 'a', { ctrlKey: true, altKey: true }))).toBe(false);
+		expect(isListSelectAllChord(press('KeyB', 'b', { ctrlKey: true }))).toBe(false);
 	});
 });
 

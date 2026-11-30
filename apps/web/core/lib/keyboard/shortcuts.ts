@@ -178,6 +178,23 @@ const LIST_BUILT_IN_KEYS: ReadonlyMap<string, string> = new Map([
 	['escape', 'listClear']
 ]);
 
+/**
+ * The id the shortcuts sheet and the answered-keys list know the list's "select every task" key by. It is a fixed key
+ * of the list (⌘/Ctrl+A on a focused row), not a registry command: the person cannot rebind it.
+ */
+export const LIST_SELECT_ALL_KEY_ID = 'listSelectAll';
+
+/** The binding of that key, in the registry's syntax (`mod` is ⌘ on a Mac, Ctrl elsewhere). */
+export const LIST_SELECT_ALL_BINDING = 'mod+a';
+
+/**
+ * Whether a key press is the list's "select every task" chord: ⌘/Ctrl+A, with no Shift (⌘/Ctrl+Shift+A is the chat's
+ * "unreads") and no Alt.
+ */
+export function isListSelectAllChord(chord: ShortcutChord): boolean {
+	return chord.key === 'a' && chord.mod && !chord.shift && !chord.alt;
+}
+
 /** The key `+` is written `plus` in a binding, since `+` separates the keys of a chord. */
 const PLUS_KEY_NAME = 'plus';
 

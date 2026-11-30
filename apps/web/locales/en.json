@@ -6894,7 +6894,8 @@
 			"taskProject": "Change the project",
 			"taskAssignee": "Change the assignees",
 			"sidebarToggle": "Show or hide the sidebar",
-			"taskSearchFocus": "Search in the list"
+			"taskSearchFocus": "Search in the list",
+			"listSelectAll": "Select every task"
 		},
 		"CHAT_SINGLE_KEY": "A chat key is one key, not a sequence.",
 		"CHAT_TAKEN": "The chat already uses that key (formatting, sending, moving or scrolling).",

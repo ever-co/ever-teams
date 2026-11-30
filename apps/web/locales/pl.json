@@ -6894,7 +6894,8 @@
 			"taskProject": "Zmień projekt",
 			"taskAssignee": "Zmień przypisane osoby",
 			"sidebarToggle": "Pokaż lub ukryj pasek boczny",
-			"taskSearchFocus": "Szukaj na liście"
+			"taskSearchFocus": "Szukaj na liście",
+			"listSelectAll": "Zaznacz wszystkie zadania"
 		},
 		"CHAT_SINGLE_KEY": "Klawisz czatu to jeden klawisz, nie sekwencja.",
 		"CHAT_TAKEN": "Czat już używa tego klawisza (formatowanie, wysyłanie, przechodzenie lub przewijanie).",
