@@ -6,7 +6,7 @@
  */
 const PROJECT_BUDGET = '/reports/project-budget';
 const STORAGE_KEY = 'ever-teams-project-budget-filters';
-const REMOVE_PROJECT_CHIP = 'button[aria-label="Remove Fixture Project"]';
+const REMOVE_SAVED_PROJECT_CHIP = 'button[aria-label="Remove Fixture Project"]';
 
 function visitWithSavedFilters(saved: unknown) {
 	cy.visit(PROJECT_BUDGET, {
@@ -32,13 +32,13 @@ describe('Project budget filters kept for the next visit', () => {
 				organizationId: fixture.ids.organizationA,
 				filters: { projects: [fixture.ids.project], budgetTypes: [], statuses: [] }
 			});
-			cy.get(REMOVE_PROJECT_CHIP, { timeout: 30_000 }).should('be.visible').click();
-			cy.get(REMOVE_PROJECT_CHIP).should('not.exist');
+			cy.get(REMOVE_SAVED_PROJECT_CHIP, { timeout: 30_000 }).should('be.visible').click();
+			cy.get(REMOVE_SAVED_PROJECT_CHIP).should('not.exist');
 
 			cy.reload();
 			cy.waitForShellReady();
 			cy.contains('button', /^Filter$/, { timeout: 30_000 }).should('be.visible');
-			cy.get(REMOVE_PROJECT_CHIP).should('not.exist');
+			cy.get(REMOVE_SAVED_PROJECT_CHIP).should('not.exist');
 		});
 	});
 });

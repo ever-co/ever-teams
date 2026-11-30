@@ -4,7 +4,7 @@
  * #3158, Reports > Manual time edits: the Export menu offers an Excel file beside CSV and PDF, and picking it saves a
  * real .xlsx (a zip archive) named for the period.
  */
-const MANUAL_TIME_EDITS = '/reports/manual-time-edits';
+const EXCEL_EXPORT_PAGE = '/reports/manual-time-edits';
 const ZIP_SIGNATURE = 'PK';
 
 describe('Manual time edits exported as an Excel file', () => {
@@ -15,7 +15,7 @@ describe('Manual time edits exported as an Excel file', () => {
 	});
 
 	it('saves an .xlsx file of the entries', () => {
-		cy.hardVisit(MANUAL_TIME_EDITS);
+		cy.hardVisit(EXCEL_EXPORT_PAGE);
 		cy.window().then((window) => {
 			cy.spy(window.HTMLAnchorElement.prototype, 'click').as('linkClick');
 		});
