@@ -95,13 +95,16 @@ describe('shortcut bindings', () => {
 			helpOpen: 'mod+w',
 			// A browser chord anywhere in a sequence: it could never be finished.
 			goMine: 'mod+w m',
-			goViews: 'g mod+t'
+			goViews: 'g mod+t',
+			// The list's select all, which the focused row takes before the registry's listener sees it.
+			paletteOpen: 'mod+a'
 		});
 		expect(formatBinding(registry.get('listSaveView')!)).toBe('g e');
 		expect(formatBinding(registry.get('goTasks')!)).toBe('g t');
 		expect(formatBinding(registry.get('helpOpen')!)).toBe('?');
 		expect(formatBinding(registry.get('goMine')!)).toBe('g m');
 		expect(formatBinding(registry.get('goViews')!)).toBe('g v');
+		expect(formatBinding(registry.get('paletteOpen')!)).toBe('mod+k');
 	});
 
 	it('settles stored bindings that clash: in registry order, the first override in conflict goes back to its default', () => {
@@ -154,6 +157,13 @@ describe('shortcut bindings', () => {
 		expect(refusalOf(command('goOverdue'), parseBinding('g o')!)).toBeNull();
 		expect(refusalOf(command('goTasks'), parseBinding('alt+o')!)).toBeNull();
 		expect(refusalOf(command('listDown'), parseBinding('mod+w')!)).toBe('reserved');
+		// ⌘/Ctrl+A is the list's select all: a command on it would never run on a focused row. Not with Shift (the
+		// chat's unreads) or Alt, and not on the chat page, which has no rows of tasks.
+		expect(refusalOf(command('paletteOpen'), parseBinding(LIST_SELECT_ALL_BINDING)!)).toBe('listKey');
+		expect(refusalOf(command('listSaveView'), parseBinding('mod+a g')!)).toBe('listKey');
+		expect(refusalOf(command('paletteOpen'), parseBinding('mod+shift+a')!)).toBeNull();
+		expect(refusalOf(command('paletteOpen'), parseBinding('mod+alt+a')!)).toBeNull();
+		expect(refusalOf(command('chatUnreads'), parseBinding('mod+a')!)).toBe('chatTaken');
 	});
 
 	it('matches a row key: the built-in keys, then the exact chord, then without Shift (extend)', () => {

@@ -310,7 +310,8 @@ function isListBuiltInKey(chord: ShortcutChord): boolean {
  * own those chords — copy, select all, the sidebar's `Mod+B` — and would run as well); for a command of the chat page,
  * which matches one chord, a sequence (`chatSequence`) or a chord the page already answers (`chatTaken`: formatting,
  * editing, sending, moving in the composer, scrolling); or one starting with a key the list keeps for itself
- * (`listKey`), which would never reach the command while a row has the focus.
+ * (`listKey`: ↑, ↓, Enter, O, Esc, or its select all, ⌘/Ctrl+A), which would never reach the command while a row has
+ * the focus.
  */
 export function refusalOf(
 	command: ShortcutCommand,
@@ -322,7 +323,8 @@ export function refusalOf(
 	if (SINGLE_CHORD_CONTEXTS.has(command.context) && binding.length === 1 && CHAT_TAKEN_CHORDS.has(formatBinding(binding))) return 'chatTaken';
 	if (command.chordOnly && binding.some((chord) => chord.mod)) return 'modifier';
 	// The list's own keys only shadow a command that can reach a focused row; the chat page has no rows of tasks.
-	if (binding.length > 0 && isListBuiltInKey(binding[0]) && !SINGLE_CHORD_CONTEXTS.has(command.context)) return 'listKey';
+	const isListOwnKey = binding.length > 0 && (isListBuiltInKey(binding[0]) || isListSelectAllChord(binding[0]));
+	if (isListOwnKey && !SINGLE_CHORD_CONTEXTS.has(command.context)) return 'listKey';
 	return null;
 }
 

@@ -382,8 +382,10 @@ function TeamTasksRows({
 		if (!chord) {
 			return;
 		}
-		// ⌘/Ctrl+A on a row selects every task of the list (the header checkbox's "all"), not the page's text.
-		if (isListSelectAllChord(chord)) {
+		// ⌘/Ctrl+A on a row selects every task of the list (the header checkbox's "all"), not the page's text. It is
+		// matched by the physical A key, as the browser's own select all is, also while the registry is off.
+		const physicalChord = canRebind ? chord : chordOfEvent(event);
+		if (physicalChord && isListSelectAllChord(physicalChord)) {
 			event.preventDefault();
 			view.setManySelected(orderedIds, true);
 			return;

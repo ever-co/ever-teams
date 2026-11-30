@@ -201,12 +201,15 @@ describe('TeamTasksList keys', () => {
 	it('selects every task with ⌘/Ctrl+A on a row, whatever the registry, and keeps the page text unselected', () => {
 		for (const canRebind of [false, true]) {
 			const { row, view } = renderList({ canRebind });
-			const ctrl = fireEvent.keyDown(row('t2'), key('KeyA', 'a', { ctrlKey: true }));
+			const isDefaultAllowed = fireEvent.keyDown(row('t2'), key('KeyA', 'a', { ctrlKey: true }));
 			expect(view.setManySelected).toHaveBeenCalledWith(['t1', 't2', 't3'], true);
 			// preventDefault was called: the browser's select-all of the page's text does not run.
-			expect(ctrl).toBe(false);
+			expect(isDefaultAllowed).toBe(false);
 			fireEvent.keyDown(row('t1'), key('KeyA', 'a', { metaKey: true }));
 			expect(view.setManySelected).toHaveBeenCalledTimes(2);
+			// A layout where the physical A prints another letter (Russian: ф) still selects all, registry on or off.
+			fireEvent.keyDown(row('t1'), key('KeyA', 'ф', { ctrlKey: true }));
+			expect(view.setManySelected).toHaveBeenCalledTimes(3);
 		}
 	});
 
