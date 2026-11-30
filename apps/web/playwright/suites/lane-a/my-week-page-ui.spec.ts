@@ -1228,7 +1228,7 @@ test('a refused week read: the error notice, the empty body recovers its summary
 	const tryAgain = page.getByRole('button', { name: EN.pages.unauthorized.TRY_AGAIN, exact: true });
 	await expect(tryAgain).toBeVisible();
 	const range = widenedOf(week);
-	expect(served.weekReads().at(-1)?.params).toMatchObject(range);
+	expect(served.weekReads().at(-1)?.params).toMatchObject({ ...range, 'employeeIds[0]': fixture.ids.employee });
 	delete refusals[LOGS_PATH];
 	await Promise.all([
 		page.waitForResponse(
