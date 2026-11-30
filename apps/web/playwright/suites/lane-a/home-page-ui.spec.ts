@@ -387,7 +387,7 @@ async function guardHosts(context: BrowserContext): Promise<Traffic> {
 
 /**
  * Asserts the safety rule for one test: the browser called the app and the mock and nothing else, and this file's guard
- * aborted nothing — which is also the proof that no Chatwoot or insight script was asked for.
+ * aborted nothing.
  */
 function expectAllowedHosts(traffic: Traffic, why: string) {
 	const seen = traffic.origins();
@@ -861,6 +861,21 @@ const shapeTraffic = (traffic: Traffic, origin: string) =>
 		.map((call) => `${call.method} ${call.path}`)
 		.sort();
 
+async function expectInvitationRefresh(traffic: Traffic, mark: number, writePath: string, readPath: string) {
+	await expect
+		.poll(
+			() => {
+				const calls = traffic.since(mark).filter((call) => call.origin === MOCK_API_ORIGIN);
+				const write = calls.findIndex((call) => call.method === 'PUT' && call.path === writePath);
+				return (
+					write >= 0 && calls.slice(write + 1).some((call) => call.method === 'GET' && call.path === readPath)
+				);
+			},
+			{ message: `expected GET ${readPath} after PUT ${writePath}`, timeout: 25_000 }
+		)
+		.toBe(true);
+}
+
 /**
  * The order `playwright/helpers.ts:439-451` documents: guard first, then this file's routes, then the cookies, then the
  * navigation. `fresh: true` takes the previous case's page routes away first, so one test can visit the home several
@@ -973,7 +988,7 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 
 		// The Chatwoot and Vercel gates: nothing outside the two allowed origins was even asked for.
 		expectAllowedHosts(traffic, 'the home load as the lane serves it');
-		expect(traffic.aborted(), 'the Chatwoot script and the insight script were never requested').toEqual([]);
+		expect(traffic.calls().filter((call) => call.path.startsWith('/_vercel/insights/'))).toEqual([]);
 		report('origins', traffic.origins());
 
 		expect(
@@ -1145,14 +1160,15 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 		report('storage with a saved Kanban', await storageOf(page, [VIEW_MODE_KEY]));
 
 		// The key's only writer skips Kanban and routes instead (`header-tabs.tsx:62-72`), so Kanban never lands in it.
+		await page.evaluate((key) => window.localStorage.setItem(key, 'TABLE'), VIEW_MODE_KEY);
 		await tablist(page).getByRole('tab', { name: COMMON.KANBAN, exact: true }).click({ timeout: 15_000 });
 		await expect.poll(() => new URL(page.url()).pathname, { timeout: 15_000 }).toBe('/kanban');
 		await expect
 			.poll(() => storageOf(page, [VIEW_MODE_KEY]).then((stored) => stored[VIEW_MODE_KEY]), {
-				message: 'picking Kanban wrote nothing: the Kanban tab is a route, not a saved view',
+				message: 'the Kanban route keeps the previously saved Table view',
 				timeout: 25_000
 			})
-			.toBe('KANBAN');
+			.toBe('TABLE');
 		report('storage after the Kanban pick', await storageOf(page, [VIEW_MODE_KEY]));
 	});
 
@@ -1250,10 +1266,7 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 			'the stand-in stopped listing the accepted invitation'
 		).toEqual([INVITE_B]);
 		report('invitation calls after accept', served.shapes());
-		expect(
-			served.calls.filter((call) => call.method === 'GET' && call.path === MY_INVITES_ROUTE).length,
-			'accept re-reads the list: `refreshToken` + `router.refresh` (`use-respond-to-invitation.ts:44-48`) re-mounts the panel'
-		).toBeGreaterThanOrEqual(3);
+		await expectInvitationRefresh(traffic, trafficMark, write.path, MY_INVITES_ROUTE);
 
 		// What `router.refresh()` costs on this lane, read from the mock's own log after the confirm.
 		const afterConfirm = (await mock.requests())
@@ -1310,7 +1323,6 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 	test('6 · reject: the question, the PUT, the row leaving at once, and the panel going with the last row', async ({
 		page,
 		fixture,
-		mock,
 		shield
 	}) => {
 		const { traffic, served } = await servedInvitations(page, fixture);
@@ -1321,6 +1333,7 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 		await expect(
 			dialog.getByRole('heading', { level: 3, name: HOME.CONFIRM_REJECT_INVITATION, exact: true })
 		).toHaveCount(1);
+		const trafficMark = traffic.mark();
 		await dialog.getByRole('button', { name: COMMON.CONFIRM, exact: true }).click({ timeout: 15_000 });
 
 		await expect.poll(() => served.writes().length, { timeout: 25_000 }).toBe(1);
@@ -1338,15 +1351,7 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 
 		// Reject invalidates both invitation caches (`use-respond-to-invitation.ts:57-60`); the team's own invitation
 		// read is the one of the two that the mock answers.
-		await expect
-			.poll(
-				async () =>
-					(await mock.calls('/invite')).map((request) => `${request.method} ${request.path.split('?')[0]}`),
-				{
-					timeout: 25_000
-				}
-			)
-			.toContain('GET /api/invite');
+		await expectInvitationRefresh(traffic, trafficMark, inviteWritePath(INVITE_A, 'REJECTED'), '/api/invite');
 		report('invitation calls after reject', served.shapes());
 
 		// The last pending one: with nothing pending the page renders no panel (`page-component.tsx:127-135`).

@@ -49,6 +49,12 @@ export function PersonChip({
 	);
 }
 
+/**
+ * The name and its chips (You, Admin, the placeholder's state) share a line while they fit. On a phone the chips move to
+ * the next line instead of squeezing the name to its first letter.
+ */
+const PERSON_NAME_LINE_CLASS_NAME = 'flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1';
+
 export function PersonLines({
 	name,
 	detail,
@@ -57,7 +63,7 @@ export function PersonLines({
 }: Readonly<{ name: string; detail?: ReactNode; adornment?: ReactNode; className?: string }>) {
 	return (
 		<div className={cn('flex min-w-0 flex-1 flex-col gap-0.5', className)}>
-			<span className="flex min-w-0 items-center gap-1.5">
+			<span className={PERSON_NAME_LINE_CLASS_NAME}>
 				<span className="truncate text-[13px] leading-tight font-medium text-foreground">{name}</span>
 				{adornment}
 			</span>

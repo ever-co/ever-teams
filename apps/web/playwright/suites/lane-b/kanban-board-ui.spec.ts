@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { Locator, Page, Route } from '@playwright/test';
+import type { Locator, Page, Request, Route } from '@playwright/test';
 
 import { expect, test } from '../../fixtures';
 import { APP_ORIGIN, signInAndVisit, type BootstrapFixture } from '../../helpers';
@@ -1385,6 +1385,39 @@ const boardCardIds = (page: Page) =>
 		.locator('section[aria-label] [data-task-id]')
 		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-task-id') ?? ''));
 
+// cspell:words requestfinished
+function watchBoardReads(page: Page) {
+	const pending = new Set<Request>();
+	let lastActivity = 0;
+	const started = (request: Request) => {
+		const url = new URL(request.url());
+		if (
+			request.method() === 'GET' &&
+			url.origin === MOCK_API_ORIGIN &&
+			[BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE].includes(url.pathname)
+		) {
+			pending.add(request);
+			lastActivity = performance.now();
+		}
+	};
+	const finished = (request: Request) => {
+		if (pending.delete(request)) lastActivity = performance.now();
+	};
+	page.on('request', started);
+	page.on('requestfinished', finished);
+	page.on('requestfailed', finished);
+	return async () => {
+		// Start a fresh quiet window at each boundary, including after the return to All.
+		const ready = performance.now();
+		await expect
+			.poll(() => pending.size === 0 && performance.now() - Math.max(ready, lastActivity) >= 500, {
+				message: 'waiting for the board reads to settle',
+				timeout: 15_000
+			})
+			.toBe(true);
+	};
+}
+
 test('the creation-day switch keeps exactly the tasks created on the day picked, and counts what it hid', async ({
 	page,
 	fixture,
@@ -1393,6 +1426,7 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 	const today = new Date(2026, 0, 1, 0, 1);
 	const dayOffsets = [0, 0, -1, 1, 0, 0];
 	const script = boardScript(fixture, { count: dayOffsets.length, dayOffsets, today });
+	const waitForBoardReads = watchBoardReads(page);
 	const api = await openBoard(page, fixture, script);
 	const open = await openLaneReady(page);
 	await page.clock.setFixedTime(today);
@@ -1413,6 +1447,14 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 		await expect(daySwitch.getByRole('tab', { name: label })).toBeVisible({ timeout: 10_000 });
 	}
 	await expect(daySwitch.getByRole('tab', { name: C.FILTER_ALL })).toHaveAttribute('aria-selected', 'true');
+	await waitForBoardReads();
+	const startupReads = api.reads();
+	const boardPaths = startupReads.filter((call) => call.pagePath === KANBAN_PATH).map((call) => call.path);
+	expect(new Set(boardPaths)).toEqual(new Set([BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE]));
+	report(
+		'reads before the day switch',
+		startupReads.map(({ pagePath, path }) => ({ pagePath, path }))
+	);
 
 	const expectDay = async (label: string, offset: number) => {
 		await daySwitch.getByRole('tab', { name: label }).click({ timeout: 15_000 });
@@ -1445,10 +1487,9 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 		.toEqual(visibleIds(script.tasks));
 	await expect(anyHiddenBar(page)).toHaveCount(0);
 
-	// the day lives in the filter state only: the board never asked the platform again (`p4.log` R4 logged 2 reads)
-	expect(sorted(api.reads().map((call) => `${call.method} ${call.path}`))).toEqual(
-		sorted([`GET ${BOOTSTRAP_ROUTE}`, `GET ${TEAM_TASKS_ROUTE}`])
-	);
+	// Every filter, including the return to All, uses the data already loaded when the board was ready.
+	await waitForBoardReads();
+	expect(api.reads().slice(startupReads.length), 'a day filter issued an additional board read').toEqual([]);
 	report('url after the day switch', page.url());
 	expect(new URL(page.url()).search).toBe('');
 
