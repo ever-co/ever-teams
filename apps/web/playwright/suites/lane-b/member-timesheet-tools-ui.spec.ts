@@ -1847,6 +1847,10 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			'two-period writes',
 			writes.map((call) => ({ method: call.method, body: call.body }))
 		);
+		// Both POSTs run concurrently. Compare their periods in time order after recording arrival order above.
+		writes.sort((first, second) =>
+			String(first.body?.['startedAt']).localeCompare(String(second.body?.['startedAt']))
+		);
 		expect(writes.map((call) => call.method)).toEqual(['POST', 'POST']);
 		const secondsOf = (call: ServedCall) =>
 			Math.round(

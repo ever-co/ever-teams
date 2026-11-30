@@ -422,11 +422,23 @@ type ServedScript = {
 	deleteRefusal?: Refusal;
 	reorderRefusal?: Refusal;
 	taskWriteRefusal?: Refusal;
-	/** Hold the first `GET /api/tasks/team` this long, so the delete dialog can be read before the tasks are known. */
-	firstTaskReadDelayMs?: number;
+	teamTasksReady?: Promise<void>;
 };
 
 type ServedCall = { method: string; path: string; search: string; body: Record<string, unknown> | null };
+
+/** Release the pending route even if a browser assertion or navigation fails. */
+async function withHeldResponse<T>(run: (ready: Promise<void>) => Promise<T>): Promise<T> {
+	let release!: () => void;
+	const ready = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	try {
+		return await run(ready);
+	} finally {
+		release();
+	}
+}
 
 type StatusesApi = {
 	calls: ServedCall[];
@@ -500,9 +512,7 @@ async function serveStatuses(page: Page, script: ServedScript): Promise<Statuses
 		}
 
 		if (url.pathname === TEAM_TASKS_ROUTE && method === 'GET') {
-			if (script.firstTaskReadDelayMs && calls.filter((call) => call.path === TEAM_TASKS_ROUTE).length <= 1) {
-				await new Promise((resolve) => setTimeout(resolve, script.firstTaskReadDelayMs));
-			}
+			await script.teamTasksReady;
 			// The read asks for `order[createdAt]=DESC&order[id]=DESC` (`task.service.ts:143-151`); sorting here is what
 			// makes a page's content decided instead of racy.
 			const newestFirst = [...store.tasks].sort(
@@ -1409,28 +1419,22 @@ test('deleting a status: the tasks that use it move first, and a status no task 
 	fixture,
 	shield
 }) => {
-	// The team's tasks are held on their way for a moment, so the dialog can be read before its count is known.
-	const { api, statuses } = await openStatusesPage(
-		page,
-		fixture,
-		{ firstTaskReadDelayMs: 8_000 },
-		{ requireShell: false }
-	);
+	const dialog = deleteDialogOf(page);
+	const confirm = dialog.getByRole('button', { name: copyOf.deleteConfirm, exact: true });
+	const { api, statuses } = await withHeldResponse(async (teamTasksReady) => {
+		const opened = await openStatusesPage(page, fixture, { teamTasksReady }, { requireShell: false });
+		await openRowMenu(page, opened.statuses.blocked.id);
+		await page.getByRole('menuitem', { name: copyOf.menuDelete, exact: true }).click({ timeout: 15_000 });
+		await expect(dialog).toBeVisible({ timeout: 30_000 });
+		await expect(dialog).toContainText(copyOf.deleteTitle);
+		await expect(dialog).toContainText(copyOf.deleteDescription);
+		await expect(dialog).toContainText(copyOf.deleteChoicesGone);
+		await expect(dialog).toContainText(copyOf.deleteStatusCounting);
+		await expect(confirm).toBeDisabled();
+		return opened;
+	});
 	const movingIds = sorted(api.tasks.filter((task) => task.status === 'blocked').map((task) => task.id));
 	expect(movingIds).toHaveLength(2);
-
-	await openRowMenu(page, statuses.blocked.id);
-	await page.getByRole('menuitem', { name: copyOf.menuDelete, exact: true }).click({ timeout: 15_000 });
-	const dialog = deleteDialogOf(page);
-	await expect(dialog).toBeVisible({ timeout: 30_000 });
-	await expect(dialog).toContainText(copyOf.deleteTitle);
-	await expect(dialog).toContainText(copyOf.deleteDescription);
-	await expect(dialog).toContainText(copyOf.deleteChoicesGone);
-	// `isCounting: isFirstLoad` (`use-status-deletion.ts:33`) holds the confirm until the tasks are known (`isReady={!isCounting}`,
-	// `statuses-settings-page.tsx:32`).
-	await expect(dialog).toContainText(copyOf.deleteStatusCounting);
-	const confirm = dialog.getByRole('button', { name: copyOf.deleteConfirm, exact: true });
-	await expect(confirm).toBeDisabled();
 	await expect(dialog).toContainText(copyOf.deleteStatusTasks(2), { timeout: 60_000 });
 	await expect(confirm).toBeEnabled();
 
@@ -1442,8 +1446,41 @@ test('deleting a status: the tasks that use it move first, and a status no task 
 	await openRowMenu(page, statuses.blocked.id);
 	await page.getByRole('menuitem', { name: copyOf.menuDelete, exact: true }).click({ timeout: 15_000 });
 	await expect(dialog).toBeVisible({ timeout: 15_000 });
-	await confirm.click({ timeout: 15_000 });
+	const movePaths = movingIds.map((id) => `${TASKS_ROUTE}/${id}`);
+	const deletePath = `${STATUSES_ROUTE}/${statuses.blocked.id}`;
+	const writeOrder: string[] = [];
+	page.on('response', (response) => {
+		const url = new URL(response.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			movePaths.includes(url.pathname) &&
+			response.request().method() === 'PUT' &&
+			response.status() === 200
+		) {
+			writeOrder.push(url.pathname);
+		}
+	});
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (url.origin === MOCK_API_ORIGIN && url.pathname === deletePath && request.method() === 'DELETE') {
+			writeOrder.push(deletePath);
+		}
+	});
+	await withHeldResponse(async (moveReady) => {
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === movePaths[0],
+			async (route) => {
+				if (route.request().method() === 'PUT') await moveReady;
+				await route.fallback();
+			}
+		);
+		await confirm.click({ timeout: 15_000 });
+		await expect.poll(() => writeOrder.slice()).toEqual([movePaths[1]]);
+		expect(api.writesOf('DELETE', deletePath)).toEqual([]);
+	});
 	await expect(rowOf(page, statuses.blocked.id)).toHaveCount(0, { timeout: 30_000 });
+	expect(sorted(writeOrder.slice(0, -1))).toEqual(movePaths);
+	expect(writeOrder.at(-1)).toBe(deletePath);
 	await expect.poll(() => announceTextOf(page)).toBe(copyOf.announceDeleted('blocked'));
 
 	const writes = api.writes();
