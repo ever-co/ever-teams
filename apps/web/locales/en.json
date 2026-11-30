@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "Time tracked by the team's members shows up here, with the amount owed at their rate.",
 			"EMPTY_FILTERED_TITLE": "No entries match these filters",
 			"EMPTY_FILTERED_MESSAGE": "The members you picked tracked no time in this period.",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "No time was tracked on the projects you picked in this period.",
 			"NO_MEMBERS_TITLE": "This team has no members yet",
 			"NO_MEMBERS_MESSAGE": "Payments due lists the time each member tracks, at their rate.",
 			"NO_RATES_TITLE": "No member tracking time in this period has a rate.",

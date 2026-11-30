@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "团队成员记录的时间会显示在这里，并附上按其费率计算的应付金额。",
 			"EMPTY_FILTERED_TITLE": "没有符合这些筛选条件的条目",
 			"EMPTY_FILTERED_MESSAGE": "所选成员在此期间没有记录时间。",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "所选项目在此期间没有记录时间。",
 			"NO_MEMBERS_TITLE": "该团队还没有成员",
 			"NO_MEMBERS_MESSAGE": "应付款项按费率列出每位成员的时间。",
 			"NO_RATES_TITLE": "此期间记录了时间的成员都没有费率。",

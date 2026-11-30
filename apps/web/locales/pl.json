@@ -1432,6 +1432,7 @@
 			"EMPTY_MESSAGE": "Tu pojawia się czas śledzony przez członków zespołu wraz z kwotą należną według ich stawki.",
 			"EMPTY_FILTERED_TITLE": "Żaden wpis nie pasuje do tych filtrów",
 			"EMPTY_FILTERED_MESSAGE": "Wybrani członkowie nie śledzili czasu w tym okresie.",
+			"EMPTY_FILTERED_PROJECTS_MESSAGE": "W tym okresie nie śledzono czasu w wybranych projektach.",
 			"NO_MEMBERS_TITLE": "Ten zespół nie ma jeszcze członków",
 			"NO_MEMBERS_MESSAGE": "Należne płatności pokazują czas każdego członka według jego stawki.",
 			"NO_RATES_TITLE": "Żaden członek, który śledził czas w tym okresie, nie ma stawki.",
