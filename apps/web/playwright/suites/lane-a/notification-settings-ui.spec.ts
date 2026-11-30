@@ -672,7 +672,7 @@ test.describe('personal notification settings, the whole page', () => {
 		// assertion first, so the read below is taken on a page that already settled.
 		await expect(page.locator('section[id]')).toHaveCount(7);
 		expect(
-			server.callsTo(ROW_ROUTE).filter((call) => call.method === 'GET'),
+			server.calls.filter((call) => call.method === 'GET' && call.path === ROW_ROUTE),
 			'one scoped settings read'
 		).toHaveLength(1);
 		const sections = await page.locator('section[id]').evaluateAll((els) => els.map((el) => el.id));
