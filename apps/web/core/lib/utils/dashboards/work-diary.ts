@@ -6,7 +6,6 @@ import {
 	eachDayOfInterval,
 	endOfWeek,
 	startOfDay,
-	startOfHour,
 	startOfWeek
 } from 'date-fns';
 import type { CalendarEntry } from '@/core/lib/utils/calendar-view';
@@ -158,6 +157,16 @@ function weightedActivityOf(slots: ReadonlyArray<DiarySlot>) {
 }
 
 /**
+ * The instant the hour of the browser's clock an instant falls in started at, counted back by the minutes the clock
+ * shows rather than set on it: when the browser's clocks go back, both showings of the repeated hour read alike, and
+ * setting the clock to the hour would give the second the first one's start.
+ */
+function hourStartOf(instant: Date): number {
+	const intoHour = (instant.getMinutes() * 60 + instant.getSeconds()) * 1000 + instant.getMilliseconds();
+	return instant.getTime() - intoHour;
+}
+
+/**
  * The day's ten-minute slots, hour by hour in the order they came, each hour with its six places so the grid lines up
  * by the minute. The day is the one of `zone` (the profile's, #5725), the browser's without one; the hours keep the
  * browser's clock, as every time on the page does.
@@ -176,13 +185,13 @@ export function diaryDayOf(timeSlots: ReadonlyArray<TTimeSlotsData>, day: Date, 
 		}
 	}
 	slots.sort((first, second) => first.start.getTime() - second.start.getTime());
-	// By the hour each slot was worked in: a profile's day of 25 hours shows one hour of the browser's clock twice,
-	// and each keeps its own row
+	// By the hour each slot was worked in: a day of 25 hours, the profile's or the browser's, shows one hour of the
+	// browser's clock twice, and each keeps its own row
 	const byHour = new Map<number, DiaryHour>();
 	let seconds = 0;
 	let shotCount = 0;
 	for (const slot of slots) {
-		const hourStart = startOfHour(slot.start).getTime();
+		const hourStart = hourStartOf(slot.start);
 		const hour = slot.start.getHours();
 		const minutes = slot.start.getMinutes();
 		const positionIndex = Math.floor(minutes / SLOT_MINUTES);
