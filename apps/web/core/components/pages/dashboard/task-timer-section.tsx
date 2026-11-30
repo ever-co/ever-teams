@@ -105,7 +105,7 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 	const showsTrackingOff = isPaneFree && isOwnTrackingOff;
 	const isNotInTeam = useAtomValue(isNotInActiveTeamState);
 	const showsNotInTeam = isPaneFree && isNotInTeam;
-	const hasPane = !isPaneFree || showsTrackingOff || showsNotInTeam;
+	const hasPane = showsTimer || showsRunOfAnotherTeam || showsTrackingOff || showsNotInTeam;
 	return (
 		<EverCard shadow="custom" className={TASK_BLOCK_CLASS_NAME}>
 			<TaskBlockInput

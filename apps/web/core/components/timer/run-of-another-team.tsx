@@ -1,6 +1,6 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import { useTranslations } from 'next-intl';
 import { useState } from 'react';
@@ -29,8 +29,8 @@ export function RunOfAnotherTeam({ className }: Readonly<{ className?: string }>
 	const taskId = run?.taskId ?? null;
 	const task = useQuery<TTask>({
 		queryKey: queryKeys.tasks.detail(taskId),
-		queryFn: () => taskService.getTaskById(taskId as string),
-		enabled: !!taskId,
+		// A run on no task reads nothing
+		queryFn: taskId ? () => taskService.getTaskById(taskId) : skipToken,
 		staleTime: TASK_TITLE_STALE_MS
 	});
 
