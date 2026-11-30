@@ -39,11 +39,20 @@ export interface EditsFilters {
 	billable: string[];
 	/** The kinds of change (time, task or project, billable, deleted), read from the entries' history. */
 	kinds: string[];
+	/** The days an entry was last edited or deleted, as local day keys (#3157's "Changed at"). */
+	editedDays: string[];
 }
 
 export type EditsFilterField = keyof EditsFilters;
 
-export const EMPTY_EDITS_FILTERS: EditsFilters = { members: [], projects: [], tasks: [], billable: [], kinds: [] };
+export const EMPTY_EDITS_FILTERS: EditsFilters = {
+	members: [],
+	projects: [],
+	tasks: [],
+	billable: [],
+	kinds: [],
+	editedDays: []
+};
 
 export interface EditsMember {
 	employeeId: string;
@@ -314,9 +323,43 @@ export function entryMatchesFilters(entry: ManualTimeEntry, filters: EditsFilter
 	const matchesTask = matchesPicked(taskValueOf(entry.log), filters.tasks);
 	const matchesBillable = matchesPicked(billableValueOf(entry), filters.billable);
 	const matchesKind = matchesAnyPicked(entry.changeKinds, filters.kinds);
+	const matchesEditedDay = matchesPicked(editedDayKeyOf(entry) ?? '', filters.editedDays);
 	const matchesWork = matchesProject && matchesTask;
 	const matchesMarks = matchesBillable && matchesKind;
-	return matchesWork && matchesMarks;
+	const matchesWorkAndMarks = matchesWork && matchesMarks;
+	return matchesWorkAndMarks && matchesEditedDay;
+}
+
+/** The local day an entry was last edited, or deleted; none for an entry added by hand and never changed since. */
+export function editedDayKeyOf(entry: ManualTimeEntry) {
+	if (!entry.editedAt) {
+		return null;
+	}
+	return localDayKeyOf(entry.editedAt);
+}
+
+export interface EditedDayChoice {
+	key: string;
+	day: Date;
+}
+
+/** The days the entries were edited or deleted on, newest first: the choices of the report's "Edited at" filter. */
+export function editedDayChoicesOf(entries: ReadonlyArray<ManualTimeEntry>): EditedDayChoice[] {
+	const byKey = new Map<string, EditedDayChoice>();
+	for (const entry of entries) {
+		const editedAt = entry.editedAt;
+		if (!editedAt) {
+			continue;
+		}
+		const key = localDayKeyOf(editedAt);
+		if (byKey.has(key)) {
+			continue;
+		}
+		byKey.set(key, { key, day: startOfDay(editedAt) });
+	}
+	const choices = [...byKey.values()];
+	choices.sort((first, second) => second.day.getTime() - first.day.getTime());
+	return choices;
 }
 
 export function entryMatchesAction(entry: ManualTimeEntry, action: ChangeAction) {
