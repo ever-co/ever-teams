@@ -5,13 +5,14 @@ import { type DottedLanguageObjectStringPaths, useTranslations } from 'next-intl
 import { Avatar, AvatarFallback, AvatarImage } from '@/core/components/common/avatar';
 import { SegmentedControl } from '@/core/components/common/segmented-control';
 import { TOOLBAR_SEPARATOR } from '@/core/components/dashboards/kit/recipes';
-import { Clock, DollarCircle, Folder, History, Task, Trash, Users, X } from '@/core/components/icons';
+import { Clock, DollarCircle, Folder, History, Task, Trash, Users } from '@/core/components/icons';
 import {
 	PropertyFilterMenu,
 	type PropertyFilterCategory,
 	type PropertyFilterOption
 } from '@/core/components/tasks/property-filter-menu';
 import { useOrganizationProjectsQuery } from '@/core/hooks/organizations/projects/use-organization-projects-query';
+import { AppliedPropertyFilters } from '@/core/components/dashboards/kit/applied-property-filters';
 import { imgTitle } from '@/core/lib/helpers/index';
 import { cn } from '@/core/lib/helpers';
 import { NO_PROJECT_VALUE } from '@/core/lib/utils/dashboards/timesheets';
@@ -166,29 +167,6 @@ export function EditsFilterMenu({
 	return <PropertyFilterMenu categories={categories} selection={filters} onChange={onChange} onClear={onClear} />;
 }
 
-interface AppliedFilter {
-	field: EditsFilterField;
-	value: string;
-	fieldLabel: string;
-	name: string;
-	icon: PropertyFilterOption['icon'];
-}
-
-function appliedFiltersOf(
-	filters: EditsFilters,
-	categories: ReadonlyArray<PropertyFilterCategory<EditsFilterField>>
-): AppliedFilter[] {
-	const applied: AppliedFilter[] = [];
-	for (const category of categories) {
-		for (const value of filters[category.field]) {
-			const option = category.options.find((candidate) => candidate.value === value);
-			const name = option?.name ?? value;
-			applied.push({ field: category.field, value, fieldLabel: category.label, name, icon: option?.icon });
-		}
-	}
-	return applied;
-}
-
 export function AppliedEditsFilters({
 	categories,
 	filters,
@@ -200,45 +178,7 @@ export function AppliedEditsFilters({
 	onRemove: (field: EditsFilterField, value: string) => void;
 	onClear: () => void;
 }>) {
-	const t = useTranslations();
-	const applied = appliedFiltersOf(filters, categories);
-	const hasApplied = applied.length > 0;
-	if (!hasApplied) {
-		return null;
-	}
-	return (
-		<div className="flex min-w-0 flex-wrap items-center gap-1.5 pb-3">
-			{applied.map((filter) => (
-				<span
-					key={`${filter.field}:${filter.value}`}
-					className="inline-flex h-7 max-w-64 items-center gap-1.5 rounded-full bg-card pr-1 pl-2.5 text-xs hairline-ring ring-foreground/10"
-				>
-					<span className="shrink-0 text-muted-foreground">{filter.fieldLabel}:</span>
-					{filter.icon && (
-						<span className="flex size-4 shrink-0 items-center justify-center [&_svg]:size-3.5">
-							{filter.icon}
-						</span>
-					)}
-					<span className="truncate font-medium text-foreground">{filter.name}</span>
-					<button
-						type="button"
-						aria-label={t('dashboard.timesheets.REMOVE_FILTER', { value: filter.name })}
-						onClick={() => onRemove(filter.field, filter.value)}
-						className="flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25"
-					>
-						<X className="size-3" />
-					</button>
-				</span>
-			))}
-			<button
-				type="button"
-				onClick={onClear}
-				className="h-7 rounded-md px-2 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/25"
-			>
-				{t('common.CLEAR_FILTERS')}
-			</button>
-		</div>
-	);
+	return <AppliedPropertyFilters categories={categories} selection={filters} onRemove={onRemove} onClear={onClear} />;
 }
 
 export function EditsActionControl({
