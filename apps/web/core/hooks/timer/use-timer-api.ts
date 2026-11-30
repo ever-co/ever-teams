@@ -1187,8 +1187,11 @@ export function useTimerApi({
 				});
 
 				// Clear active task via API when timer stops. Skipped when the timer was already stopped: a team
-				// switch can send two stops, and the one answered 406 may already carry the new team.
-				if (activeTeamId && user && !('alreadyStopped' in res)) {
+				// switch can send two stops, and the one answered 406 may already carry the new team. Skipped too for a
+				// run whose entry names another team: this team's task is not that run's, and stays picked (#5731)
+				const stoppedRunTeamId = runningLog?.organizationTeamId;
+				const wasRunOfAnotherTeam = !!stoppedRunTeamId && stoppedRunTeamId !== activeTeamId;
+				if (activeTeamId && user && !('alreadyStopped' in res) && !wasRunOfAnotherTeam) {
 					const currentMember = activeTeam?.members?.find((m) => m.employee?.userId === user.id);
 
 					if (currentMember?.id) {

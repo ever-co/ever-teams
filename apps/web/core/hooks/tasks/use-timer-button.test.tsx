@@ -10,7 +10,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import type { PropsWithChildren } from 'react';
 
-import { activeTeamIdState, timerStatusState } from '@/core/stores';
+import { activeTeamIdState, activeTeamTaskState, timerStatusState } from '@/core/stores';
 import type { ITimerStatus } from '@/core/types/interfaces/timer/timer-status';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
 import { useTimerButtonLogic } from './use-timer-button';
@@ -51,8 +51,10 @@ jest.mock('@/core/hooks/timer', () => ({
 jest.mock('@/core/hooks/organizations/teams/use-team-tasks-state', () => ({
 	useSetActiveTask: () => ({ setActiveTask: mockSetActiveTask })
 }));
+/** The timer's own start/stop handler, which the active task's button goes through over a run the tab shows. */
+const mockStartStopTimerHandler = jest.fn();
 jest.mock('@/core/hooks/activities/use-start-stop-timer-handler', () => ({
-	useStartStopTimerHandler: () => ({ modals: {}, startStopTimerHandler: jest.fn() })
+	useStartStopTimerHandler: () => ({ modals: {}, startStopTimerHandler: mockStartStopTimerHandler })
 }));
 
 const TASK_B = { id: 'task-b', title: 'Draft the release notes', status: 'open' } as never as TTask;
@@ -284,5 +286,69 @@ describe("a task card's Start over a run the tab does not show", () => {
 		expect(mockToastWarning).toHaveBeenCalledWith('timer.ALREADY_TRACKING_MESSAGE', {
 			id: 'timer-already-tracking'
 		});
+	});
+});
+
+/**
+ * #5731: in Harbor Field's browser, the running task's page showed a red Stop over the run Harbor Support's browser had
+ * started, and pressing it only said a timer runs elsewhere. The active task's red Stop now ends such a run.
+ */
+describe("the active task's own button", () => {
+	const TASK_A = { id: 'task-a', title: 'Inspect the forklift on dock B', status: 'open' } as never as TTask;
+
+	/** The card of task A, the tab's active task, in a tab of team-1 whose timer status is `status`. */
+	function renderActiveCardOfTaskA(status: ITimerStatus) {
+		const store = createStore();
+		store.set(activeTeamIdState, 'team-1');
+		store.set(activeTeamTaskState, TASK_A);
+		store.set(timerStatusState, status);
+		const wrapper = ({ children }: PropsWithChildren) => <Provider store={store}>{children}</Provider>;
+		return renderHook(() => useTimerButtonLogic({ task: TASK_A }), { wrapper });
+	}
+
+	beforeEach(() => {
+		mockStartStopTimerHandler.mockClear();
+		mockToastWarning.mockClear();
+	});
+
+	it("shows the person's run in another of their teams as running, and its Stop ends that run", async () => {
+		const view = renderActiveCardOfTaskA({
+			running: true,
+			lastLog: { id: 'log-a', taskId: 'task-a', organizationTeamId: 'team-2' }
+		} as never as ITimerStatus);
+		expect(view.result.current.activeTaskStatus?.running).toBe(true);
+
+		await act(async () => {
+			view.result.current.pressActiveTaskButton();
+		});
+
+		await waitFor(() => expect(mockCalls).toEqual(['stop']));
+		expect(mockStartStopTimerHandler).not.toHaveBeenCalled();
+		expect(mockToastWarning).not.toHaveBeenCalled();
+	});
+
+	it("goes through the timer's own handler over a run of the tab's team", async () => {
+		const view = renderActiveCardOfTaskA(RUN_ON_TASK_A);
+
+		await act(async () => {
+			view.result.current.pressActiveTaskButton();
+		});
+
+		expect(mockStartStopTimerHandler).toHaveBeenCalledTimes(1);
+		expect(mockCalls).toEqual([]);
+	});
+
+	it("goes through the timer's own handler, which keeps its warning, over a run whose entry names no team", async () => {
+		const view = renderActiveCardOfTaskA({
+			running: true,
+			lastLog: { id: 'log-a', taskId: 'task-a' }
+		} as never as ITimerStatus);
+
+		await act(async () => {
+			view.result.current.pressActiveTaskButton();
+		});
+
+		expect(mockStartStopTimerHandler).toHaveBeenCalledTimes(1);
+		expect(mockCalls).toEqual([]);
 	});
 });

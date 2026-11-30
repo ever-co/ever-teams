@@ -9,7 +9,7 @@ import { toast } from 'sonner';
 import { useTranslations } from 'next-intl';
 import { TTask } from '@/core/types/schemas/task/task.schema';
 import { activeTeamRequiresPlanState, activeTeamTaskState, timerStatusState } from '@/core/stores';
-import { teamTimerStatusState } from '@/core/stores/timer/team-timer-status';
+import { runOfAnotherTeamState, teamTimerStatusState } from '@/core/stores/timer/team-timer-status';
 import { useAtomValue, useStore } from 'jotai';
 import { canTrackTask } from '@/core/lib/helpers/timer-policy';
 
@@ -187,6 +187,19 @@ export function useTimerButtonLogic({ task }: { task: TTask }) {
 
 	const { modals, startStopTimerHandler } = useStartStopTimerHandler({ startTimer, stopTimer });
 
+	// The active task's own button. Over the person's run in another of their teams it is the red Stop, and it ends that
+	// run, as the home timer's Stop does (#5731). The timer's handler refuses that stop: the timer shows such a run as
+	// stopped and offers Start, which must not end it.
+	const pressActiveTaskButton = useCallback(() => {
+		const isRunOfAnotherTeam = activeTaskStatus?.running === true && store.get(runOfAnotherTeamState) !== null;
+		if (!isRunOfAnotherTeam) {
+			startStopTimerHandler();
+			return;
+		}
+		// The stop shows why it failed; this only keeps the rejection from going unhandled
+		handleStop().catch(() => undefined);
+	}, [activeTaskStatus?.running, store, startStopTimerHandler, handleStop]);
+
 	return {
 		loading,
 		activeTaskStatus,
@@ -195,6 +208,7 @@ export function useTimerButtonLogic({ task }: { task: TTask }) {
 		startTimerWithTask,
 		modals,
 		startStopTimerHandler,
+		pressActiveTaskButton,
 		canTrack: canTrackThisTask,
 		disabled,
 		hasPlan,
