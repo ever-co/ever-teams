@@ -4,7 +4,7 @@ import { useLocale } from 'next-intl';
 import { cn } from '@/core/lib/helpers';
 import { startSideOf } from '@/core/lib/i18n/text-direction';
 import { Sidebar, SidebarContent, SidebarHeader, SidebarFooter, SidebarRail } from '@/core/components/common/sidebar';
-import { APP_RAIL_SIDEBAR_CLASS, APP_RAIL_WIDTH_CLASS } from '@/core/components/common/app-switcher/app-rail';
+import { APP_RAIL_WIDTH_CLASS, appRailSidebarClassOf } from '@/core/components/common/app-switcher/app-rail';
 import { useAppSwitcherPlacement } from '@/core/hooks/common/use-app-switcher-placement';
 import { useHasMounted } from '@/core/hooks/common/use-has-mounted';
 
@@ -44,7 +44,7 @@ export function AppSidebarSkeleton({ className }: AppSidebarSkeletonProps) {
 			<Sidebar
 				side={side}
 				variant="inset"
-				className={cn('z-[1000]', reservesRail && APP_RAIL_SIDEBAR_CLASS, className)}
+				className={cn('z-[1000]', reservesRail && appRailSidebarClassOf(side), className)}
 				collapsible="icon"
 				aria-busy="true"
 			>

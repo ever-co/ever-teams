@@ -65,10 +65,10 @@ const SUB_ROW_TRAILING_YIELDING =
 	'group-hover/sub-row:opacity-0 group-focus-within/sub-row:opacity-0 group-has-data-popup-open/sub-row:opacity-0';
 
 const SUB_ROW_LINK_WITH_ACTIONS =
-	'group-hover/sub-row:pr-7 group-focus-within/sub-row:pr-7 group-has-data-popup-open/sub-row:pr-7';
+	'group-hover/sub-row:pe-7 group-focus-within/sub-row:pe-7 group-has-data-popup-open/sub-row:pe-7';
 
 const SUB_ROW_ACTIONS =
-	'absolute top-1/2 right-1 flex -translate-y-1/2 items-center opacity-0 transition-opacity group-hover/sub-row:opacity-100 group-focus-within/sub-row:opacity-100 has-data-popup-open:opacity-100 max-md:opacity-100';
+	'absolute top-1/2 end-1 flex -translate-y-1/2 items-center opacity-0 transition-opacity group-hover/sub-row:opacity-100 group-focus-within/sub-row:opacity-100 has-data-popup-open:opacity-100 max-md:opacity-100';
 
 function matchLength(pathname: string | null, url: string) {
 	if (!isPathActive(pathname, url)) {
