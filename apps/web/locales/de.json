@@ -3078,6 +3078,8 @@
 		},
 		"START_TIMER": "Bitte wählen oder erstellen Sie eine neue Aufgabe, um die Zeit zu tracken oder einen Plan erstellen",
 		"ALREADY_TRACKING_MESSAGE": "Sie verfolgen bereits die Zeit in einem anderen Tab oder Gerät.",
+		"RUN_OF_ANOTHER_TEAM": "Läuft in {team}",
+		"RUN_OF_ANOTHER_TEAM_UNNAMED": "Läuft in einem anderen deiner Teams",
 		"TRACKING_DISABLED_MESSAGE": "Die Zeiterfassung ist für Sie deaktiviert. Ein Administrator der Organisation kann sie aktivieren.",
 		"NOT_IN_TEAM_MESSAGE": "Hier können Sie keine Zeit erfassen. Sie sind kein Mitglied dieses Teams.",
 		"DAILY_PLAN_REQUIRED_MESSAGE": "Dein Team verlangt einen Tagesplan, bevor du Zeit erfasst. Plane deinen Tag und starte dann erneut.",

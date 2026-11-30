@@ -475,7 +475,7 @@ function TaskTimerButton({ controls, className }: Readonly<{ controls: TaskTimer
 		activeTaskStatus,
 		optimisticRunning,
 		startTimerWithTask,
-		startStopTimerHandler,
+		pressActiveTaskButton,
 		canTrack,
 		disabled
 	} = controls;
@@ -504,7 +504,7 @@ function TaskTimerButton({ controls, className }: Readonly<{ controls: TaskTimer
 	const timerButton = (
 		<TimerButton
 			ref={startButtonRef}
-			onClick={activeTaskStatus ? startStopTimerHandler : startTimerWithTask}
+			onClick={activeTaskStatus ? pressActiveTaskButton : startTimerWithTask}
 			running={displayRunning}
 			disabled={activeTaskStatus ? disabled : task.status === 'closed' || !canTrack}
 			aria-describedby={blockedByPlan ? planReasonId : undefined}

@@ -189,4 +189,30 @@ describe('useTimerApi when the active task changes while a timer runs', () => {
 
 		expect(mockStopTimer).toHaveBeenCalledTimes(1);
 	});
+
+	it('never stops a run whose entry names another team when a task is picked here (#5731)', async () => {
+		// Rafael's run goes on in Harbor Field while this tab is on another of his teams
+		const runOfAnotherTeam = {
+			running: true,
+			lastLog: { id: 'log-a', taskId: 'task-a', organizationTeamId: 'team-2', source: ETimeLogSource.TEAMS }
+		} as never as ITimerStatus;
+		const store = renderTimerOwner(task('task-c'), runOfAnotherTeam);
+
+		await settle(() => store.set(activeTeamTaskState, task('task-b')));
+
+		expect(mockStopTimer).not.toHaveBeenCalled();
+		expect(mockToastInfo).not.toHaveBeenCalled();
+	});
+
+	it('still stops a run whose entry names this team when another task is picked', async () => {
+		const runOfThisTeam = {
+			running: true,
+			lastLog: { id: 'log-a', taskId: 'task-a', organizationTeamId: TEAM_ID, source: ETimeLogSource.TEAMS }
+		} as never as ITimerStatus;
+		const store = renderTimerOwner(task('task-a'), runOfThisTeam);
+
+		await settle(() => store.set(activeTeamTaskState, task('task-b')));
+
+		expect(mockStopTimer).toHaveBeenCalledTimes(1);
+	});
 });

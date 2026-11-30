@@ -3078,6 +3078,8 @@
 		},
 		"START_TIMER": "Per favore, seleziona o crea un nuovo compito per iniziare a tracciare il tempo o creare un piano",
 		"ALREADY_TRACKING_MESSAGE": "Stai già tracciando il tempo in un'altra scheda o dispositivo.",
+		"RUN_OF_ANOTHER_TEAM": "In corso in {team}",
+		"RUN_OF_ANOTHER_TEAM_UNNAMED": "In corso in un altro dei tuoi team",
 		"TRACKING_DISABLED_MESSAGE": "Il monitoraggio del tempo è disattivato per te. Un amministratore dell'organizzazione può attivarlo.",
 		"NOT_IN_TEAM_MESSAGE": "Qui non puoi tracciare il tempo. Non sei un membro di questo team.",
 		"DAILY_PLAN_REQUIRED_MESSAGE": "Il tuo team richiede un piano del giorno prima di tracciare il tempo. Pianifica la giornata, poi riavvia.",

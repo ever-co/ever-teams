@@ -1162,3 +1162,74 @@ describe('canRunTimer for an owner whose address is not verified (#5677)', () =>
 		expect(tab.result.current.canRunTimer).toBe(false);
 	});
 });
+
+/**
+ * #5731: Rafael stops, from Harbor Support's page, the run he started in Harbor Field. The stop then cleared Harbor
+ * Support's active task too, which is not that run's.
+ */
+describe("a stop's clearing of the team's active task", () => {
+	// The module debounces stops by the time of the last one: these tests run days after every earlier stop of the file
+	const realNow = Date.now;
+	let clockOffset = 7 * 24 * 60 * MINUTE;
+
+	/** A tab of team-1, where the user is a member, whose timer shows a run whose entry names `organizationTeamId`. */
+	function tabWithRunOf(organizationTeamId: string) {
+		mockGauzy.lastLog = {
+			id: 'log-run',
+			source: ETimeLogSource.TEAMS,
+			isRunning: true,
+			startedAt: minutesAgo(5),
+			stoppedAt: minutesAgo(5)
+		};
+		mockGauzy.isTrackingTime = true;
+		const tab = renderTab();
+		act(() => {
+			tab.store.set(organizationTeamsState, [
+				{
+					id: 'team-1',
+					name: 'Team',
+					organizationId: 'org-1',
+					tenantId: 'tenant-1',
+					members: [{ id: 'member-1', employee: { userId: 'user-1' } }],
+					projects: []
+				}
+			] as never);
+			tab.store.set(timerStatusState, {
+				running: true,
+				lastLog: { ...mockGauzy.lastLog, organizationTeamId }
+			} as never);
+		});
+		return tab;
+	}
+
+	beforeEach(() => {
+		clockOffset += 60 * MINUTE;
+		jest.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffset);
+		mockGauzy.statusReadFails = false;
+		mockGauzy.lastLogReadFails = false;
+		mockGauzy.statusReadHold = undefined;
+		mockUnfollowedTime.settled = null;
+	});
+
+	afterEach(() => {
+		jest.restoreAllMocks();
+	});
+
+	it("leaves this team's active task as it is when the run stopped was one of another team", async () => {
+		const tab = tabWithRunOf('team-2');
+
+		await tab.pressStop();
+
+		expect(mockGauzy.lastLog).toMatchObject({ id: 'log-run', isRunning: false });
+		expect(mockUpdateActiveTask).not.toHaveBeenCalled();
+	});
+
+	it("still clears this team's active task when the run stopped was this team's", async () => {
+		const tab = tabWithRunOf('team-1');
+
+		await tab.pressStop();
+
+		expect(mockGauzy.lastLog).toMatchObject({ id: 'log-run', isRunning: false });
+		expect(mockUpdateActiveTask).toHaveBeenCalledWith('member-1', expect.objectContaining({ activeTaskId: null }));
+	});
+});

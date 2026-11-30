@@ -5,7 +5,8 @@ import { useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { timerStatusState } from '@/core/stores';
 import { isNotInActiveTeamState, isOwnTrackingOffState } from '@/core/stores/timer/active-timer';
-import { teamTimerStatusState } from '@/core/stores/timer/team-timer-status';
+import { runOfAnotherTeamState, teamTimerStatusState } from '@/core/stores/timer/team-timer-status';
+import { RunOfAnotherTeam } from '@/core/components/timer/run-of-another-team';
 import { ChevronDown } from '@/core/components/icons';
 import { TimerSkeleton } from '@/core/components/common/skeleton/timer-skeleton';
 import { AuthUserTaskInputSkeleton } from '@/core/components/common/skeleton/auth-user-task-input-skeleton';
@@ -93,13 +94,18 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 	// A timer of this team still running when tracking was turned off keeps its stop control
 	const teamTimerStatus = useAtomValue(teamTimerStatusState);
 	const isTeamTimerRunning = Boolean(teamTimerStatus?.running);
-	const showsTimer = isTrackingEnabled || isTeamTimerRunning;
+	// The person's run in another of their teams stands where the timer would, with its own Stop (#5731)
+	const showsRunOfAnotherTeam = useAtomValue(runOfAnotherTeamState) !== null;
+	const canShowTimer = isTrackingEnabled || isTeamTimerRunning;
+	const showsTimer = canShowTimer && !showsRunOfAnotherTeam;
 	// Where the timer would be, a member whose tracking is turned off reads why
 	const isOwnTrackingOff = useAtomValue(isOwnTrackingOffState);
-	const showsTrackingOff = !showsTimer && isOwnTrackingOff;
+	// The notices take the pane only while neither the timer nor the run of another team stands in it
+	const isPaneFree = !showsTimer && !showsRunOfAnotherTeam;
+	const showsTrackingOff = isPaneFree && isOwnTrackingOff;
 	const isNotInTeam = useAtomValue(isNotInActiveTeamState);
-	const showsNotInTeam = !showsTimer && isNotInTeam;
-	const hasPane = showsTimer || showsTrackingOff || showsNotInTeam;
+	const showsNotInTeam = isPaneFree && isNotInTeam;
+	const hasPane = showsTimer || showsRunOfAnotherTeam || showsTrackingOff || showsNotInTeam;
 	return (
 		<EverCard shadow="custom" className={TASK_BLOCK_CLASS_NAME}>
 			<TaskBlockInput
@@ -129,6 +135,11 @@ export function TaskTimerSection({ isTrackingEnabled }: Readonly<{ isTrackingEna
 			{showsTimer && (
 				<div data-timer-surface="" className={clsxm(TIMER_PANE, isTimerRunning && TIMER_PANE_RUNNING)}>
 					<TaskBlockTimer className={TASK_BLOCK_TIMER_CLASS_NAME} />
+				</div>
+			)}
+			{showsRunOfAnotherTeam && (
+				<div data-timer-surface="" className={clsxm(TIMER_PANE, TIMER_PANE_RUNNING)}>
+					<RunOfAnotherTeam className={TRACKING_OFF_NOTICE_CLASS_NAME} />
 				</div>
 			)}
 			{showsTrackingOff && (
