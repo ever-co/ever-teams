@@ -1768,4 +1768,42 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		expect(store.writesOf(), 'the locked screen wrote to the invoice').toEqual([]);
 		expect(consoleFindings(shield), 'the locked screen logged an app error').toEqual([]);
 	});
+
+	test('20 · reopening an edited invoice shows the saved line and note on its detail page', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const store = await serveInvoices(page, { invoice: servedInvoice({ status: 'SENT' }) });
+		const detailPath = `${INVOICES_PATH}/${INVOICE_ID}`;
+		await signInAndVisit(page, fixture, detailPath, { scenario: FULL_SET });
+		const paper = contentRegion(page);
+		await expect(paper.getByText(SERVED_NOTE, { exact: true })).toBeVisible({ timeout: 30_000 });
+		await openMenu(page);
+		await menuItem(page, EN.common.EDIT).click();
+
+		const lineField = fieldInput(page, filled(NEW.DESCRIPTION_OF, { name: LINE_ONE }));
+		await expect(lineField).toHaveValue(LINE_ONE, { timeout: 30_000 });
+		await lineField.fill(EDITED_LINE);
+		await fieldInput(page, NEW.terms.NOTE).fill(EDITED_NOTE);
+		await primaryButton(page, T.edit.SAVE).first().click();
+		const dialog = openDialog(page);
+		await expect(dialog).toBeVisible();
+		await dialog.getByRole('button', { name: T.edit.SAVE, exact: true }).click();
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href, { timeout: 30_000 });
+
+		const readsBefore = store.only('GET', DETAIL_READ_PATH).length;
+		await page.goto(new URL(detailPath, APP_ORIGIN).href, { waitUntil: 'domcontentloaded' });
+		await expect
+			.poll(() => store.only('GET', DETAIL_READ_PATH).length, { timeout: 30_000 })
+			.toBeGreaterThan(readsBefore);
+		const cells = paper.getByRole('cell');
+		await expect(cells.getByText(EDITED_LINE, { exact: true })).toBeVisible();
+		await expect(cells.getByText(LINE_TWO, { exact: true })).toBeVisible();
+		await expect(paper.getByText(EDITED_NOTE, { exact: true })).toBeVisible();
+		await expect(cells.getByText(LINE_ONE, { exact: true })).toHaveCount(0);
+		await expect(paper.getByText(SERVED_NOTE, { exact: true })).toHaveCount(0);
+		expect(store.writesOf().map((call) => `${call.method} ${call.path}`)).toEqual([`PUT ${WITH_ITEMS_PATH}`]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
 });
