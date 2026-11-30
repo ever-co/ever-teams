@@ -1893,3 +1893,71 @@ test('13. a held Resend: the busy row while the call is recorded and unanswered,
 
 	expect(consoleFindings(shield), `console: ${JSON.stringify(shield.consoleErrors())}`).toEqual([]);
 });
+
+test('14. retrying a refused revoke removes only that invitation after reload', async ({
+	page,
+	app,
+	fixture,
+	shield
+}) => {
+	const removeFailure = { status: 500, message: 'the invitation could not be removed' };
+	const h = await serveEdges(page, fixture, {
+		invitations: servedInvitations(fixture.ids).slice(0, 2),
+		refuseRemove: removeFailure
+	});
+	const [target, remaining] = h.invitations();
+	if (!target || !remaining) {
+		throw new Error('this case needs two pending invitations');
+	}
+	await app(MEMBERS_PATH, { scenario: TEAM_MANAGER });
+	const dialog = await openInviteDialog(page);
+	await expect(pendingRows(dialog)).toHaveCount(2, { timeout: 30_000 });
+
+	const mark = h.calls.length;
+	const path = `/api/invite/${target.id}`;
+	await revokeButton(dialog, target.email).click();
+	await revokeConfirm(dialog).click();
+	const refused = await h.callAfter(mark, 'DELETE', path);
+	await expect(toastOf(page, message('toasts.invites.REMOVE_FAILED'))).toContainText(
+		message('toasts.REASONS.SERVER')
+	);
+	const refusedRead = await h.callAfter(h.calls.indexOf(refused) + 1, 'GET', '/api/invite');
+	await expect.poll(() => refusedRead.answered).toBe(true);
+	await expect(pendingRows(dialog).filter({ hasText: target.email })).toBeVisible();
+	await expect(pendingCount(dialog)).toHaveText('2');
+	await dialog.getByLabel(phrase('modals.invite.EMAILS_LABEL')).click();
+
+	h.script.refuseRemove = undefined;
+	const retryMark = h.calls.length;
+	await revokeButton(dialog, target.email).click();
+	await revokeConfirm(dialog).click();
+	const retry = await h.callAfter(retryMark, 'DELETE', path);
+	const retryRead = await h.callAfter(h.calls.indexOf(retry) + 1, 'GET', '/api/invite');
+	await expect.poll(() => retryRead.answered).toBe(true);
+	await expect(pendingCount(dialog)).toHaveText('1');
+	await expect(pendingRows(dialog)).toHaveCount(1);
+	await expect(pendingRows(dialog)).toContainText(remaining.email);
+
+	const reloadMark = h.calls.length;
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(membersSection(page).locator('li')).toHaveCount(PEOPLE.length, { timeout: 45_000 });
+	const reopened = await openInviteDialog(page);
+	const freshRead = await h.callAfter(reloadMark, 'GET', '/api/invite');
+	await expect.poll(() => freshRead.answered).toBe(true);
+	expect(Object.fromEntries(new URLSearchParams(freshRead.query))).toMatchObject({
+		'where[tenantId]': fixture.ids.tenantA,
+		'where[organizationId]': fixture.ids.organizationA,
+		'where[teams][id][0]': fixture.ids.teamA,
+		'where[status]': 'INVITED'
+	});
+	await expect(pendingCount(reopened)).toHaveText('1');
+	await expect(pendingRows(reopened)).toHaveCount(1);
+	await expect(pendingRows(reopened)).toContainText(remaining.email);
+	expect(writesSince(h, mark)).toEqual([`DELETE ${path}`, `DELETE ${path}`]);
+	expect(
+		consoleFindings(shield, [
+			armedHttpError('DELETE', loggedPathOf(path), removeFailure.status),
+			armedMutationFailure(removeFailure.message)
+		])
+	).toEqual([]);
+});
