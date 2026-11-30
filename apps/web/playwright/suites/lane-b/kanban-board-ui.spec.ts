@@ -1386,7 +1386,7 @@ const boardCardIds = (page: Page) =>
 		.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-task-id') ?? ''));
 
 // cspell:words requestfinished
-function watchBoardStartup(page: Page) {
+function watchBoardReads(page: Page) {
 	const pending = new Set<Request>();
 	let lastActivity = 0;
 	const started = (request: Request) => {
@@ -1407,17 +1407,14 @@ function watchBoardStartup(page: Page) {
 	page.on('requestfinished', finished);
 	page.on('requestfailed', finished);
 	return async () => {
-		// Count the quiet window from when the tabs are ready, even if the first board reads finished earlier.
+		// Start a fresh quiet window at each boundary, including after the return to All.
 		const ready = performance.now();
 		await expect
 			.poll(() => pending.size === 0 && performance.now() - Math.max(ready, lastActivity) >= 500, {
-				message: 'waiting for the board startup reads to settle',
+				message: 'waiting for the board reads to settle',
 				timeout: 15_000
 			})
 			.toBe(true);
-		page.off('request', started);
-		page.off('requestfinished', finished);
-		page.off('requestfailed', finished);
 	};
 }
 
@@ -1429,7 +1426,7 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 	const today = new Date(2026, 0, 1, 0, 1);
 	const dayOffsets = [0, 0, -1, 1, 0, 0];
 	const script = boardScript(fixture, { count: dayOffsets.length, dayOffsets, today });
-	const waitForBoardStartup = watchBoardStartup(page);
+	const waitForBoardReads = watchBoardReads(page);
 	const api = await openBoard(page, fixture, script);
 	const open = await openLaneReady(page);
 	await page.clock.setFixedTime(today);
@@ -1450,7 +1447,7 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 		await expect(daySwitch.getByRole('tab', { name: label })).toBeVisible({ timeout: 10_000 });
 	}
 	await expect(daySwitch.getByRole('tab', { name: C.FILTER_ALL })).toHaveAttribute('aria-selected', 'true');
-	await waitForBoardStartup();
+	await waitForBoardReads();
 	const startupReads = api.reads();
 	const boardPaths = startupReads.filter((call) => call.pagePath === KANBAN_PATH).map((call) => call.path);
 	expect(new Set(boardPaths)).toEqual(new Set([BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE]));
@@ -1491,6 +1488,7 @@ test('the creation-day switch keeps exactly the tasks created on the day picked,
 	await expect(anyHiddenBar(page)).toHaveCount(0);
 
 	// Every filter, including the return to All, uses the data already loaded when the board was ready.
+	await waitForBoardReads();
 	expect(api.reads().slice(startupReads.length), 'a day filter issued an additional board read').toEqual([]);
 	report('url after the day switch', page.url());
 	expect(new URL(page.url()).search).toBe('');
