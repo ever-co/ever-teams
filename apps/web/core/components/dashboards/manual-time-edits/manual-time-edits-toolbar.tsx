@@ -192,18 +192,29 @@ export function EditsFilterMenu({
 	return <PropertyFilterMenu categories={categories} selection={filters} onChange={onChange} onClear={onClear} />;
 }
 
+/** `knownNames` names a picked task once the period's entries no longer point to it. */
 export function AppliedEditsFilters({
 	categories,
 	filters,
+	knownNames,
 	onRemove,
 	onClear
 }: Readonly<{
 	categories: ReadonlyArray<PropertyFilterCategory<EditsFilterField>>;
 	filters: EditsFilters;
+	knownNames?: Readonly<Record<string, string>>;
 	onRemove: (field: EditsFilterField, value: string) => void;
 	onClear: () => void;
 }>) {
-	return <AppliedPropertyFilters categories={categories} selection={filters} onRemove={onRemove} onClear={onClear} />;
+	return (
+		<AppliedPropertyFilters
+			categories={categories}
+			selection={filters}
+			knownNames={knownNames}
+			onRemove={onRemove}
+			onClear={onClear}
+		/>
+	);
 }
 
 export function EditsActionControl({

@@ -10,6 +10,7 @@ import { DashboardSection, DashboardToolbar } from '@/core/components/dashboards
 import { BlockEmptyMessage, DashboardErrorNotice } from '@/core/components/dashboards/kit/dashboard-states';
 import { ExportMenu } from '@/core/components/dashboards/kit/export-menu';
 import { PeriodPicker } from '@/core/components/dashboards/kit/period-picker';
+import { usePickedOptionNames } from '@/core/components/dashboards/kit/use-picked-option-names';
 import { DASHBOARD_STACK } from '@/core/components/dashboards/kit/recipes';
 import { TimesheetsDialogs } from '@/core/components/dashboards/timesheets/timesheets-dialogs';
 import { Chart, Plus } from '@/core/components/icons';
@@ -60,6 +61,7 @@ export function ManualTimeEditsPage() {
 	const dialogs = useTimesheetDialogs();
 	const { deleteLogs, isDeleting } = useTimesheetLogActions();
 	const categories = useEditsFilterCategories(report.members, report.hasChangeKinds, report.entries);
+	const { knownNames, handleChange: changeFilter } = usePickedOptionNames(categories, report.setFilter);
 	const [isAddTimeOpen, setIsAddTimeOpen] = useState(false);
 	const hasOpenedAddTime = useHasBeenOpen(isAddTimeOpen);
 
@@ -159,7 +161,7 @@ export function ManualTimeEditsPage() {
 							<EditsFilterMenu
 								categories={categories}
 								filters={report.filters}
-								onChange={report.setFilter}
+								onChange={changeFilter}
 								onClear={report.clearFilters}
 							/>
 						</>
@@ -171,6 +173,7 @@ export function ManualTimeEditsPage() {
 						<AppliedEditsFilters
 							categories={categories}
 							filters={report.filters}
+							knownNames={knownNames}
 							onRemove={report.removeFilterValue}
 							onClear={report.clearFilters}
 						/>
