@@ -1973,8 +1973,8 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		await openFilterCategory(page, C.MEMBERS);
 		expect(
 			await allTextsOf(page.locator('[role=menuitem]:visible')),
-			'the filter menu is not Members, Projects, Tasks, Billable and Kind of change while the history is ready'
-		).toEqual([C.MEMBERS, SHEET.PROJECTS, C.TASKS, SHEET.BILLABLE, M.KIND_LABEL]);
+			'the filter menu is not Members, Projects, Tasks, Billable, Kind of change and Edited at while the history is ready'
+		).toEqual([C.MEMBERS, SHEET.PROJECTS, C.TASKS, SHEET.BILLABLE, M.KIND_LABEL, M.COLUMN_EDITED_AT]);
 		// each option's text carries the avatar initials before the name (`tasks/property-filter-menu.tsx:218-219`)
 		expect(
 			await allTextsOf(page.locator('[role=menuitemcheckbox]:visible')),
@@ -2234,7 +2234,7 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		expect(
 			await allTextsOf(page.locator('[role=menuitem]:visible')),
 			'finding 5: the Kind of change category survived a history that answered nothing'
-		).toEqual([C.MEMBERS, SHEET.PROJECTS, C.TASKS, SHEET.BILLABLE]);
+		).toEqual([C.MEMBERS, SHEET.PROJECTS, C.TASKS, SHEET.BILLABLE, M.COLUMN_EDITED_AT]);
 		await closeFilterMenu(page);
 
 		report('history-406', {
@@ -2286,7 +2286,7 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		expect(
 			await allTextsOf(page.locator('[role=menuitem]:visible')),
 			'the Kind of change category survived a history that errored'
-		).toEqual([C.MEMBERS, SHEET.PROJECTS, C.TASKS, SHEET.BILLABLE]);
+		).toEqual([C.MEMBERS, SHEET.PROJECTS, C.TASKS, SHEET.BILLABLE, M.COLUMN_EDITED_AT]);
 		await closeFilterMenu(page);
 
 		report('history-500', {

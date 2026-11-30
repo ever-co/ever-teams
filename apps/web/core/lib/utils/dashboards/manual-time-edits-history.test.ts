@@ -7,8 +7,10 @@ import {
 import type { ITimeLogHistoryRow } from '@/core/types/interfaces/timer/time-log/time-log-history';
 import type { ITimeLog } from '@/core/types/interfaces/timer/time-log/time-log';
 import { NO_TASK_VALUE } from '@/core/lib/utils/dashboards/timesheets';
+import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
 import {
 	changedEntriesOf,
+	editedDayChoicesOf,
 	editsFiguresOf,
 	EMPTY_EDITS_FILTERS,
 	entryMatchesFilters,
@@ -207,5 +209,44 @@ describe('deleted entries in the figures', () => {
 		expect(figures.deletedCount).toBe(1);
 		expect(figures.manualSeconds).toBe(18000);
 		expect(totalSecondsOfEntries(entries)).toBe(18000);
+	});
+});
+
+describe('the Edited at filter (#3157)', () => {
+	function entriesOfEveryKind() {
+		const byEntry = byEntryOf([DELETION]);
+		const [edited] = entriesOf([log('entry-1')]);
+		const [addedOnly] = changedEntriesOf({
+			addedLogs: [log('entry-2', { editedAt: undefined })],
+			editedLogs: [],
+			members: MEMBERS,
+			unnamedLabel: ''
+		});
+		const [deletion] = byEntry.get('entry-gone') ?? [];
+		const [deleted] = deletedEntriesOf({
+			deleted: [deletedOf(deletion)],
+			byEntry,
+			members: MEMBERS,
+			unnamedLabel: ''
+		});
+		return { edited, addedOnly, deleted };
+	}
+
+	it('offers the days entries were edited or deleted on, newest first, and none for time only added', () => {
+		const { edited, addedOnly, deleted } = entriesOfEveryKind();
+
+		const keys = editedDayChoicesOf([edited, addedOnly, deleted, edited]).map((choice) => choice.key);
+
+		expect(keys).toEqual([localDayKeyOf(deleted.editedAt as Date), localDayKeyOf(edited.editedAt as Date)]);
+	});
+
+	it('keeps the entries edited or deleted on a picked day, and no entry that was never changed', () => {
+		const { edited, addedOnly, deleted } = entriesOfEveryKind();
+		const onEditDay = { ...EMPTY_EDITS_FILTERS, editedDays: [localDayKeyOf(edited.editedAt as Date)] };
+
+		expect(entryMatchesFilters(edited, onEditDay)).toBe(true);
+		expect(entryMatchesFilters(deleted, onEditDay)).toBe(false);
+		expect(entryMatchesFilters(addedOnly, onEditDay)).toBe(false);
+		expect(entryMatchesFilters(addedOnly, EMPTY_EDITS_FILTERS)).toBe(true);
 	});
 });
