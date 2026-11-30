@@ -78,6 +78,34 @@ describe('the applied filters of a report', () => {
 		expect(screen.getByRole('button', { name: 'Remove project-gone' })).toBeTruthy();
 	});
 
+	it('names a value the menu no longer lists from the names the report knows', () => {
+		render(
+			<AppliedPropertyFilters
+				categories={CATEGORIES}
+				selection={{ projects: ['project-gone'] }}
+				knownNames={{ 'project-gone': 'Archived site' }}
+				onRemove={jest.fn()}
+				onClear={jest.fn()}
+			/>
+		);
+
+		expect(screen.getByRole('button', { name: 'Remove Archived site' })).toBeTruthy();
+	});
+
+	it("labels the remove buttons with the report's own wording when it has one", () => {
+		render(
+			<AppliedPropertyFilters
+				categories={CATEGORIES}
+				selection={{ members: ['employee-ana'] }}
+				removeLabelOf={(name) => `Drop ${name}`}
+				onRemove={jest.fn()}
+				onClear={jest.fn()}
+			/>
+		);
+
+		expect(screen.getByRole('button', { name: 'Drop Ana Silva' })).toBeTruthy();
+	});
+
 	it('draws nothing while no filter applies', () => {
 		const { container } = render(
 			<AppliedPropertyFilters
