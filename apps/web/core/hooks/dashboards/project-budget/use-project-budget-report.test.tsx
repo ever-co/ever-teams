@@ -68,7 +68,11 @@ function shownIdsOf(rows: ReadonlyArray<{ project: { id: string } }>) {
 	return rows.map((row) => row.project.id);
 }
 
+const STORAGE_KEY = 'ever-teams-project-budget-filters';
+
 describe('useProjectBudgetReport', () => {
+	beforeEach(() => window.localStorage.clear());
+
 	it('shows every project the report or a budget gives a row to, from one read', async () => {
 		const { result } = renderReport('');
 
@@ -119,5 +123,59 @@ describe('useProjectBudgetReport', () => {
 
 		expect(result.current.visibleRows).toEqual([]);
 		expect(result.current.projectNames).toEqual({ 'p-1': 'Website', 'p-2': 'Mobile app', 'p-3': 'Archive' });
+	});
+
+	it('opens on the filters last used in this organization (#3179)', async () => {
+		const first = renderReport('');
+		await waitFor(() => expect(first.result.current.isLoading).toBe(false));
+		act(() => first.result.current.setFilter('projects', ['p-2']));
+		first.unmount();
+
+		const { result } = renderReport('');
+		await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+		expect(result.current.filters.projects).toEqual(['p-2']);
+		expect(shownIdsOf(result.current.visibleRows)).toEqual(['p-2']);
+	});
+
+	it('opens on every project after its filters were cleared', async () => {
+		const first = renderReport('');
+		await waitFor(() => expect(first.result.current.isLoading).toBe(false));
+		act(() => first.result.current.setFilter('projects', ['p-2']));
+		act(() => first.result.current.clearFilters());
+		first.unmount();
+
+		const { result } = renderReport('');
+		await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+		expect(result.current.isFiltered).toBe(false);
+		expect(shownIdsOf(result.current.visibleRows)).toEqual(['p-1', 'p-2']);
+	});
+
+	it('opens on the project a link names, over the saved filters, and keeps those saved', async () => {
+		const saved = {
+			organizationId: 'organization-1',
+			filters: { projects: ['p-1'], budgetTypes: [], statuses: [] }
+		};
+		window.localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+
+		const { result } = renderReport('project=p-2');
+		await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+		expect(result.current.filters.projects).toEqual(['p-2']);
+		expect(JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? 'null')).toEqual(saved);
+	});
+
+	it('ignores the filters saved in another organization', async () => {
+		const saved = {
+			organizationId: 'organization-2',
+			filters: { projects: ['p-1'], budgetTypes: [], statuses: [] }
+		};
+		window.localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+
+		const { result } = renderReport('');
+		await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+		expect(result.current.isFiltered).toBe(false);
 	});
 });
