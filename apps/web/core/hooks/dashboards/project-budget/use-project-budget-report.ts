@@ -3,14 +3,17 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocalStorageState } from '@/core/hooks/common/use-local-storage-state';
+import { useWorkspaceWeekPeriod } from '@/core/hooks/common/use-workspace-week-period';
+import { useWorkspaceWeekStart } from '@/core/hooks/common/use-workspace-week-start';
 import { getOrganizationIdCookie } from '@/core/lib/helpers/cookies';
-import { type Period, periodOfPreset } from '@/core/lib/utils/dashboard-period';
+import { type Period, periodOfPreset, type WeekStart } from '@/core/lib/utils/dashboard-period';
 import {
 	BUDGET_FILTERS_STORAGE_KEY,
 	BUDGET_PROJECT_PARAM,
-	BUDGET_WEEK_START,
 	budgetFiguresOf,
 	budgetFiltersFromStorage,
+	budgetPeriodFromStorage,
+	budgetScopeFromStorage,
 	budgetFiltersOfLink,
 	budgetGroupsOf,
 	budgetLanesOf,
@@ -20,6 +23,8 @@ import {
 	hasBudgetFilters,
 	portfolioMetersOf,
 	projectNamesByIdOf,
+	sameOrganizationStoredOf,
+	storedBudgetPeriodOf,
 	unbudgetedRowsOf,
 	type BudgetFilterField,
 	type BudgetFilters,
@@ -49,10 +54,21 @@ export function useProjectBudgetReport({
 	const searchParams = useSearchParams();
 	const linkedProjectId = searchParams?.get(BUDGET_PROJECT_PARAM);
 
-	const [scope, setScope] = useState<BudgetScope>('whole');
-	const [period, setPeriod] = useState<Period>(() => periodOfPreset('thisMonth', BUDGET_WEEK_START));
 	const organizationId = getOrganizationIdCookie();
 	const [storedFilters, setStoredFilters] = useLocalStorageState<unknown>(BUDGET_FILTERS_STORAGE_KEY, null);
+	const weekStart = useWorkspaceWeekStart();
+
+	// The scope and the period last used in this organization (#3179); the period follows the workspace's week start
+	const [scope, setScopeState] = useState<BudgetScope>(
+		() => budgetScopeFromStorage(storedFilters, organizationId) ?? 'whole'
+	);
+	const [storedAtOpen] = useState(() => storedFilters);
+	const defaultPeriodOf = useCallback(
+		(start: WeekStart) =>
+			budgetPeriodFromStorage(storedAtOpen, organizationId, start) ?? periodOfPreset('thisMonth', start),
+		[organizationId, storedAtOpen]
+	);
+	const [period, setPeriodState] = useWorkspaceWeekPeriod(defaultPeriodOf);
 	// A link to one project opens on it; otherwise the report opens on the filters last used in this organization
 	const [pickedFilters, setPickedFilters] = useState<BudgetFilters | null>(() => linkedFiltersOf(linkedProjectId));
 	const savedFilters = useMemo(
@@ -98,16 +114,42 @@ export function useProjectBudgetReport({
 
 	const isFiltered = hasBudgetFilters(filters);
 
-	const applyFilters = useCallback(
-		(next: BudgetFilters) => {
-			setPickedFilters(next);
+	const saveSettings = useCallback(
+		(change: Omit<StoredBudgetFilters, 'organizationId'>) => {
 			if (!organizationId) {
 				return;
 			}
-			const stored: StoredBudgetFilters = { organizationId, filters: next };
-			setStoredFilters(stored);
+			setStoredFilters((previous: unknown) => {
+				const saved = sameOrganizationStoredOf(previous, organizationId);
+				const next: StoredBudgetFilters = { ...saved, ...change, organizationId };
+				return next;
+			});
 		},
 		[organizationId, setStoredFilters]
+	);
+
+	const applyFilters = useCallback(
+		(next: BudgetFilters) => {
+			setPickedFilters(next);
+			saveSettings({ filters: next });
+		},
+		[saveSettings]
+	);
+
+	const setScope = useCallback(
+		(next: BudgetScope) => {
+			setScopeState(next);
+			saveSettings({ scope: next });
+		},
+		[saveSettings]
+	);
+
+	const setPeriod = useCallback(
+		(next: Period) => {
+			setPeriodState(next);
+			saveSettings({ period: storedBudgetPeriodOf(next, weekStart) });
+		},
+		[saveSettings, setPeriodState, weekStart]
 	);
 
 	const setFilter = useCallback(

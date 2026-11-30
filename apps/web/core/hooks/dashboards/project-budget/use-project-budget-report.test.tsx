@@ -6,6 +6,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import { currentOrganizationState } from '@/core/stores/user/user-organizations';
 import { EProjectBudgetType } from '@/core/types/generics/enums/project';
+import { periodOfPreset } from '@/core/lib/utils/dashboard-period';
 import { useProjectBudgetReport } from './use-project-budget-report';
 
 const mockGetProjectBudgetReport = jest.fn();
@@ -177,5 +178,22 @@ describe('useProjectBudgetReport', () => {
 		await waitFor(() => expect(result.current.isLoading).toBe(false));
 
 		expect(result.current.isFiltered).toBe(false);
+	});
+
+	it('opens on the scope and the period last used, and keeps its saved filters (#3179)', async () => {
+		const lastMonth = periodOfPreset('lastMonth', 1);
+		const first = renderReport('');
+		await waitFor(() => expect(first.result.current.isLoading).toBe(false));
+		act(() => first.result.current.setFilter('projects', ['p-2']));
+		act(() => first.result.current.setScope('period'));
+		act(() => first.result.current.setPeriod(lastMonth));
+		first.unmount();
+
+		const { result } = renderReport('');
+		await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+		expect(result.current.scope).toBe('period');
+		expect(result.current.period).toEqual(lastMonth);
+		expect(result.current.filters.projects).toEqual(['p-2']);
 	});
 });

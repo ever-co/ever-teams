@@ -1,4 +1,5 @@
 import { EProjectBudgetType } from '@/core/types/generics/enums/project';
+import { periodOfPreset } from '@/core/lib/utils/dashboard-period';
 import type { TOrganizationProject } from '@/core/types/schemas';
 import type { TProjectBudgetReport } from '@/core/types/schemas/timer/time-log-reports.schema';
 import {
@@ -6,6 +7,9 @@ import {
 	costNoteKeyOf,
 	budgetFiltersFromStorage,
 	budgetFiltersOfLink,
+	budgetPeriodFromStorage,
+	budgetScopeFromStorage,
+	storedBudgetPeriodOf,
 	budgetRowsOf,
 	EMPTY_BUDGET_FILTERS,
 	filteredBudgetRowsOf,
@@ -172,5 +176,51 @@ describe('budgetFiltersFromStorage', () => {
 		expect(budgetFiltersFromStorage({ organizationId: 'org-1', filters: null }, 'org-1')).toEqual(
 			EMPTY_BUDGET_FILTERS
 		);
+	});
+});
+
+describe('the scope and period an earlier visit saved (#3179)', () => {
+	const MONDAY = 1;
+	const NOW = new Date(2026, 10, 30, 12, 0);
+
+	it('gives back the scope saved in the same organization, and nothing from another one', () => {
+		const stored = { organizationId: 'org-1', scope: 'period' };
+
+		expect(budgetScopeFromStorage(stored, 'org-1')).toBe('period');
+		expect(budgetScopeFromStorage(stored, 'org-2')).toBeNull();
+		expect(budgetScopeFromStorage({ organizationId: 'org-1', scope: 'forever' }, 'org-1')).toBeNull();
+	});
+
+	it('keeps a preset as its name, so it moves with the calendar, and a custom range as its days', () => {
+		const lastMonth = periodOfPreset('lastMonth', MONDAY, NOW);
+		const custom = { from: new Date(2026, 10, 3), to: new Date(2026, 10, 12, 23, 59, 59, 999) };
+
+		expect(storedBudgetPeriodOf(lastMonth, MONDAY, NOW)).toEqual({ preset: 'lastMonth' });
+		expect(storedBudgetPeriodOf(custom, MONDAY, NOW)).toEqual({ from: '2026-11-03', to: '2026-11-12' });
+	});
+
+	it('reads a saved preset from today, and a saved range as whole days', () => {
+		const january = new Date(2027, 0, 15, 9, 0);
+		const preset = { organizationId: 'org-1', period: { preset: 'lastMonth' } };
+		const range = { organizationId: 'org-1', period: { from: '2026-11-03', to: '2026-11-12' } };
+
+		expect(budgetPeriodFromStorage(preset, 'org-1', MONDAY, january)).toEqual(
+			periodOfPreset('lastMonth', MONDAY, january)
+		);
+		expect(budgetPeriodFromStorage(range, 'org-1', MONDAY)).toEqual({
+			from: new Date(2026, 10, 3),
+			to: new Date(2026, 10, 12, 23, 59, 59, 999)
+		});
+	});
+
+	it('reads nothing from a period it cannot use', () => {
+		const backwards = { organizationId: 'org-1', period: { from: '2026-11-12', to: '2026-11-03' } };
+		const unknown = { organizationId: 'org-1', period: { preset: 'nextYear' } };
+		const elsewhere = { organizationId: 'org-2', period: { preset: 'lastMonth' } };
+
+		expect(budgetPeriodFromStorage(backwards, 'org-1', MONDAY)).toBeNull();
+		expect(budgetPeriodFromStorage(unknown, 'org-1', MONDAY)).toBeNull();
+		expect(budgetPeriodFromStorage(elsewhere, 'org-1', MONDAY)).toBeNull();
+		expect(budgetPeriodFromStorage({ organizationId: 'org-1' }, 'org-1', MONDAY)).toBeNull();
 	});
 });
