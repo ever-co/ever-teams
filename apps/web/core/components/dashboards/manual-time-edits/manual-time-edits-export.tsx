@@ -12,7 +12,13 @@ import {
 import { STATUS_LABEL_KEYS } from '@/core/components/dashboards/timesheets/timesheet-status';
 import { FilePdf, FileSheet } from '@/core/components/icons';
 import { APP_NAME } from '@/core/constants/config/constants';
-import { type CsvColumn, downloadCsv, downloadPdf, periodFileNameOf } from '@/core/lib/utils/dashboard-export';
+import {
+	type CsvColumn,
+	downloadCsv,
+	downloadPdf,
+	downloadXlsx,
+	periodFileNameOf
+} from '@/core/lib/utils/dashboard-export';
 import { formatDurationShort } from '@/core/lib/utils/dashboard-figures';
 import { formatPeriod, type Period } from '@/core/lib/utils/dashboard-period';
 import { clockTimeOf, hoursMinutesOf } from '@/core/lib/utils/dashboards/timesheets';
@@ -241,11 +247,23 @@ async function runPdf(input: ExportInput) {
 	}, fileName);
 }
 
-function runCsv(input: ExportInput) {
+/** The CSV and the Excel file hold the same rows and columns. */
+function sheetOf(input: ExportInput) {
 	const rows = input.groups.flatMap((group) => group.entries);
 	const columns = columnsOf(input.t, FILE_DATE_CELLS, input.memberNameOf);
+	return { rows, columns };
+}
+
+function runCsv(input: ExportInput) {
+	const { rows, columns } = sheetOf(input);
 	const fileName = periodFileNameOf(FILE_PREFIX, input.period.from, input.period.to, 'csv');
 	downloadCsv(rows, columns, fileName);
+}
+
+async function runXlsx(input: ExportInput) {
+	const { rows, columns } = sheetOf(input);
+	const fileName = periodFileNameOf(FILE_PREFIX, input.period.from, input.period.to, 'xlsx');
+	await downloadXlsx(rows, columns, fileName);
 }
 
 function memberNamesOf(members: ReadonlyArray<EditsMember>): MemberNameOf {
@@ -280,6 +298,12 @@ export function useManualTimeEditsExportOptions({
 				label: t('dashboard.weeklyLimit.CSV'),
 				icon: <FileSheet />,
 				run: () => runCsv(input)
+			},
+			{
+				key: 'xlsx',
+				label: t('common.XLSX'),
+				icon: <FileSheet />,
+				run: () => runXlsx(input)
 			},
 			{
 				key: 'pdf',
