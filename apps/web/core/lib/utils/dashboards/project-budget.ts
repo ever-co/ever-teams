@@ -1,10 +1,18 @@
-import { endOfDay, parseISO } from 'date-fns';
+import { endOfDay, isValid, parseISO, startOfDay } from 'date-fns';
 import { EProjectBudgetType } from '@/core/types/generics/enums/project';
 import type { TOrganizationProject } from '@/core/types/schemas/organization/organization-project.schema';
 import type { TProjectBudgetReport } from '@/core/types/schemas/timer/time-log-reports.schema';
 import { durationPartsOf, type LimitVerdict, limitVerdictOf, percentOf } from '@/core/lib/utils/dashboard-figures';
 import { formatAmount } from '@/core/lib/utils/daily-report-figures';
-import type { Period } from '@/core/lib/utils/dashboard-period';
+import {
+	DEFAULT_PERIOD_PRESETS,
+	type Period,
+	type PeriodPresetKey,
+	periodOfPreset,
+	presetOfPeriod,
+	type WeekStart
+} from '@/core/lib/utils/dashboard-period';
+import { localDayKeyOf } from '@/core/lib/utils/dashboard-export';
 import { numberFormatOf, type FormatLocale } from '@/core/lib/utils/workspace-formats';
 import type { PastTimeRule } from '@/core/lib/utils/rate-apply';
 import { isHiddenProject } from '@/core/lib/utils/project-visibility';
@@ -14,8 +22,6 @@ export type BudgetScope = 'whole' | 'period';
 export type BudgetRisk = 'over' | 'near' | 'within' | 'noTime' | 'noBudget';
 
 export const BUDGET_RISKS: ReadonlyArray<BudgetRisk> = ['over', 'near', 'within', 'noTime', 'noBudget'];
-
-export const BUDGET_WEEK_START = 1;
 
 /** Cost figures in the strip stop at this many currencies; the table keeps a totals row for every one. */
 export const MAX_COST_FIGURES = 3;
@@ -118,10 +124,18 @@ export function budgetFiltersOfLink(linkedProjectId: string | null | undefined):
 /** The filters a person last used on the report stay in the browser for their next visit (#3179). */
 export const BUDGET_FILTERS_STORAGE_KEY = 'ever-teams-project-budget-filters';
 
-/** What the browser keeps: the filters, with the organization they were picked in. */
+/**
+ * A remembered period: its preset, so "This month" is still this month on the next visit, or the first and last day
+ * of a custom range.
+ */
+export type StoredBudgetPeriod = { preset: PeriodPresetKey } | { from: string; to: string };
+
+/** What the browser keeps: the filters, the scope and the period, with the organization they were picked in. */
 export interface StoredBudgetFilters {
 	organizationId: string;
-	filters: BudgetFilters;
+	filters?: BudgetFilters;
+	scope?: BudgetScope;
+	period?: StoredBudgetPeriod;
 }
 
 const BUDGET_TYPES: ReadonlyArray<string> = Object.values(EProjectBudgetType);
@@ -154,16 +168,28 @@ function storedValuesOf(value: unknown, allowed?: ReadonlyArray<string>): string
  * The filters an earlier visit saved, only when they were picked in this organization: another organization's projects
  * would narrow this report to nothing. A budget type or status the report no longer knows is dropped.
  */
-export function budgetFiltersFromStorage(stored: unknown, organizationId: string | null | undefined): BudgetFilters {
+/** What an earlier visit saved, only when it saved it in this organization. */
+export function sameOrganizationStoredOf(
+	stored: unknown,
+	organizationId: string | null | undefined
+): Record<string, unknown> | null {
 	if (!isStoredRecord(stored)) {
-		return EMPTY_BUDGET_FILTERS;
+		return null;
 	}
 	const hasOrganization = Boolean(organizationId);
 	const isSameOrganization = hasOrganization && stored.organizationId === organizationId;
 	if (!isSameOrganization) {
+		return null;
+	}
+	return stored;
+}
+
+export function budgetFiltersFromStorage(stored: unknown, organizationId: string | null | undefined): BudgetFilters {
+	const saved = sameOrganizationStoredOf(stored, organizationId);
+	if (!saved) {
 		return EMPTY_BUDGET_FILTERS;
 	}
-	const filters = stored.filters;
+	const filters = saved.filters;
 	if (!isStoredRecord(filters)) {
 		return EMPTY_BUDGET_FILTERS;
 	}
@@ -172,6 +198,70 @@ export function budgetFiltersFromStorage(stored: unknown, organizationId: string
 		budgetTypes: storedValuesOf(filters.budgetTypes, BUDGET_TYPES),
 		statuses: storedValuesOf(filters.statuses, BUDGET_RISKS)
 	};
+}
+
+const BUDGET_SCOPES: ReadonlyArray<string> = ['whole', 'period'];
+
+function isBudgetScope(value: unknown): value is BudgetScope {
+	return typeof value === 'string' && BUDGET_SCOPES.includes(value);
+}
+
+/** The scope an earlier visit saved in this organization (#3179), or none. */
+export function budgetScopeFromStorage(stored: unknown, organizationId: string | null | undefined): BudgetScope | null {
+	const saved = sameOrganizationStoredOf(stored, organizationId);
+	const scope = saved?.scope;
+	if (!isBudgetScope(scope)) {
+		return null;
+	}
+	return scope;
+}
+
+function isPeriodPreset(value: unknown): value is PeriodPresetKey {
+	return typeof value === 'string' && DEFAULT_PERIOD_PRESETS.includes(value as PeriodPresetKey);
+}
+
+function customPeriodOf(from: unknown, to: unknown): Period | null {
+	const isText = typeof from === 'string' && typeof to === 'string';
+	if (!isText) {
+		return null;
+	}
+	const start = startOfDay(parseISO(from));
+	const end = endOfDay(parseISO(to));
+	const isReadable = isValid(start) && isValid(end);
+	if (!isReadable) {
+		return null;
+	}
+	if (start > end) {
+		return null;
+	}
+	return { from: start, to: end };
+}
+
+/** The period an earlier visit saved in this organization (#3179): a preset counted from today, or its custom days. */
+export function budgetPeriodFromStorage(
+	stored: unknown,
+	organizationId: string | null | undefined,
+	weekStartsOn: WeekStart,
+	now = new Date()
+): Period | null {
+	const saved = sameOrganizationStoredOf(stored, organizationId);
+	const period = saved?.period;
+	if (!isStoredRecord(period)) {
+		return null;
+	}
+	if (isPeriodPreset(period.preset)) {
+		return periodOfPreset(period.preset, weekStartsOn, now);
+	}
+	return customPeriodOf(period.from, period.to);
+}
+
+/** How a picked period is kept: as its preset when it is one, so it moves with the calendar, else as its days. */
+export function storedBudgetPeriodOf(period: Period, weekStartsOn: WeekStart, now = new Date()): StoredBudgetPeriod {
+	const preset = presetOfPeriod(period, DEFAULT_PERIOD_PRESETS, weekStartsOn, now);
+	if (preset) {
+		return { preset };
+	}
+	return { from: localDayKeyOf(period.from), to: localDayKeyOf(period.to) };
 }
 
 /** A budget covers the project's whole life, and Gauzy needs a start: no Ever Teams time log is older than this. */
