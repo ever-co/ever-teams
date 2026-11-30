@@ -86,7 +86,7 @@ function QuickCreateForm({ closeModal, onSuccess, team }: Readonly<Omit<IQuickCr
 
 	const appendDictatedName = useCallback((text: string) => {
 		setName((current) => appendDictatedText(current, text));
-	}, []);
+	}, [setName]);
 
 	const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();

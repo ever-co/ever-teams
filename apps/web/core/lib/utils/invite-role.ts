@@ -6,7 +6,7 @@ export interface InvitableRole {
 }
 
 /** The role an invitation carries, and whether the invitees become managers of the team when they accept. */
-export interface InvitationRole {
+interface InvitationRole {
 	roleId?: string;
 	isTeamManager: boolean;
 }
