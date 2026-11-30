@@ -23,7 +23,8 @@ export interface ExportOption {
 
 /**
  * One Export button per report, beside the period. Nothing about a format is loaded before it is picked: each option
- * imports its library and builds the file when chosen, while the button shows that it is working.
+ * imports its library and builds the file when chosen, while the button shows that it is working, and a toast says
+ * when the file is done (or that it could not be made).
  */
 export function ExportMenu({
 	options,
@@ -37,6 +38,7 @@ export function ExportMenu({
 		setRunningKey(option.key);
 		try {
 			await option.run();
+			toast.success(t('dashboard.export.DONE'));
 		} catch (error) {
 			console.error(error);
 			toast.error(t('dashboard.export.FAILED'));

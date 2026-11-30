@@ -531,7 +531,8 @@
 			"ERROR_MESSAGE": "Controleer je verbinding en probeer het opnieuw."
 		},
 		"export": {
-			"FAILED": "Het bestand kon niet worden gemaakt. Probeer het opnieuw."
+			"FAILED": "Het bestand kon niet worden gemaakt. Probeer het opnieuw.",
+			"DONE": "Bestand geëxporteerd"
 		},
 		"timesheets": {
 			"TITLE": "Urenstaten",

@@ -531,7 +531,8 @@
 			"ERROR_MESSAGE": "Revisa tu conexión y vuelve a intentarlo."
 		},
 		"export": {
-			"FAILED": "No se pudo crear el archivo. Inténtalo de nuevo."
+			"FAILED": "No se pudo crear el archivo. Inténtalo de nuevo.",
+			"DONE": "Archivo exportado"
 		},
 		"timesheets": {
 			"TITLE": "Hojas de horas",

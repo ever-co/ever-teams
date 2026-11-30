@@ -531,7 +531,8 @@
 			"ERROR_MESSAGE": "Prüfe deine Verbindung und versuche es erneut."
 		},
 		"export": {
-			"FAILED": "Die Datei konnte nicht erstellt werden. Versuche es erneut."
+			"FAILED": "Die Datei konnte nicht erstellt werden. Versuche es erneut.",
+			"DONE": "Datei exportiert"
 		},
 		"timesheets": {
 			"TITLE": "Stundenzettel",
