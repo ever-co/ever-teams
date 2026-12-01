@@ -572,7 +572,12 @@ async function serveStore(page: Page, ids: Record<string, string>, store: Store)
 				// The answer this file gives carries a `data.id`, which is what the mutation's side-effect PUT needs
 				// (`use-github-integration.ts:136-145`); a mock echo of the request body would not.
 				const sent = JSON.parse(request.postData() ?? '{}') as { repository?: { id?: number } };
-				json(200, { id: sent.repository?.id ?? REPO_A.id, name: REPO_A.name, full_name: REPO_A.full_name });
+				const selected = store.repositories.repositories.find((repo) => repo.id === sent.repository?.id);
+				if (!selected) {
+					json(400, { statusCode: 400, message: 'Unknown repository in synthetic sync request' });
+					return;
+				}
+				json(200, selected);
 				return;
 			}
 			if (request.method() === 'PUT' && (path === projectPath || path === settingPath)) {
@@ -879,6 +884,60 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 		report('after link reload', { facts: await factValues(page), switches: await switchStates(page) });
 		expect(consoleFindings(shield)).toEqual([]);
 		expectAllowedHosts(traffic, 'linking a repository');
+	});
+
+	test('replacing a linked repository keeps both sync switches and the sync tag after reload', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const ids = githubIds(fixture);
+		const syncTag = 'github-sync';
+		const store = newStore(ids, {
+			customFields: { repository: { repositoryId: REPO_A.id, fullName: REPO_A.full_name } },
+			isTasksAutoSync: true,
+			isTasksAutoSyncOnLabel: true,
+			syncTag
+		});
+		const served = await serveStore(page, ids, store);
+		const traffic = await guardHosts(page.context());
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		const trigger = panel(page).getByRole('combobox');
+		const switches = [`${G.AUTO_SYNC_LABEL} = true`, `${G.LABEL_SYNC_LABEL} = true`];
+		const tag = panel(page).getByText(syncTag, { exact: true });
+		await expect(trigger).toHaveText(REPO_A.full_name, { timeout: 45_000 });
+		await expect.poll(() => switchStates(page)).toEqual(switches);
+		await expect(tag).toBeVisible();
+
+		const mark = served.calls.length;
+		await trigger.click();
+		await page.getByRole('option', { name: REPO_B.full_name, exact: true }).click();
+		const settingPath = `/api/organization-projects/setting/${ids.project}`;
+		await served.waitFor((call) => call.method === 'PUT' && call.path === settingPath);
+		await expect(trigger).toHaveText(REPO_B.full_name);
+		await expect(trigger).toBeEnabled();
+
+		const reloadMark = served.calls.length;
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(trigger).toHaveText(REPO_B.full_name, { timeout: 45_000 });
+		await expect.poll(() => switchStates(page)).toEqual(switches);
+		await expect(tag).toBeVisible();
+		const teamReads = [TEAMS_LIST_ROUTE, `/api/organization-team/${ids.teamA}`];
+		await expect
+			.poll(() =>
+				served.calls.slice(reloadMark).some((call) => call.method === 'GET' && teamReads.includes(call.path))
+			)
+			.toBe(true);
+
+		const writes = served.calls.slice(mark).filter((call) => call.method !== 'GET');
+		const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+		expect(writes.map(({ method, path, body }) => ({ method, path, body: JSON.parse(body ?? 'null') }))).toEqual([
+			{ method: 'POST', path: SYNC_PATH, body: { ...scope, installationId: '900000001', repository: REPO_B } },
+			{ method: 'PUT', path: settingPath, body: { ...scope, customFields: { repositoryId: REPO_B.id } } }
+		]);
+		expect(consoleFindings(shield)).toEqual([]);
+		expectAllowedHosts(traffic, 'replacing a linked repository');
 	});
 
 	test('unlinking sends repositoryId null with both switches off, and the reload shows an empty select and no sync rows', async ({
