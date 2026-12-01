@@ -1672,4 +1672,33 @@ test.describe('lane-a · an invoice opened from its share link: what the page sh
 		report('16 after the held read', { held: [...held], frame: await inner(page, 'main > div > header') });
 		await page.unroute(matcher);
 	});
+
+	test('17 · a visitor can retry Pay on the same shared invoice after checkout is refused', async ({ page }) => {
+		await serveCheckout(page);
+		const script: ServeScript = {
+			invoice: servedInvoice(),
+			payOption: { payable: true, amountDue: 1204.5, currency: 'EUR' },
+			checkoutRefusal: { status: 502, message: 'stand-in checkout refused' }
+		};
+		const served = await serveInvoiceRoutes(page, script);
+		const address = await openLink(page, linkAddress(INVOICE_ID, LINK_TOKEN));
+		const pay = page.locator('main').getByRole('button', { name: PAY_1204_50, exact: true });
+		await expect(pay).toBeVisible({ timeout: 25_000 });
+		await pay.click();
+		await expect(page.locator('main [role="alert"]')).toHaveText(S.PAY_FAILED);
+		await expect(page).toHaveURL(address);
+		await expect(pay).toBeEnabled();
+		expect(served.countOf('POST', CHECKOUT_PATH)).toBe(1);
+
+		script.checkoutRefusal = undefined;
+		script.checkout = { url: CHECKOUT_URL };
+		await pay.click();
+		await expect(page).toHaveURL(CHECKOUT_URL, { timeout: 25_000 });
+		await expect(page.getByText('STAND-IN CHECKOUT', { exact: true })).toBeVisible();
+		const posts = served.calls.filter((call) => call.method === 'POST');
+		const returnBody = JSON.stringify({ returnUrl: `${APP_ORIGIN}${SHARED_PATH}?paid=1` });
+		expect(served.countOf('POST', CHECKOUT_PATH)).toBe(2);
+		expect(posts.map((call) => call.body)).toEqual([returnBody, returnBody]);
+		await served.uninstall();
+	});
 });

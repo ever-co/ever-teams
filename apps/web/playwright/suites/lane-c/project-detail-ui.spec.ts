@@ -1843,4 +1843,35 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 			.toEqual([`${DOCS_LINKS_ROUTE}/${fileLinkId}`]);
 		await expect(removeButton).toHaveCount(0, { timeout: 20_000 });
 	});
+
+	test('13 · Escape keeps a changed project description until Cancel discards it', async ({ page, fixture }) => {
+		const { ids } = fixture;
+		const harness = await serveProject(page, ids, fixture.names, {});
+		await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+		await settle(page);
+
+		const section = descriptionSection(page);
+		const edit = section.getByRole('button', { name: RICH.EDIT, exact: true });
+		const editor = section.getByRole('textbox', { name: C.DESCRIPTION, exact: true });
+		const beforeEdit = harness.calls.length;
+		await edit.click();
+		await expect(editor).toHaveText('Probe description');
+		await editor.press('ControlOrMeta+a');
+		await editor.pressSequentially(WRITTEN_TEXT);
+		await expect(editor).toHaveText(WRITTEN_TEXT);
+
+		await editor.press('Escape');
+		await expect(editor).toHaveText(WRITTEN_TEXT);
+		await section.getByRole('button', { name: C.CANCEL, exact: true }).click();
+		await expect(editor).toHaveCount(0);
+		await expect(section.getByText('Probe description', { exact: true })).toBeVisible();
+
+		await edit.click();
+		await expect(editor).toHaveText('Probe description');
+		await editor.press('Escape');
+		await expect(edit).toBeVisible();
+		await expect(editor).toHaveCount(0);
+		await expect(section.getByText('Probe description', { exact: true })).toBeVisible();
+		expect(harness.writesAfter(beforeEdit)).toEqual([]);
+	});
 });

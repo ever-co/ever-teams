@@ -525,7 +525,8 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(function
 	}, [collaboration, editor, value]);
 
 	useEffect(() => {
-		editor?.setEditable(!disabled);
+		// Changing editability must not mark the host's document as edited.
+		editor?.setEditable(!disabled, false);
 	}, [editor, disabled]);
 
 	const showUploadError = useCallback(
