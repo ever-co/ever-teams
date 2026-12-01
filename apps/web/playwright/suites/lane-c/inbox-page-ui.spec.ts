@@ -846,37 +846,34 @@ test.describe('lane-c inbox', () => {
 		await page.getByRole('menuitemradio', { name: T.SOURCES.TASKS, exact: true }).click();
 		await expect.poll(() => rowIds(page)).toEqual(['probe-assignment']);
 
-		const [write] = await Promise.all([
+		const waitForUnread = () =>
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === `${INBOX_API}/items` &&
+					url.searchParams.get('tab') === 'all' &&
+					url.searchParams.get('unread') === 'true'
+				);
+			});
+		const [write, refreshed] = await Promise.all([
 			page.waitForResponse(
 				(response) =>
 					response.url() === new URL(`${INBOX_API}/items/probe-assignment/state`, MOCK_ORIGIN).href &&
 					response.request().method() === 'PATCH'
 			),
+			waitForUnread(),
 			rowAction(page, 'probe-assignment', EN.notifications.MARK_READ)
 		]);
 		expect(write.status()).toBe(200);
+		expect(refreshed.status()).toBe(200);
+		expect((await refreshed.json()).items).toEqual([expect.objectContaining({ id: 'probe-message' })]);
 		const empty = page.getByText(T.EMPTY.UNREAD_TITLE, { exact: true });
 		await expect(empty).toBeVisible();
 		await expect(badge(page)).toHaveText(unreadText(1));
 
-		// Arm the list wait at the new document's commit, after the mutation's own refresh.
-		const [read] = await Promise.all([
-			page
-				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
-				.then(() =>
-					page.waitForResponse((response) => {
-						const url = new URL(response.url());
-						return (
-							response.request().method() === 'GET' &&
-							url.origin === new URL(MOCK_ORIGIN).origin &&
-							url.pathname === `${INBOX_API}/items` &&
-							url.searchParams.get('tab') === 'all' &&
-							url.searchParams.get('unread') === 'true'
-						);
-					})
-				),
-			page.reload({ waitUntil: 'domcontentloaded' })
-		]);
+		const [read] = await Promise.all([waitForUnread(), page.reload({ waitUntil: 'domcontentloaded' })]);
 		expect(read.status()).toBe(200);
 		expect((await read.json()).items).toEqual([expect.objectContaining({ id: 'probe-message' })]);
 		await expect(page.getByRole('tab', { name: unreadTab(1), exact: true })).toHaveAttribute(

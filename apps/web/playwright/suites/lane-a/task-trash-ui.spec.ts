@@ -1167,6 +1167,7 @@ test.describe('lane-a · /team/tasks/trash: what the trash page shows and what t
 		await expect.poll(() => rowTexts(page)).toEqual([`API-42 ${plainRow(target.title, target.deletedAt)}`]);
 
 		const beforeRestore = served.calls.length;
+		await expect(restoreButtons(page)).toHaveCount(1);
 		await restoreButtons(page).click();
 		await expect(copy(page, T.NO_MATCH_TITLE)).toBeVisible();
 		await expect(search).toHaveValue('42');

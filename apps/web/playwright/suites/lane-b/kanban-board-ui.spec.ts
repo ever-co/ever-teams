@@ -409,7 +409,7 @@ type BoardApi = {
  * system statuses (`mock-gauzy-server.mjs:677-678`, `:686`). The answer is always the current store, so a move, a
  * collapse or a create changes what the next read returns, and a refusal changes nothing.
  */
-async function serveBoard(page: Page, script: BoardScript): Promise<BoardApi> {
+async function serveBoard(page: Page, script: BoardScript, activeTaskId: string): Promise<BoardApi> {
 	const store = {
 		statuses: [...script.statuses],
 		tasks: [...script.tasks],
@@ -435,6 +435,8 @@ async function serveBoard(page: Page, script: BoardScript): Promise<BoardApi> {
 		const request = route.request();
 		const method = request.method();
 		const url = new URL(request.url());
+		// The signed-in timer can read its active task during startup. The shared fixture owns that task.
+		if (method === 'GET' && url.pathname === `${TASKS_ROUTE}/${activeTaskId}`) return route.fallback();
 		if (method === 'OPTIONS') {
 			return answer(route, 204);
 		}
@@ -758,7 +760,7 @@ const cardDragPoint = async (page: Page, taskId: string) => {
 /** Serves this file's board, signs the fixture person in and lands on `/kanban`. Every test then waits for the one
  *  locator its own step acts on — the lane config sets no `actionTimeout`, so an early action would hang otherwise. */
 const openBoard = async (page: Page, fixture: BootstrapFixture, script: BoardScript) => {
-	const api = await serveBoard(page, script);
+	const api = await serveBoard(page, script, fixture.ids.task);
 	await signInAndVisit(page, fixture, KANBAN_PATH);
 	return api;
 };

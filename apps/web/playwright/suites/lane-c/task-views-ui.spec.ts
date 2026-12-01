@@ -1775,7 +1775,7 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 	test('17 · reopening a saved Kanban view discards an unsaved switch to List', async ({ page, fixture, shield }) => {
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
 		const id = 'bbbb0000-0000-4000-8000-0000000000e4';
-		const title = 'Saved Kanban layout';
+		const title = 'Team triage view';
 		const served = await serveTaskViews(page, {
 			views: [viewOf(fixture, id, title, { visibility: 'shared', version: 3 })]
 		});
