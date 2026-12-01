@@ -29,8 +29,8 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * acceptance runs every pin below was last read from). Every value asserted below is one those runs printed, or one this
  * file's own `MEASURE` line printed on a run that passed. Nothing names today's date: served logs and slots sit at day
  * offsets from the day the run runs on (`localDay`, `at`), every printed string is rebuilt from the same offsets with
- * the `Intl` options the page uses, and the browser's zone is read from the page (`test 2` prints it) — on this PC it
- * resolved to `Europe/Madrid`, which is the zone every read range below is computed in.
+ * the `Intl` options the page uses. The fixture profile has no preferred zone for browser-local ranges. The Santiago
+ * cases set the profile zone explicitly with the browser in UTC to exercise the profile preference across DST.
  *
  * Nothing here is a calendar day of arithmetic either: a range is built from day keys and `setDate`
  * (`localDay`/`addDaysOf`), the end of a day is **the next day's midnight minus one millisecond** (`zoneRangeOf` →
@@ -56,7 +56,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * A read is answered **only with what its own `employeeIds[]`, `startDate` and `endDate` ask for** — what a real
  * backend does, and what makes a day navigation visibly cost, or not cost, a request. The daily-plan read is answered by
  * the mock itself (`route.fallback()`), so the plan block runs on the mock's own fixture plan and its real
- * `dailyPlanSchema` shape. `route.fetch()` is never called on a served path.
+ * `dailyPlanSchema` shape. The profile read fetches the mock's user and overrides only `timeZone` for the diary.
  *
  * ## Findings worth naming
  *
@@ -756,7 +756,7 @@ const queryValuesOf = (params: Record<string, string>, name: string) =>
 const isShotOptimizerCall = (url: URL) =>
 	url.pathname === '/_next/image' && isShotAddress(url.searchParams.get('url') ?? '');
 
-async function serveDiaryApi(page: Page, store: DiaryStore) {
+async function serveDiaryApi(page: Page, store: DiaryStore, profileTimeZone: string | null = null) {
 	const calls: ServedCall[] = [];
 	const jsonHeaders = { ...CORS_HEADERS, 'content-type': 'application/json' };
 
@@ -792,6 +792,12 @@ async function serveDiaryApi(page: Page, store: DiaryStore) {
 					headers: jsonHeaders,
 					body: JSON.stringify({ statusCode: refusal, message: 'this file refused the call' })
 				});
+			}
+
+			if (method === 'GET' && path === '/api/user/me') {
+				const response = await route.fetch();
+				const profile = await response.json();
+				return route.fulfill({ response, json: { ...profile, timeZone: profileTimeZone } });
 			}
 
 			const askedEmployees = queryValuesOf(params, 'employeeIds');
@@ -1156,14 +1162,14 @@ test('1 · the day as the page prints it: figures, task rows, app rows, hour gro
 /* ------------------------------------------------------------------ 2. the reads the day sends */
 
 test.describe('work diary day boundaries in Santiago', () => {
-	test.use({ timezoneId: 'America/Santiago' });
+	test.use({ timezoneId: 'UTC' });
 
 	for (const [date, startDate, endDate] of [
 		['2024-09-07', '2024-09-07T04:00:00.000Z', '2024-09-08T03:59:59.999Z'],
 		['2024-09-08', '2024-09-08T04:00:00.000Z', '2024-09-09T02:59:59.999Z']
 	]) {
 		test(`the selected day ${date} requests the full local day of time slots`, async ({ page, fixture }) => {
-			await serveDiaryApi(page, newStore(fixture));
+			await serveDiaryApi(page, newStore(fixture), 'America/Santiago');
 			const reads = recordMockCalls(page);
 			await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${date}`);
 
@@ -1972,6 +1978,44 @@ test('10 · typing a time into an empty cell writes exactly that log', async ({ 
 	expect(created.source).toBe('TEAMS');
 	await expect(page.getByText(TOASTS.MUTATION_FAILED)).toHaveCount(0);
 
+	expect(consoleFindings(shield)).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+});
+
+test('Escape discards a replacement duration in the Work Diary week sheet', async ({ page, fixture, shield }) => {
+	const store = newStore(fixture);
+	const api = await serveDiaryApi(page, store);
+	const target = store.logs.find((log) => log.id === 'diary-task-b');
+	if (!target) throw new Error('the served store lost diary-task-b');
+	const day = new Date(target.startedAt);
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(day)}&view=week`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const dayLabel = sheetDayLabelOf(day);
+	const label = copy(ED.CELL_INPUT, { task: 'Probe afternoon task', day: dayLabel });
+	const cell = sheet.getByRole('cell').filter({ has: page.getByRole('textbox', { name: label, exact: true }) });
+	const box = cell.getByRole('textbox');
+	const dayTotal = copy(SH.DAY_HEADER, { day: dayLabel, total: durationOf(DAY_SECONDS) });
+	await expect(box).toHaveValue(durationOf(target.duration), { timeout: 20_000 });
+	await box.fill('2:15');
+	await expect(box).toHaveValue('2:15');
+	await box.press('Escape');
+	await expect(box).not.toBeFocused();
+	await expect(box).toHaveValue(durationOf(target.duration));
+
+	await cell.hover();
+	await cell.getByRole('button', { name: SHOW_ENTRIES_LABEL, exact: true }).click();
+	const entry = page.getByRole('dialog', { name: SH.ENTRIES_LABEL, exact: true }).getByRole('listitem');
+	await expect(entry).toHaveCount(1);
+	await expect(entry).toContainText(`${entryClockOf(day)} – ${entryClockOf(new Date(target.stoppedAt))}`);
+	await expect(entry).toContainText(durationOf(target.duration));
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(box).toHaveValue(durationOf(target.duration), { timeout: 20_000 });
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(dayTotal);
+	expect(api.writes().filter((call) => call.path === LOGS_PATH || call.path.startsWith(`${LOGS_PATH}/`))).toEqual([]);
 	expect(consoleFindings(shield)).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
 });

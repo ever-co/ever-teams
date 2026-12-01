@@ -47,19 +47,14 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * answering `OPTIONS` with 204 (the pattern of `suites/lane-a/api-tokens-settings-ui.spec.ts:221-345`): the time logs
  * (the mock answers `[]` unless `scenario.timeLogs` is set, `mock-gauzy-server.mjs:798-801`), the billed (kept-rates)
  * read, the project rates (the mock has no `/api/organization-projects/<id>/rates` handler at all), the time goals and
- * their progress (`/api/time-goals/progress` → `[]` at `:820`). `route.fetch()` is never called, so every served
- * answer is this file's.
+ * their progress (`/api/time-goals/progress` → `[]` at `:820`). These reads are answered from this file's store.
  *
  * ## Time zones
  *
- * The page builds its days and its `timeZone` param from `getDefaultTimezone()`
- * (`core/lib/helpers/date-and-time.ts:313` = `Intl.DateTimeFormat().resolvedOptions().timeZone`), reached at
- * `use-my-week-page.ts:105`; `localDayKeyOf` (`core/lib/utils/dashboard-export.ts:90-95`) and the printed clocks are
- * local too. **The browser's zone is the zone of this page's days**, and the mock organization's own `timeZone: 'UTC'`
- * (`mock-gauzy-server.mjs:795`) is never used here — test 10 pins the read's `timeZone` against the zone read from the
- * page. The lane's config sets no `timezoneId` (`playwright/playwright.lane.config.ts:45-55`), so the browser runs in
- * the machine's zone and the served instants and the expected labels come from the same clock. Every date here is
- * calendar arithmetic (`setDate`), never ± 24 h, and no test pins today's date.
+ * My Week counts days in the profile's time zone or falls back to the browser. For these browser-local cases,
+ * this spec replaces the mock user's UTC zone with null on GET /api/user/me. Test 10 checks the API zone against
+ * the browser's zone. Chrome inherits the machine's zone, so the served instants and expected labels share a clock.
+ * The ranges use calendar arithmetic (`setDate`) across daylight-saving changes.
  *
  * ## Where the numbers came from
  *
@@ -119,9 +114,6 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *   `makeEmployee`), so the page always prints `myWeek.NO_LIMIT` here. Those states are pinned by
  *   `core/lib/utils/dashboards/my-week.test.ts` (`weeklyLimitSecondsOf`, `myWeekTargetOf`, the verdicts at 25 / 75 /
  *   92.5 / 105 %).
- * - The `RECENT_ENTRY_COUNT = 8` cap and its `myWeek.RECENT_LATEST` meta (`my-week-recent-entries.tsx:132-138`) are not
- *   exercised: a served list longer than eight would leave half of it unasserted. The cap is a constant at
- *   `my-week.ts:32` and no unit test pins it.
  * - `api/page-gate.spec.ts`, `suites/lane-d/page-gate-*.spec.ts` and `suites/mock/routes.spec.ts` already cover the
  *   route and its gate; this file does not repeat them.
  */
@@ -389,12 +381,22 @@ type Script = {
 };
 
 /**
- * Store-backed: every answer is the current store, `route.fetch()` is never called, and `OPTIONS` answers 204 with the
+ * The week data comes from the current store, and `OPTIONS` answers 204 with the
  * mock's CORS headers (a page on `localhost:3031` talking to `127.0.0.1:3992` throws an answer away without them).
  */
 async function serveMyWeek(page: Page, script: Script) {
 	const calls: ServedCall[] = [];
 	const json = { ...CORS_HEADERS, 'content-type': 'application/json' };
+
+	await page.route(
+		(url) => url.origin === new URL(MOCK_ORIGIN).origin && url.pathname === '/api/user/me',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const profile = await response.json();
+			return route.fulfill({ response, json: { ...profile, timeZone: null } });
+		}
+	);
 
 	await page.route(
 		(url) =>
@@ -1386,4 +1388,56 @@ test('a reload keeps no period: the page is back on this week and reads it again
 	).toBe(false);
 
 	expect(consoleFindings(shield), 'a reload logs nothing').toEqual([]);
+});
+
+test('switching weeks restores the eight newest entries and the full tracked total', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const lastWeek = localWeek(-1);
+	const hours = [12, 16, 8, 14, 11, 9, 15, 10, 13];
+	const lastWeekLogs = hours.map((hour) =>
+		logOf(fixture, {
+			id: `log-at-${hour}`,
+			taskId: `task-at-${hour}`,
+			taskTitle: `Entry at ${hour}`,
+			date: dayOf(lastWeek, 2, hour),
+			seconds: 20 * 60
+		})
+	);
+	const currentLog = logOf(fixture, {
+		id: 'current-week-log',
+		taskId: fixture.ids.task,
+		taskTitle: fixture.names.task,
+		date: dayOf(localWeek(0), 0, 9),
+		seconds: 30 * 60
+	});
+	const served = await serveMyWeek(page, { logs: [...lastWeekLogs, currentLog] });
+	await signInAndVisit(page, fixture, PAGE);
+
+	const recent = recentOf(page);
+	const titles = recent.getByRole('link');
+	const expectLastWeek = async () => {
+		await expect(weekFigureOf(page)).toHaveText(EN.dashboard.myWeek.TRACKED_LAST_WEEK);
+		await expect(titles).toHaveText([16, 15, 14, 13, 12, 11, 10, 9].map((hour) => `Entry at ${hour}`));
+		await expect(metaOf(recent)).toHaveText(copy('dashboard.myWeek.RECENT_LATEST', { shown: 8, total: 9 }));
+		// The tracked figure includes the oldest entry even though its task is outside the recent list.
+		await expect(summaryOf(page).locator('p > [aria-hidden="true"]')).toHaveText(durationOf(3 * HOUR));
+	};
+
+	await expect(titles).toHaveText([fixture.names.task]);
+	await tabOf(page, EN.common.LAST_WEEK).click();
+	await expectLastWeek();
+	expect(served.weekReads().map((read) => read.params)).toContainEqual(
+		expect.objectContaining({ ...widenedOf(lastWeek), 'employeeIds[0]': fixture.ids.employee })
+	);
+
+	await tabOf(page, EN.common.THIS_WEEK).click();
+	await expect(titles).toHaveText([fixture.names.task]);
+	await expect(metaOf(recent)).toHaveText(copy('dashboard.calendar.ENTRY_COUNT', { count: 1 }));
+
+	await tabOf(page, EN.common.LAST_WEEK).click();
+	await expectLastWeek();
+	expect(consoleFindings(shield)).toEqual([]);
 });

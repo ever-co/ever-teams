@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { BrowserContext, Page, Route } from '@playwright/test';
+import type { BrowserContext, Frame, Page, Route } from '@playwright/test';
 
 import { expect, test, type BootstrapFixture, type Shield } from '../../fixtures';
 import { APP_ORIGIN, mockReset, signInAndVisit, waitForShellReady } from '../../helpers';
@@ -902,6 +902,118 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 		await mockReset();
 	});
 
+	test('stopping another team’s task from Home keeps the timer stopped after reload', async ({
+		page,
+		fixture,
+		mock
+	}) => {
+		const otherTeam = {
+			id: '7c51d8b2-6a0b-4f0c-913a-9f34c53f0b11',
+			name: 'Design team',
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		};
+		const otherTaskId = '6f49b771-12a3-4d72-9a88-707823d15e89';
+		const otherTaskTitle = 'Review the layout';
+		const statusPath = '/api/timesheet/timer/status';
+		const taskPath = `/api/tasks/${otherTaskId}`;
+		const teamsPath = '/api/organization-team';
+		const stopUrl = `${MOCK_API_ORIGIN}/api/timesheet/timer/stop`;
+
+		await mock.scenario({ timerRunning: true });
+		await openHome(page, fixture, async (target) => {
+			await target.route(
+				(url) => url.origin === MOCK_API_ORIGIN && [teamsPath, taskPath, statusPath].includes(url.pathname),
+				async (route) => {
+					const request = route.request();
+					if (request.method() !== 'GET') return route.fallback();
+					const path = new URL(request.url()).pathname;
+					const response = await route.fetch();
+					const data = await response.json();
+					if (path === teamsPath) {
+						const member = {
+							id: '0fe09037-9101-4651-9c2a-580606ec7bba',
+							employeeId: fixture.ids.employee,
+							employee: data.items[0].members.find(
+								(entry: { employeeId: string }) => entry.employeeId === fixture.ids.employee
+							).employee,
+							organizationTeamId: otherTeam.id
+						};
+						return route.fulfill({
+							response,
+							json: {
+								...data,
+								items: [...data.items, { ...otherTeam, members: [member] }],
+								total: data.total + 1
+							}
+						});
+					}
+					if (path === taskPath) {
+						return route.fulfill({
+							response,
+							json: { ...data, id: otherTaskId, title: otherTaskTitle, teams: [otherTeam] }
+						});
+					}
+					if (!data.running) return route.fulfill({ response });
+					return route.fulfill({
+						response,
+						json: {
+							...data,
+							lastLog: { ...data.lastLog, organizationTeamId: otherTeam.id, taskId: otherTaskId }
+						}
+					});
+				}
+			);
+		});
+
+		const surface = page.locator('[data-timer-surface]');
+		const teamHeading = page.getByRole('heading', { level: 1, name: fixture.names.teamA, exact: true });
+		await expect(teamHeading).toBeVisible();
+		await expect(surface.getByText(`Running in ${otherTeam.name}`, { exact: true })).toBeVisible();
+		await expect(surface.getByText(otherTaskTitle, { exact: true })).toBeVisible();
+		const [stop] = await Promise.all([
+			page.waitForResponse((response) => response.url() === stopUrl && response.request().method() === 'POST'),
+			surface.getByRole('button', { name: 'Stop timer', exact: true }).click()
+		]);
+		expect(stop.status()).toBe(200);
+		expect(stop.request().postDataJSON()).toMatchObject({ taskId: otherTaskId });
+		const start = surface.getByRole('button', { name: 'Start timer', exact: true });
+		await expect(start).toBeVisible();
+
+		let committed = false;
+		const onNavigation = (frame: Frame) => {
+			if (frame === page.mainFrame()) committed = true;
+		};
+		page.on('framenavigated', onNavigation);
+		const [freshRequest] = await Promise.all([
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					committed &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === statusPath
+				);
+			}),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		page.off('framenavigated', onNavigation);
+		const statusAfterReload = await freshRequest.response();
+		if (!statusAfterReload) throw new Error('The reloaded page received no timer status response');
+		expect(statusAfterReload.status()).toBe(200);
+		expect(await statusAfterReload.json()).toMatchObject({ running: false });
+		await expect(teamHeading).toBeVisible();
+		await expect(start).toBeVisible();
+		await expect(surface.getByText(otherTaskTitle, { exact: true })).toHaveCount(0);
+		expect(await mock.state()).toMatchObject({ scenario: { timerRunning: false } });
+		const timerWrites = (await mock.requests()).filter(
+			(call) =>
+				call.method === 'POST' &&
+				['/api/timesheet/timer/start', '/api/timesheet/timer/stop'].includes(call.path)
+		);
+		expect(timerWrites).toEqual([expect.objectContaining({ path: '/api/timesheet/timer/stop', status: 200 })]);
+	});
+
 	// -------------------------------- 1. the lane's own home, nothing stubbed
 
 	test('1 · the member home as printed: breadcrumb, team name and figures, the view switch, and every read of the load', async ({
@@ -1205,18 +1317,17 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 			served.calls.filter((call) => call.method === 'GET' && call.path === MY_INVITES_ROUTE).length,
 			'the panel exists because the invitation read answered (`page-component.tsx:127-135`)'
 		).toBeGreaterThanOrEqual(1);
-		const mockInvitations = (await mock.calls('/invite')).map(
-			(request) => `${request.method} ${request.path.split('?')[0]}`
-		);
+		const readMockInvitations = async () =>
+			(await mock.calls('/invite')).map((request) => `${request.method} ${request.path.split('?')[0]}`);
+		await expect
+			.poll(readMockInvitations, { message: 'the mock receives the team invitation read', timeout: 25_000 })
+			.toContain('GET /api/invite');
+		const mockInvitations = await readMockInvitations();
 		report('mock-side invitation reads', mockInvitations);
 		expect(
 			mockInvitations.filter((line) => line.includes('/invite/me')),
 			"the mock was never asked for this person's own invitations: this file answered every one of those reads"
 		).toEqual([]);
-		expect(
-			mockInvitations.filter((line) => !line.includes('/invite/me')).length,
-			"the team's own invitation read (`GET /invite?where[teams][id][0]=…`) is still answered by the mock"
-		).toBeGreaterThanOrEqual(1);
 		expectAllowedHosts(traffic, 'the invitation panel');
 		expect(
 			consoleFindings(shield),

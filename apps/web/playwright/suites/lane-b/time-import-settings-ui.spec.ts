@@ -31,13 +31,13 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * `E:\Coding\.tmp\s3-lane-b-timeimport-4.log`. (The earlier `-1.log` — 9 failed, 6 passed — and `-2.log` — 1 failed,
  * 14 passed — are kept: they are the runs that found what the Findings list now records.)
  *
- * Dates and times are read in the **browser's zone**, which on this PC is Europe/Madrid (UTC+01:00 on 2026-11-03,
+ * Dates and times are read in the **browser's zone**, set explicitly to Europe/Madrid here (UTC+01:00 on 2026-11-03,
  * after the daylight-saving move): the page itself says so (`Your profile uses UTC (UTC +00:00). This browser is in
  * Europe/Madrid (UTC +01:00)`, the shell's zone banner, and `time-import-columns-guide.tsx:30-31` prints the same
  * zone into the Columns section). That is why a row typed `2026-11-03,09:00` is posted as
  * `startedAt 2026-11-03T08:00:00.000Z` and read for the day `2026-11-02T23:00:00.000Z → 2026-11-03T23:00:00.000Z`
  * (`time-import-rows.ts:566-581` `timeImportLookupsOf`: one whole-day read per member and day, `end` = next day).
- * The machine's zone is also Node's here, so the spec builds the same `Intl` strings the app builds in the browser.
+ * The Node formatter uses the same explicit zone when computing the expected preview text.
  *
  * ## Which layer is real and which is served
  *
@@ -303,9 +303,10 @@ const msg = (path: string, values: MsgValues = {}) => {
 /** `time-import-copy.ts:93` `Intl.ListFormat(locale, {type:'conjunction'})`, the browser's locale being `en`. */
 const listOf = (items: ReadonlyArray<string>) => new Intl.ListFormat('en', { type: 'conjunction' }).format(items);
 
-/** `time-import-copy.ts:89-100` `rangeOf`, the same formatter, this process in the same zone as the browser. */
+const importTimeZone = 'Europe/Madrid';
+/** The preview formats both instants in the browser's zone (`time-import-copy.ts`). */
 const rangeOf = (start: string, end: string) =>
-	new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).formatRange(
+	new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: importTimeZone }).formatRange(
 		new Date(start),
 		new Date(end)
 	);
@@ -613,6 +614,8 @@ const ROW_4_LINE = `Row 4 ${flat(rangeOf('2026-11-03T12:00:00.000Z', '2026-11-03
 const allowedOnly = { scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] } };
 
 test.describe('time import settings ui', () => {
+	test.use({ timezoneId: importTimeZone });
+
 	test.afterEach(async () => {
 		await mockReset();
 	});
@@ -667,7 +670,7 @@ test.describe('time import settings ui', () => {
 		await expect(
 			guide.getByText(
 				msg('timeImport.COLUMNS_DESCRIPTION', {
-					timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
+					timeZone: importTimeZone
 				}),
 				{ exact: true }
 			)
@@ -1216,6 +1219,56 @@ test.describe('time import settings ui', () => {
 			'2,2026-11-03,09:00,10:00,,Fixture Project,Fixture active task,Pairing,yes,,Saved,',
 			'3,2026-11-03,11:00,12:00,,,,Standup,no,,Saved,'
 		]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('importing another file starts a fresh report and saves only its new entry', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const served = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+		const section = page.locator('#time-import');
+		const reportHeading = section.getByRole('heading', { name: msg('timeImport.REPORT_TITLE'), exact: true });
+		await pickFile(page, 'first.csv', Buffer.from(GOOD_CSV));
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ACTION', { count: 2 }), exact: true }).click();
+		await expect(reportHeading).toBeVisible({ timeout: 30_000 });
+		expect(served.posts.map((post) => post.body.description)).toEqual(['Pairing', 'Standup']);
+
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ANOTHER'), exact: true }).click();
+		await expect(section.locator('input[type=file]')).toBeVisible();
+		const secondRow = '2026-11-04,09:00,10:30,,Fixture Project,Fixture active task,Fresh notes,yes,';
+		const secondFile = ['date,start time,end time,duration,project,task,notes,billable,member email', secondRow];
+		await pickFile(page, 'new-entry.csv', Buffer.from(secondFile.join('\n')));
+		await expect(section).toContainText(
+			msg('timeImport.PREVIEW_DESCRIPTION', { fileName: 'new-entry.csv', count: 1 })
+		);
+		await expect(section).toContainText('Fresh notes');
+		await expect(section).not.toContainText('Pairing');
+		await expect(section).not.toContainText('Standup');
+		expect(served.posts).toHaveLength(2);
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ACTION', { count: 1 }), exact: true }).click();
+
+		await expect(reportHeading).toBeVisible({ timeout: 30_000 });
+		await expect(section).toContainText(msg('timeImport.DONE_TITLE', { count: 1 }));
+		await expect(section).toContainText(msg('timeImport.DONE_DESCRIPTION', { duration: '1h 30m' }));
+		expect(served.posts.map((post) => post.body.description)).toEqual(['Pairing', 'Standup', 'Fresh notes']);
+		expect(served.posts[2]).toMatchObject({
+			status: 201,
+			body: {
+				employeeId: fixture.ids.employee,
+				projectId: fixture.ids.project,
+				taskId: fixture.ids.task,
+				startedAt: '2026-11-04T08:00:00.000Z',
+				stoppedAt: '2026-11-04T09:30:00.000Z'
+			}
+		});
+		const download = await downloadOf(
+			page,
+			section.getByRole('button', { name: msg('timeImport.DOWNLOAD_REPORT') })
+		);
+		expect(csvLines(download.text).slice(1)).toEqual([`2,${secondRow},Saved,`]);
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 

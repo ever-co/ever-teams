@@ -436,9 +436,14 @@ test('1 own profile: the band as printed, the tabs and which one is selected, an
 	expect(figureText).toContain('Today 0h 0m');
 	expect(figureText).toContain('This month 3h 0m');
 	expect(figureText).toContain('Active days 3');
-	// `Last active` prints the served day (`useLastActiveLabel`, user-profile-detail.tsx:384-400); the served day is
-	// the first day of the month the read asked for, so only its shape is pinned here, never today's date.
-	expect(figureText).toMatch(/Last active [A-Z][a-z]{2} \d{1,2}$/);
+	// The mock serves the first day of the current UTC month. The first two days have relative labels.
+	const utcToday = new Date();
+	const utcMonth = utcToday.toISOString().slice(0, 7);
+	const monthStart = new Date(`${utcMonth}-01T00:00:00Z`);
+	const lastActive =
+		['Today', 'Yesterday'][utcToday.getUTCDate() - 1] ??
+		new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(monthStart);
+	expect(figureText).toContain(`Last active ${lastActive}`);
 	// The figures strip is a list, not a region (metric-strip.tsx:165-205).
 	await expect(page.getByRole('region', { name: 'Time figures' })).toHaveCount(0);
 
@@ -503,7 +508,6 @@ test('1 own profile: the band as printed, the tabs and which one is selected, an
 	console.log(`[profile] MEASURE summaryRead ${JSON.stringify(summaryReads)}`);
 	expect(summaryReads).toHaveLength(1);
 	// The summary is the current month in the profile's own zone (UTC), half-open (use-profile-activity.test.tsx:157-171).
-	const utcMonth = new Date().toISOString().slice(0, 7);
 	console.log(`[profile] MEASURE utcMonthStart ${JSON.stringify(`${utcMonth}-01`)}`);
 	expect(summaryReads[0]).toContain('includeDaily=false');
 	expect(summaryReads[0]).toContain(`employeeId=${fixture.ids.employee}`);
@@ -918,8 +922,12 @@ test('6 Planned: the served plan and its figures, then no plan at all', async ({
 	expect(aria).toContain('Blocks');
 	// The Planned sub-tabs and their views (user-profile-plans.tsx:379-427); the labels below are the strings the run printed.
 	expect(aria).toContain('Planned time: 8h 0m');
-	expect(aria).toContain('Estimate: 1h');
-	expect(await mainText(page)).toContain('This tab shows all your planned tasks');
+	await expect(page.getByRole('main').getByRole('button', { name: 'Estimate: 1h', exact: true })).toBeVisible();
+	await page
+		.getByRole('tab', { name: /^Planned/ })
+		.first()
+		.hover();
+	await expect(page.getByText('This tab shows all your planned tasks', { exact: true })).toBeVisible();
 	const planReads = await readsTo('/api/daily-plan');
 	console.log(`[profile] MEASURE planReads ${JSON.stringify(planReads)}`);
 	expect(planReads.some((line) => line.includes(`/api/daily-plan/employee/${fixture.ids.employee}`))).toBe(true);
@@ -945,6 +953,55 @@ test('6 Planned: the served plan and its figures, then no plan at all', async ({
 	console.log(`[profile] MEASURE noPlanChips ${JSON.stringify(emptyChips)}`);
 	expect(emptyChips).toContain('Planned 0');
 	await expect(noPlan.getByRole('tab', { name: /^Outstanding/ })).toHaveAttribute('aria-selected', 'true');
+});
+
+test('the empty Future plan view survives reload and Today restores the member’s plan', async ({
+	app,
+	fixture,
+	page
+}) => {
+	const planDate = '2026-03-17';
+	await page.clock.setFixedTime(new Date(`${planDate}T12:00:00`));
+	// The fixed browser clock also replaces the Performance API used by the shell readiness helper.
+	await app(`/profile/${fixture.ids.user}`, { scenario: { manager: true, planDate }, requireShell: false });
+	await expect(page.getByRole('heading', { level: 1, name: fixture.names.user, exact: true })).toBeVisible();
+
+	const main = page.getByRole('main');
+	const planned = page.getByRole('tab', { name: /^Planned/ }).first();
+	const views = main.getByRole('tablist', { name: 'Plans to show' });
+	const today = views.getByRole('tab', { name: /^Today/ });
+	const future = views.getByRole('tab', { name: /^Future/ });
+	const plannedTime = main.getByRole('button', { name: 'Planned time: 8h 0m', exact: true });
+	const empty = main.getByText('No task planned', { exact: true });
+	await planned.click();
+	await today.click();
+	await expect(plannedTime).toBeVisible();
+	await future.click();
+	await expect(future).toHaveAttribute('aria-selected', 'true');
+	await expect(empty).toBeVisible();
+	await expect(plannedTime).toHaveCount(0);
+
+	const assigned = page.getByRole('tab', { name: /^Assigned/ }).first();
+	await assigned.click();
+	await expect(assigned).toHaveAttribute('aria-selected', 'true');
+	const mark = (await mockRequests()).length;
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await planned.click();
+	await expect(future).toHaveAttribute('aria-selected', 'true');
+	await expect(empty).toBeVisible();
+	const employeePlans = `/api/daily-plan/employee/${fixture.ids.employee}`;
+	await expect
+		.poll(async () =>
+			(await mockRequests())
+				.slice(mark)
+				.some((call) => call.method === 'GET' && call.path === employeePlans && call.status === 200)
+		)
+		.toBe(true);
+
+	await today.click();
+	await expect(today).toHaveAttribute('aria-selected', 'true');
+	await expect(plannedTime).toBeVisible();
+	await expect(empty).toHaveCount(0);
 });
 
 // 7 — Stats: the yearly read and what the served day prints for a reader.
@@ -985,10 +1042,15 @@ test('7 Stats: the calendar read with includeDaily, and what its day and months 
 	const monthRows = await textsOf(page.locator('main ul[aria-label] li'));
 	console.log(`[profile] MEASURE months ${JSON.stringify({ monthLabel, monthRows })}`);
 	expect(monthLabel).toContain(`Tracked time per month in ${year}`);
-	expect(monthRows[0]).toContain('1h 0m');
-	expect(monthRows[0]).toContain('1 active day');
-	expect(monthRows[1]).toContain('0h 0m');
-	expect(monthRows[monthRows.length - 1]).toContain('–');
+	expect(monthRows).toHaveLength(12);
+	const currentMonth = new Date().getUTCMonth();
+	for (const [month, row] of monthRows.entries()) {
+		const name = new Intl.DateTimeFormat('en', { month: 'long', timeZone: 'UTC' }).format(
+			Date.UTC(Number(year), month)
+		);
+		const figures = month === 0 ? '1h 0m 1 active day' : '0h 0m 0 active days';
+		expect(row).toBe(`${name} ${month > currentMonth ? '– –' : figures}`);
+	}
 
 	const tableText = flat(await page.locator('main table').first().innerText());
 	console.log(`[profile] MEASURE srOnlyTable ${JSON.stringify(tableText)}`);

@@ -204,6 +204,7 @@ type Messages = {
 		unauthorized: { [key: string]: string };
 	};
 	entityFiles: { [key: string]: string };
+	form: { [key: string]: string };
 	richEditor: { [key: string]: string };
 	taskDetail: {
 		sections: { [key: string]: string };
@@ -1909,4 +1910,71 @@ test('13 · the side rail: at 620 px there is no rail and its parts print as sec
 	);
 	expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
+});
+
+test('14 · stopping the other team’s timer from task detail keeps this team’s selected task', async ({
+	page,
+	fixture,
+	mock
+}) => {
+	const ids = fixture.ids;
+	await mock.scenario({ timerRunning: true });
+	const served = await serveTaskDetail(page, ids, {
+		servesTeam: true,
+		task: {
+			teams: [
+				{ id: ids.teamA, name: fixture.names.teamA, organizationId: ids.organizationA },
+				{ id: ids.teamB, name: fixture.names.teamB, organizationId: ids.organizationA }
+			]
+		}
+	});
+	const timerApi = `${MOCK_API_ORIGIN}/api/timesheet/timer`;
+	const teamReads = () =>
+		served.countOf('/api/organization-team') + served.countOf(`/api/organization-team/${ids.teamA}`);
+	let teamReadsAtStoppedStatus: number | undefined;
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/timesheet/timer/status',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const status = await response.json();
+			if (status.running) {
+				// This task is shared. Only the running entry's team differs from the lane's regular status.
+				return route.fulfill({
+					response,
+					json: { ...status, lastLog: { ...status.lastLog, organizationTeamId: ids.teamB } }
+				});
+			}
+			teamReadsAtStoppedStatus ??= teamReads();
+			return route.fulfill({ response });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	await expect(page.locator('h1')).toHaveText(TASK_TITLE);
+	const band = page.locator('div.h-11').first();
+	const stop = band.getByRole('button', { name: EN.hotkeys.STOP_TIMER, exact: true });
+	const [reply] = await Promise.all([
+		page.waitForResponse(
+			(response) => response.url() === `${timerApi}/stop` && response.request().method() === 'POST'
+		),
+		stop.click()
+	]);
+	expect(reply.status()).toBe(200);
+	expect(reply.request().postDataJSON()).toMatchObject({ taskId: ids.task });
+	await expect(band.getByRole('button', { name: EN.hotkeys.START_TIMER, exact: true })).toBeVisible();
+	// The stop reads the stopped status, skips clearing this team's selection, then refreshes the team.
+	await expect
+		.poll(() => teamReadsAtStoppedStatus !== undefined && teamReads() > teamReadsAtStoppedStatus, {
+			timeout: 20_000
+		})
+		.toBe(true);
+
+	await page.goto(APP_ORIGIN, { waitUntil: 'domcontentloaded' });
+	await expect(page.getByRole('textbox', { name: EN.form.TASK_INPUT_PLACEHOLDER })).toHaveValue(TASK_TITLE, {
+		timeout: 20_000
+	});
+	const stops = (await mock.calls('/api/timesheet/timer/stop')).filter((call) => call.method === 'POST');
+	expect(stops).toEqual([expect.objectContaining({ status: 200 })]);
+	const selectionWrites = await mock.calls(`/api/organization-team-employee/${ids.member}/active-task`);
+	expect(selectionWrites.filter((call) => call.method === 'PUT' && call.startMs >= stops[0].startMs)).toEqual([]);
 });
