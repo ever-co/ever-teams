@@ -2015,8 +2015,8 @@ test.describe('lane-c · Reports › Weekly limit: what a manager sees and what 
 		]);
 		const path = await download.path();
 		if (!path) throw new Error('The restored report did not download');
-		const rows = readFileSync(path, 'utf8').trimEnd().split(/\r?\n/).slice(1);
-		// In this fixture the first three CSV fields are the date, member name and tracked duration.
+		const [header, ...rows] = readFileSync(path, 'utf8').trim().split(/\r?\n/);
+		expect(header.split(',').slice(0, 3)).toEqual([L.CSV_DAY, C.MEMBER, L.CSV_TRACKED]);
 		expect(rows.map((line) => line.split(',').slice(1, 3)).sort()).toEqual(
 			entries.map(({ name, seconds }) => [name, clockOf(seconds)]).sort()
 		);

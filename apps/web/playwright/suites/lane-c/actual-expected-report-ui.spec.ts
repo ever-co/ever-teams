@@ -1538,19 +1538,15 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 
 		// the calendar opens on the month the period starts in: pick its 10th and its 14th
 		await periodTrigger(page).click();
-		const monthText = flat((await popover(page).locator('[aria-label="Month"]').textContent()) ?? '');
-		const yearText = flat((await popover(page).locator('[aria-label="Year"]').textContent()) ?? '');
-		const monthIndex = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].find(
-			(index) =>
-				new Intl.DateTimeFormat('en', { month: 'long' }).format(new Date(Number(yearText), index, 12)) ===
-				monthText
-		);
-		if (monthIndex === undefined) {
-			throw new Error(`the calendar's month label ${monthText} is not a month name`);
-		}
-		report('calendar-month', { monthText, yearText, weekFrom: previousBounds.fromKey });
-		const firstDay = new Date(Number(yearText), monthIndex, 10, 12);
-		const lastDay = new Date(Number(yearText), monthIndex, 14, 12);
+		const periodStart = localDay(week[0] - 7);
+		const year = periodStart.getFullYear();
+		const monthIndex = periodStart.getMonth();
+		const monthText = new Intl.DateTimeFormat('en', { month: 'long' }).format(periodStart);
+		await expect(popover(page).locator('[aria-label="Month"]')).toHaveText(monthText);
+		await expect(popover(page).locator('[aria-label="Year"]')).toHaveText(String(year));
+		report('calendar-month', { monthText, year, weekFrom: previousBounds.fromKey });
+		const firstDay = new Date(year, monthIndex, 10, 12);
+		const lastDay = new Date(year, monthIndex, 14, 12);
 		const readsBeforeRange = calls.length;
 		await popover(page).getByRole('gridcell', { name: '10', exact: true }).click();
 		// a quiet window, not a settle: this is the one place the test must prove that nothing happened, so no
@@ -1583,8 +1579,8 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 			.getByRole('button', { name: PERIOD.PREVIOUS, exact: true })
 			.click();
 		const shiftedBounds = {
-			fromKey: dayKeyOf(new Date(Number(yearText), monthIndex, 10 - length, 12)),
-			toKey: dayKeyOf(new Date(Number(yearText), monthIndex, 14 - length, 12)),
+			fromKey: dayKeyOf(new Date(year, monthIndex, 10 - length, 12)),
+			toKey: dayKeyOf(new Date(year, monthIndex, 14 - length, 12)),
 			fromClock: '00:00:00',
 			toClock: '23:59:59'
 		};
