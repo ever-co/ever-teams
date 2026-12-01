@@ -1032,32 +1032,27 @@ test.describe('favorites page UI (lane-c)', () => {
 		await expect(projects.getByRole('link', { name: NAME_PROJECT_A })).toBeVisible({ timeout: 30_000 });
 		await expect(favorite).toBeVisible({ timeout: 30_000 });
 
-		await projects.getByRole('button', { name: removeNamed(NAME_PROJECT_A) }).click();
+		const waitForFavorites = () =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'GET' &&
+					response.url().split('?')[0] === new URL('/api/favorite/employee', MOCK_ORIGIN).href
+			);
+		const [refreshed] = await Promise.all([
+			waitForFavorites(),
+			projects.getByRole('button', { name: removeNamed(NAME_PROJECT_A) }).click()
+		]);
+		expect(refreshed.status()).toBe(200);
+		expect(await refreshed.json()).toEqual({ items: [], total: 0 });
 		await expect.poll(() => served.deleteAnswered()).toEqual([FAV_ALPHA]);
 		const empty = page.getByRole('heading', { name: T.EMPTY_TITLE, exact: true });
 		const sidebarEmpty = nav.getByText(T.NONE, { exact: true });
 		await expect(empty).toBeVisible();
 		await expect(sidebarEmpty).toBeVisible();
 
-		// The mutation also refreshes this list. Observe the request from the reloaded document.
-		const [read] = await Promise.all([
-			page
-				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
-				.then(() =>
-					page.waitForRequest((request) => {
-						const url = new URL(request.url());
-						return (
-							request.method() === 'GET' &&
-							url.origin === new URL(MOCK_ORIGIN).origin &&
-							url.pathname === '/api/favorite/employee'
-						);
-					})
-				),
-			page.reload({ waitUntil: 'domcontentloaded' })
-		]);
-		const response = await read.response();
-		expect(response?.status()).toBe(200);
-		expect(await response?.json()).toEqual({ items: [], total: 0 });
+		const [response] = await Promise.all([waitForFavorites(), page.reload({ waitUntil: 'domcontentloaded' })]);
+		expect(response.status()).toBe(200);
+		expect(await response.json()).toEqual({ items: [], total: 0 });
 		await expect(empty).toBeVisible({ timeout: 30_000 });
 		await expect(sidebarEmpty).toBeVisible({ timeout: 30_000 });
 		await expect(projects).toHaveCount(0);
