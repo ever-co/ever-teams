@@ -38,7 +38,12 @@ export const getWeekYearKey = (date: Date): string => {
 	try {
 		const year = date.getFullYear();
 		const startOfYear = new Date(year, 0, 1);
-		const days = Math.floor((date.getTime() - startOfYear.getTime()) / (24 * 60 * 60 * 1000));
+		// Count calendar days, not elapsed hours: on a zone's summer-time days an elapsed-time count is an hour short
+		// (or, in the southern hemisphere, an hour long), so an entry logged in the first hour of a Sunday was filed
+		// under the previous week.
+		const days = Math.round(
+			(Date.UTC(year, date.getMonth(), date.getDate()) - Date.UTC(year, 0, 1)) / (24 * 60 * 60 * 1000)
+		);
 		const week = Math.ceil((days + startOfYear.getDay() + 1) / 7);
 		return `${year}-W${week.toString().padStart(2, '0')}`;
 	} catch (error) {
