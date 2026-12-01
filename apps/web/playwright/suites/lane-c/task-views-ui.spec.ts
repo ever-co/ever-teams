@@ -1771,4 +1771,54 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 			'besides the HTTP error lines this file armed, the page logged a console error'
 		).toEqual([]);
 	});
+
+	test('17 · reopening a saved Kanban view discards an unsaved switch to List', async ({ page, fixture, shield }) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const id = 'bbbb0000-0000-4000-8000-0000000000e4';
+		const title = 'Saved Kanban layout';
+		const served = await serveTaskViews(page, {
+			views: [viewOf(fixture, id, title, { visibility: 'shared', version: 3 })]
+		});
+		const path = `/views/${id}`;
+		await signInAndVisit(page, fixture, path);
+
+		const layouts = page.getByRole('tablist', { name: EN.pages.teamTasks.LAYOUT, exact: true });
+		const list = layouts.getByRole('tab', { name: LAYOUT_LIST, exact: true });
+		const board = layouts.getByRole('tab', { name: EN.common.KANBAN, exact: true });
+		const card = page.getByRole('article', { name: 'Fixture active task', exact: true });
+		const save = page.getByRole('button', { name: T.SAVE, exact: true });
+		await expect(list).toHaveAttribute('aria-selected', 'true', { timeout: 25_000 });
+		await board.click();
+		await expect(card).toBeVisible();
+		await save.click();
+		await expect.poll(() => toastTexts(page), { timeout: 15_000 }).toContain(T.SAVED_TOAST);
+		await expect(save).toHaveCount(0);
+
+		await list.click();
+		await expect(page.getByRole('row').filter({ hasText: 'Fixture active task' })).toBeVisible();
+		await expect(sentence(page, T.UNSAVED)).toBeVisible();
+
+		const detailPath = served.pathOf(id);
+		const [detailResponse] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === detailPath
+				);
+			}),
+			hardVisit(page, path)
+		]);
+		expect(detailResponse.status()).toBe(200);
+		expect(await detailResponse.json()).toMatchObject({ id, version: 4, displayOptions: { layout: 'board' } });
+		await expect(board).toHaveAttribute('aria-selected', 'true', { timeout: 25_000 });
+		await expect(card).toBeVisible();
+		await expect(sentence(page, T.UNSAVED)).toHaveCount(0);
+		await expect(save).toHaveCount(0);
+		expect(served.calls.filter((call) => call.method !== 'GET').map((call) => [call.method, call.path])).toEqual([
+			['PUT', detailPath]
+		]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
 });

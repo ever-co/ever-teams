@@ -1563,6 +1563,41 @@ test('a team avatar narrows the board to that person and writes the pick into ?e
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('reloading a member-filtered board clears the search and shows that teammate’s cards again', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const script = boardScript(fixture);
+	await openBoard(page, fixture, script);
+	const otherTitle = 'Probe card one';
+	await expect(cardOf(page, uuid('task', 1))).toContainText(otherTitle);
+
+	const teammate = fixture.names.teammate;
+	const teammateCards = cardIdsShown(
+		script,
+		script.tasks.filter((task) => task.members.some((member) => member.fullName === teammate))
+	);
+	expect(teammateCards.length).toBeGreaterThan(0);
+	await page.getByRole('button', { name: filled(K.SHOW_MEMBER_TASKS, { name: teammate }), exact: true }).click();
+	await expect.poll(() => new URL(page.url()).searchParams.get('employee')).toBe(teammate);
+	await expect.poll(async () => sorted(await boardCardIds(page))).toEqual(teammateCards);
+
+	const search = page.getByRole('searchbox', { name: K.SEARCH_TASKS });
+	await search.fill(otherTitle);
+	await expect(
+		page.getByText(pluralOf(K.TASKS_HIDDEN_BY_FILTERS, script.tasks.length), { exact: true })
+	).toBeVisible();
+	await expect.poll(() => boardCardIds(page)).toEqual([]);
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(page.getByText(filled(K.ASSIGNED_TO, { name: teammate }), { exact: true })).toBeVisible();
+	await expect.poll(() => new URL(page.url()).searchParams.get('employee')).toBe(teammate);
+	await expect(search).toHaveValue('');
+	await expect.poll(async () => sorted(await boardCardIds(page))).toEqual(teammateCards);
+	expect(consoleFindings(shield)).toEqual([]);
+});
+
 test('the toolbar search and the property filter menu narrow the board without a second read, and Clear filters undoes it', async ({
 	page,
 	fixture,
