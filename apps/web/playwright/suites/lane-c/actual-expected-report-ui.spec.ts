@@ -1513,17 +1513,6 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 			await popover(page).getByRole('gridcell').count(),
 			'the calendar shows its own month plus the outside days'
 		).toBeGreaterThan(30);
-		const monthText = flat((await popover(page).locator('[aria-label="Month"]').textContent()) ?? '');
-		const yearText = flat((await popover(page).locator('[aria-label="Year"]').textContent()) ?? '');
-		const monthIndex = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].find(
-			(index) =>
-				new Intl.DateTimeFormat('en', { month: 'long' }).format(new Date(Number(yearText), index, 12)) ===
-				monthText
-		);
-		if (monthIndex === undefined) {
-			throw new Error(`the calendar's month label ${monthText} is not a month name`);
-		}
-		report('calendar-month', { monthText, yearText, weekFrom: dayKey(week[0]) });
 
 		const before = calls.length;
 		await periodGroup(page).getByRole('button', { name: PERIOD.PREVIOUS, exact: true }).click();
@@ -1549,6 +1538,17 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 
 		// the calendar opens on the month the period starts in: pick its 10th and its 14th
 		await periodTrigger(page).click();
+		const monthText = flat((await popover(page).locator('[aria-label="Month"]').textContent()) ?? '');
+		const yearText = flat((await popover(page).locator('[aria-label="Year"]').textContent()) ?? '');
+		const monthIndex = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].find(
+			(index) =>
+				new Intl.DateTimeFormat('en', { month: 'long' }).format(new Date(Number(yearText), index, 12)) ===
+				monthText
+		);
+		if (monthIndex === undefined) {
+			throw new Error(`the calendar's month label ${monthText} is not a month name`);
+		}
+		report('calendar-month', { monthText, yearText, weekFrom: previousBounds.fromKey });
 		const firstDay = new Date(Number(yearText), monthIndex, 10, 12);
 		const lastDay = new Date(Number(yearText), monthIndex, 14, 12);
 		const readsBeforeRange = calls.length;
@@ -1595,8 +1595,9 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 
 		await periodTrigger(page).click();
 		await presetList(page).getByRole('button', { name: C.LAST_MONTH }).click();
-		const monthFrom = new Date(Number(yearText), monthIndex - 1, 1, 12);
-		const monthTo = new Date(Number(yearText), monthIndex, 0, 12);
+		const today = localDay(0);
+		const monthFrom = new Date(today.getFullYear(), today.getMonth() - 1, 1, 12);
+		const monthTo = new Date(today.getFullYear(), today.getMonth(), 0, 12);
 		const monthBounds = {
 			fromKey: dayKeyOf(monthFrom),
 			toKey: dayKeyOf(monthTo),

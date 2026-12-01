@@ -521,6 +521,7 @@ function clockOf() {
 		to: shift(new Date(Math.max(to.getTime(), endOf(0).getTime())), 1)
 	});
 	const initialLogs = logsWindowOf(last7Period.from, last7Period.to);
+	const previousLogs = logsWindowOf(prev7Period.from, prev7Period.to);
 	const customLogs = logsWindowOf(customFrom, customEnd);
 	const weeksOf = (from: Date, to: Date) =>
 		mondaysOf(from, to).map((monday) => msg('dashboard.team.chart.WEEK_OF', { date: monthDay.format(monday) }));
@@ -538,6 +539,8 @@ function clockOf() {
 		prev7Trigger,
 		prev7From: startOf(13).toISOString(),
 		prev7To: endOf(7).toISOString(),
+		prev7LogsFrom: previousLogs.from.toISOString(),
+		prev7LogsTo: previousLogs.to.toISOString(),
 		twoWeeksText: range(startOf(13), endOf(0)),
 		twoWeeksFrom: startOf(13).toISOString(),
 		monthText: range(monthFrom, monthTo),
@@ -1869,7 +1872,7 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		test.setTimeout(120_000);
 		const clock = clockOf();
 		await serveReport(page, fixture);
-		const reads = recordReads(page, [DAILY, COUNTS]);
+		const reads = recordReads(page, [DAILY, COUNTS, LOGS]);
 		await signInAndVisit(page, fixture, pagePathOf(fixture.ids.teamA));
 
 		await expect(memberRows(page)).toHaveCount(3);
@@ -1894,6 +1897,7 @@ test.describe('Team dashboard UI (lane-b)', () => {
 			};
 		};
 		const period = { startDate: clock.prev7From, endDate: clock.prev7To };
+		const logsPeriod = { startDate: clock.prev7LogsFrom, endDate: clock.prev7LogsTo };
 		const beforePrevious = reads.calls.length;
 		await periodGroup(page).getByRole('button', { name: EN.dashboard.period.PREVIOUS, exact: true }).click();
 		await expect(filterChip(page, fixture.names.teammate)).toBeVisible();
@@ -1906,6 +1910,10 @@ test.describe('Team dashboard UI (lane-b)', () => {
 				.toEqual({ ...period, members: [fixture.ids.teammateEmployee] });
 		}
 
+		await expect
+			.poll(() => previousScope(LOGS, beforePrevious))
+			.toEqual({ ...logsPeriod, members: [fixture.ids.teammateEmployee] });
+
 		const beforeClear = reads.calls.length;
 		await page.getByRole('button', { name: EN.common.CLEAR_FILTERS, exact: true }).first().click();
 		await expect.poll(() => chipsOf(page)).toEqual([]);
@@ -1914,5 +1922,7 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		for (const path of [DAILY, COUNTS]) {
 			await expect.poll(() => previousScope(path, beforeClear)).toEqual({ ...period, members: [] });
 		}
+		const roster = [fixture.ids.employee, fixture.ids.teammateEmployee, fixture.ids.deniedEmployee].sort();
+		await expect.poll(() => previousScope(LOGS, beforeClear)).toEqual({ ...logsPeriod, members: roster });
 	});
 });

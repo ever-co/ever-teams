@@ -1495,5 +1495,10 @@ test.describe('lane-a · Reports › Project budget: what the page shows and sen
 		await expectSelectedProject();
 		await page.reload({ waitUntil: 'domcontentloaded' });
 		await expectSelectedProject();
+		report('14 filter recovery', {
+			meta: await metaLine(page).innerText(),
+			selected: await laneCards(page, B.RISK_NEAR).allTextContents(),
+			exportEnabled: await exportButton(page).isEnabled()
+		});
 	});
 });
