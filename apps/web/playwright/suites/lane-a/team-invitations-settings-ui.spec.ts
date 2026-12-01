@@ -1080,6 +1080,7 @@ test.describe('lane-a · Settings › Team › Members: invitations, requests to
 		await expect(sectionCount(page, 'requests')).toHaveText('9');
 		await expect(requestRows(page)).toHaveCount(8);
 		await expect(targetRow).toHaveCount(0);
+		await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 		await toggle.click();
 		await targetRow
 			.getByRole('button', {

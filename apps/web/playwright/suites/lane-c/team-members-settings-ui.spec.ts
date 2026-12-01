@@ -1847,13 +1847,13 @@ test('16. canceling a billing rate edit and saving a weekly limit keeps only the
 }) => {
 	const t = await serveTeam(page, fixture, { rosterSize: 9 });
 	await app(PAGE_PATH, { scenario: MANAGER_SCENARIO });
-	const person = t.people()[5];
-	const original = t.members()[5].employee;
-	const form = page.getByRole('form', { name: fillRate('EDIT_RATE_OF', { name: person.name }) });
+	const member = t.members()[5];
+	const original = member.employee;
+	const form = page.getByRole('form', { name: fillRate('EDIT_RATE_OF', { name: original.fullName }) });
 	const billing = form.getByRole('textbox', { name: R.BILLING_RATE });
 	const weekly = form.getByRole('textbox', { name: R.WEEKLY_LIMIT });
 	const openEditor = async () => {
-		await openRowMenu(page, person.name);
+		await openRowMenu(page, original.fullName);
 		await page.getByRole('menuitem', { name: R.EDIT_RATE, exact: true }).click();
 	};
 
@@ -1873,7 +1873,7 @@ test('16. canceling a billing rate edit and saving a weekly limit keeps only the
 	const newLimit = 32;
 	await weekly.fill(String(newLimit));
 	await form.getByRole('button', { name: EN.common.SAVE, exact: true }).click();
-	const write = await t.waitForCall('PUT', `/api/employee/${person.employeeId}`);
+	const write = await t.waitForCall('PUT', `/api/employee/${member.employeeId}`);
 	expect(write.body).toEqual({
 		organizationId: fixture.ids.organizationA,
 		tenantId: fixture.ids.tenantA,

@@ -1476,6 +1476,7 @@ test.describe('lane-a · Settings › Personal › Working hours: what the page 
 		);
 		await reloadWeek(page);
 		await expect.poll(() => rowAlertTexts(page, 0)).toEqual([T.RANGE_OVERLAP]);
+		// A later range that overlaps an earlier one contributes zero until it is repaired.
 		expect((await readWeek(page)).rows[0].duration).toBe(hoursLabel(3 * 3600));
 		const secondEnd = endField(page, DAY_ORDER[0], 2);
 		await expect(secondEnd).toHaveAttribute('aria-invalid', 'true');
