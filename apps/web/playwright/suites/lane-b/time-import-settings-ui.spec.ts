@@ -31,13 +31,13 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * `E:\Coding\.tmp\s3-lane-b-timeimport-4.log`. (The earlier `-1.log` — 9 failed, 6 passed — and `-2.log` — 1 failed,
  * 14 passed — are kept: they are the runs that found what the Findings list now records.)
  *
- * Dates and times are read in the **browser's zone**, which on this PC is Europe/Madrid (UTC+01:00 on 2026-11-03,
+ * Dates and times are read in the **browser's zone**, set explicitly to Europe/Madrid here (UTC+01:00 on 2026-11-03,
  * after the daylight-saving move): the page itself says so (`Your profile uses UTC (UTC +00:00). This browser is in
  * Europe/Madrid (UTC +01:00)`, the shell's zone banner, and `time-import-columns-guide.tsx:30-31` prints the same
  * zone into the Columns section). That is why a row typed `2026-11-03,09:00` is posted as
  * `startedAt 2026-11-03T08:00:00.000Z` and read for the day `2026-11-02T23:00:00.000Z → 2026-11-03T23:00:00.000Z`
  * (`time-import-rows.ts:566-581` `timeImportLookupsOf`: one whole-day read per member and day, `end` = next day).
- * The machine's zone is also Node's here, so the spec builds the same `Intl` strings the app builds in the browser.
+ * The Node formatter uses the same explicit zone when computing the expected preview text.
  *
  * ## Which layer is real and which is served
  *
@@ -303,9 +303,10 @@ const msg = (path: string, values: MsgValues = {}) => {
 /** `time-import-copy.ts:93` `Intl.ListFormat(locale, {type:'conjunction'})`, the browser's locale being `en`. */
 const listOf = (items: ReadonlyArray<string>) => new Intl.ListFormat('en', { type: 'conjunction' }).format(items);
 
-/** `time-import-copy.ts:89-100` `rangeOf`, the same formatter, this process in the same zone as the browser. */
+const importTimeZone = 'Europe/Madrid';
+/** The preview formats both instants in the browser's zone (`time-import-copy.ts`). */
 const rangeOf = (start: string, end: string) =>
-	new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).formatRange(
+	new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short', timeZone: importTimeZone }).formatRange(
 		new Date(start),
 		new Date(end)
 	);
@@ -613,6 +614,8 @@ const ROW_4_LINE = `Row 4 ${flat(rangeOf('2026-11-03T12:00:00.000Z', '2026-11-03
 const allowedOnly = { scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] } };
 
 test.describe('time import settings ui', () => {
+	test.use({ timezoneId: importTimeZone });
+
 	test.afterEach(async () => {
 		await mockReset();
 	});
