@@ -136,8 +136,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - A client served with `paymentTermsDays: null` reads through the workspace branch instead, and this file only saw that
  *   in passing: N5's archived sheet printed `Workspace default (30 days)` — `core/hooks/clients/use-client-terms.ts:19-31`
  *   takes the organization's own `daysUntilDue` and `core/components/clients/client-terms-text.ts:14-16` renders it as
- *   `clients.terms.WORKSPACE_DAYS`. No assertion here reads that branch; every terms assertion in this file is about a
- *   client's **own** days.
+ *   `clients.terms.WORKSPACE_DAYS`. R5 follows that branch after removing a client's own payment terms.
  * - **`/clients` has no hourly rate for a client.** Measured, not assumed: the sheet's own controls are exactly
  *   `Previous, Next, Close, Edit, Actions for <name>, Edit contact, Copy <e-mail>, Copy <phone>, Edit payment terms, Edit
  *   notes` and its text holds no rate or hourly word (`p3-clientsheet.log` P3e, `rateWords: []`); the client's own page
@@ -440,7 +439,9 @@ async function serveClientsStore(page: Page, initial: Script, fixture: Bootstrap
 					client.primaryEmail = (sent.primaryEmail as string | null) ?? null;
 					client.primaryPhone = (sent.primaryPhone as string | null) ?? null;
 					client.notes = (sent.notes as string | null) ?? null;
-					if (typeof sent.paymentTermsDays === 'number') client.paymentTermsDays = sent.paymentTermsDays;
+					if (typeof sent.paymentTermsDays === 'number' || sent.paymentTermsDays === null) {
+						client.paymentTermsDays = sent.paymentTermsDays;
+					}
 					if (sent.contact) client.contactId = String((sent.contact as { id: string }).id);
 					client.updatedAt = new Date().toISOString();
 				}
@@ -1335,5 +1336,51 @@ test.describe('lane-c · the client payment terms, the number /clients does hold
 		});
 		await parkPointer(page);
 		expect(consoleFindings(shield), 'the held save answered fine').toEqual([]);
+	});
+
+	test('R5 · restoring workspace payment terms removes the client override after reload', async ({
+		page,
+		fixture
+	}) => {
+		const seed = seedOf('cs-cedar');
+		const workspaceTerms = key('clients.terms.WORKSPACE');
+		const store = await openClients(page, fixture, { permissions: [P_VIEW, P_EDIT], store: { ids: [seed.id] } });
+		await openSheet(page, seed.id);
+		await openTermsForm(page, seed.id);
+		await expect(daysField(page)).toHaveValue(String(seed.paymentTermsDays));
+		await termsChoice(page, workspaceTerms).click();
+		await saveButton(page).click();
+		await expect(editForm(page)).toHaveCount(0, { timeout: 30_000 });
+
+		const putPath = `${WRITE_PATH}/${seed.id}`;
+		expect(store.bodyOf('PUT', putPath)).toMatchObject({ paymentTermsDays: null });
+		const inheritedTerms = pluralOf('clients.terms.WORKSPACE_DAYS', { days: 30 });
+		await expect(sheetOf(page, seed.id)).toContainText(inheritedTerms);
+
+		const [list] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === READ_PATH
+				);
+			}),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		expect(list.status()).toBe(200);
+		expect(Object.fromEntries(new URL(list.url()).searchParams)).toMatchObject({
+			'where[organizationId]': fixture.ids.organizationA,
+			'where[tenantId]': fixture.ids.tenantA
+		});
+		expect(await list.json()).toMatchObject({ items: [{ id: seed.id, paymentTermsDays: null }] });
+		await openSheet(page, seed.id);
+		await expect(sheetOf(page, seed.id)).toContainText(inheritedTerms);
+		await openTermsForm(page, seed.id);
+		await expect(termsChoice(page, workspaceTerms)).toHaveAttribute('aria-selected', 'true');
+		await expect(daysField(page)).toHaveCount(0);
+		expect(store.calls.filter((call) => call.method !== 'GET').map((call) => [call.method, call.path])).toEqual([
+			['PUT', putPath]
+		]);
 	});
 });
