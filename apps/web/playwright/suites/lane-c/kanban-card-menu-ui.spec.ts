@@ -1559,3 +1559,47 @@ test('two filters stack, the menu counts them on its rows and trigger, and Clear
 
 	expect(consoleFindings(shield)).toEqual([]);
 });
+
+test('adding an issue type recovers the empty epic filter and preserves the other selection', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { script, tasks } = boardScript(fixture);
+	const api = await openBoard(page, fixture, script);
+	const cards = () => boardCardIds(page).then(sorted);
+	const epic = page.getByRole('menuitemcheckbox', { name: `#${tasks.epic.number} ${tasks.epic.title}` });
+	const story = page.getByRole('menuitemcheckbox', { name: 'Story' });
+	const bug = page.getByRole('menuitemcheckbox', { name: 'Bug' });
+
+	await expect.poll(cards, { timeout: 20_000 }).toEqual(servedCardIds(script));
+	await filterTrigger(page).click();
+	await page.getByRole('menuitem', { name: C.ISSUE_TYPE, exact: true }).hover();
+	await story.click();
+	await closeMenu(page);
+	await filterTrigger(page).click();
+	await page.getByRole('menuitem', { name: D.EPIC, exact: true }).hover();
+	await epic.click();
+	await expect.poll(cards).toEqual([]);
+	await expect(hiddenBar(page, script.tasks.length)).toBeVisible();
+	await closeMenu(page);
+
+	await filterTrigger(page).click();
+	await page.getByRole('menuitem', { name: `${C.ISSUE_TYPE} 1` }).hover();
+	await bug.click();
+	await expect(story).toBeChecked();
+	await expect(bug).toBeChecked();
+	await expect.poll(cards).toEqual([tasks.underEpic.id]);
+	await closeMenu(page);
+
+	await filterTrigger(page).click();
+	await page.getByRole('menuitem', { name: `${D.EPIC} 1` }).hover();
+	await expect(epic).toBeChecked();
+	await epic.click();
+	await closeMenu(page);
+	await expect
+		.poll(cards)
+		.toEqual(sorted([tasks.teammateCard.id, tasks.sized.id, tasks.underEpic.id, tasks.bugInReview.id]));
+	expect(api.writes()).toEqual([]);
+	expect(consoleFindings(shield)).toEqual([]);
+});
