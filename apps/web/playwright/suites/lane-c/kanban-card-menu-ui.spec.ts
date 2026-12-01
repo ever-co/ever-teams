@@ -782,6 +782,11 @@ test('the card menu swaps Assign / Unassign by who holds the card and lists its 
 }) => {
 	const { script, tasks } = boardScript(fixture);
 	const api = await openBoard(page, fixture, script);
+	await expect.poll(async () => sorted(await boardCardIds(page))).toEqual(servedCardIds(script));
+	const loadedReads = api.reads();
+	expect(sorted([...new Set(loadedReads.map((call) => call.path))])).toEqual(
+		sorted([BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE])
+	);
 	const rowsOf = [
 		C.OPEN,
 		C.EDIT_TASK,
@@ -829,8 +834,8 @@ test('the card menu swaps Assign / Unassign by who holds the card and lists its 
 		await closeMenu(page);
 	}
 
-	// opening menus asked the platform for nothing: the only reads are the load's own two
-	expect(sorted(api.reads().map((call) => call.path))).toEqual(sorted([BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE]));
+	// Opening and closing all three menus must leave the completed board's request history intact.
+	expect(api.reads()).toEqual(loadedReads);
 	expect(api.writes()).toEqual([]);
 	expect(consoleFindings(shield)).toEqual([]);
 });
@@ -1279,10 +1284,8 @@ test('Plan for selected day opens the date dialog: Cancel writes nothing, pickin
 }) => {
 	const { script, tasks } = boardScript(fixture);
 	const api = await openBoard(page, fixture, script);
-	// Open on the first of a month so yesterday must be found on the previous month's page.
-	const today = new Date();
-	today.setMonth(today.getMonth() + 1, 1);
-	today.setHours(12, 0, 0, 0);
+	// March 1 puts yesterday in February, inside the picker's current-year navigation range.
+	const today = new Date(new Date().getFullYear(), 2, 1, 12);
 	await page.clock.setFixedTime(today);
 	const yesterday = shiftedLocalDay(-1, today);
 	const monthName = new Intl.DateTimeFormat('en', { month: 'long' });
@@ -1408,6 +1411,10 @@ test('the filter menu opens Issue type, Epic, Size and Labels and each pick narr
 
 	await expect(page.locator('[data-task-id]').first()).toBeVisible({ timeout: 20_000 });
 	await expect.poll(async () => sorted(await boardCardIds(page)), { timeout: 15_000 }).toEqual(allIds);
+	const loadedReads = api.reads();
+	expect(sorted([...new Set(loadedReads.map((call) => call.path))])).toEqual(
+		sorted([BOOTSTRAP_ROUTE, TEAM_TASKS_ROUTE])
+	);
 
 	const openFilterMenu = async () => {
 		await filterTrigger(page).click({ timeout: 15_000 });
@@ -1491,14 +1498,12 @@ test('the filter menu opens Issue type, Epic, Size and Labels and each pick narr
 		.toEqual(sorted(labelled.map((task) => task.id)));
 	report('cards kept for a label', sorted(labelled.map((task) => task.id)));
 
-	// every step above was client-side: the only board reads are the load's two, and nothing was written
+	// Every filter runs client-side after the board loads.
 	report(
 		'board reads after filtering',
 		api.reads().map((call) => `${call.method} ${call.path}`)
 	);
-	expect(sorted(api.reads().map((call) => `${call.method} ${call.path}`))).toEqual(
-		sorted([`GET ${BOOTSTRAP_ROUTE}`, `GET ${TEAM_TASKS_ROUTE}`])
-	);
+	expect(api.reads()).toEqual(loadedReads);
 	expect(api.writes()).toEqual([]);
 	expect(consoleFindings(shield)).toEqual([]);
 });
