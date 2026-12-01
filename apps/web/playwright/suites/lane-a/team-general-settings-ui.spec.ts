@@ -129,13 +129,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   field and 80 saves (`-s3-lane-a-teamgeneral-2.log`: MEASURE `4 value after filling 81 characters` = 80 `x`, then the
  *   clamped PUT went out). `validateName`'s own length branch (`team-identity-section.tsx:120-127`) is a guard the UI
  *   cannot reach; the empty name is the refusal the row really shows.
- * - **A size chosen in this session prints nowhere in the trigger.** Right after the pick the trigger's own text is empty
- *   (MEASURE `5 size trigger after the pick` = `""`, `5 comboboxes after the pick` = `team = ` while every other
- *   combobox on the same page prints its value), although the PUT carries `teamSize` and the picker marks the chosen
- *   option `data-state="checked"`. What the trigger prints comes from `SelectValue`'s children
- *   (`core/components/common/select.tsx:176-186` prints them only when the caller passed some) and
- *   `team-identity-section.tsx:62-65` passes one only for a **stored** value — so the chosen word appears once the team is
- *   read again: MEASURE `5 size trigger after reload` = `2 - 5 people`. Test 5 pins both halves.
+ * - **A newly chosen size stays visible.** Earlier runs recorded a blank trigger until reload. Test 5 now checks
+ *   that the trigger shows the selected size immediately, the option is checked, and a reload restores its label.
  * - **The emoji picker mounts inside a shadow root** (`node_modules/emoji-mart/dist/module.js` calls `attachShadow`):
  *   Playwright's locator reaches its buttons, a browser-side `querySelectorAll` does not — in
  *   `-s3-lane-a-teamgeneral-1.log` the same popover had `locator('button').count()` above 1 while its
@@ -1075,14 +1070,7 @@ test.describe('lane-a · Settings › Team › General', () => {
 		put = await served.nextTeamPut(mark);
 		report('5 size PUT body', put.body);
 		expect(jsonOf(put).teamSize ?? null).not.toBeNull();
-		// measured (`-s3-lane-a-teamgeneral-2.log`, MEASURE `5 size trigger after the pick` = `""` and
-		// `5 comboboxes after the pick` = `team = ` while every other combobox on the page prints its value): a size
-		// chosen in this session leaves the trigger printing **nothing** — the row's own state holds the choice, but what
-		// the trigger prints comes from `SelectValue` (`core/components/common/select.tsx:176-186` prints `children` only
-		// when the caller passed one, and `team-identity-section.tsx:62-65` passes `valueLabel` only for a non-empty
-		// stored value) — while the picker itself marks the chosen size (`select.tsx:349-357` writes
-		// `data-state="checked"`, measured). The stored value prints after a read of the team; that is the reload below.
-		await expect.poll(() => sizeTrigger.textContent()).toBe('');
+		await expect(sizeTrigger).toHaveText(chosenSize);
 		report('5 comboboxes after the pick', await comboboxValues(page));
 		await openSelect(sizeTrigger);
 		const chosenOption = page.getByRole('option', { name: chosenSize, exact: true });
