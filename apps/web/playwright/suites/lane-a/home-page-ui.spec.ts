@@ -902,6 +902,113 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 		await mockReset();
 	});
 
+	test('stopping another team’s task from Home restores the active team’s timer after reload', async ({
+		page,
+		fixture,
+		mock
+	}) => {
+		const otherTeam = {
+			id: '7c51d8b2-6a0b-4f0c-913a-9f34c53f0b11',
+			name: 'Design team',
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		};
+		const otherTaskId = '6f49b771-12a3-4d72-9a88-707823d15e89';
+		const otherTaskTitle = 'Review the layout';
+		const statusPath = '/api/timesheet/timer/status';
+		const taskPath = `/api/tasks/${otherTaskId}`;
+		const teamsPath = '/api/organization-team';
+		const stopUrl = `${MOCK_API_ORIGIN}/api/timesheet/timer/stop`;
+
+		await mock.scenario({ timerRunning: true });
+		await openHome(page, fixture, async (target) => {
+			await target.route(
+				(url) => url.origin === MOCK_API_ORIGIN && [teamsPath, taskPath, statusPath].includes(url.pathname),
+				async (route) => {
+					const request = route.request();
+					if (request.method() !== 'GET') return route.fallback();
+					const path = new URL(request.url()).pathname;
+					const response = await route.fetch();
+					const data = await response.json();
+					if (path === teamsPath) {
+						const member = {
+							id: '0fe09037-9101-4651-9c2a-580606ec7bba',
+							employeeId: fixture.ids.employee,
+							employee: data.items[0].members.find(
+								(entry: { employeeId: string }) => entry.employeeId === fixture.ids.employee
+							).employee,
+							organizationTeamId: otherTeam.id
+						};
+						return route.fulfill({
+							response,
+							json: {
+								...data,
+								items: [...data.items, { ...otherTeam, members: [member] }],
+								total: data.total + 1
+							}
+						});
+					}
+					if (path === taskPath) {
+						return route.fulfill({
+							response,
+							json: { ...data, id: otherTaskId, title: otherTaskTitle, teams: [otherTeam] }
+						});
+					}
+					if (!data.running) return route.fulfill({ response });
+					return route.fulfill({
+						response,
+						json: {
+							...data,
+							lastLog: { ...data.lastLog, organizationTeamId: otherTeam.id, taskId: otherTaskId }
+						}
+					});
+				}
+			);
+		});
+
+		const surface = page.locator('[data-timer-surface]');
+		const teamHeading = page.getByRole('heading', { level: 1, name: fixture.names.teamA, exact: true });
+		await expect(teamHeading).toBeVisible();
+		await expect(surface.getByText(`Running in ${otherTeam.name}`, { exact: true })).toBeVisible();
+		await expect(surface.getByText(otherTaskTitle, { exact: true })).toBeVisible();
+		const [stop] = await Promise.all([
+			page.waitForResponse((response) => response.url() === stopUrl && response.request().method() === 'POST'),
+			surface.getByRole('button', { name: 'Stop timer', exact: true }).click()
+		]);
+		expect(stop.status()).toBe(200);
+		expect(stop.request().postDataJSON()).toMatchObject({ taskId: otherTaskId });
+		const start = surface.getByRole('button', { name: 'Start timer', exact: true });
+		await expect(start).toBeVisible();
+
+		const [statusAfterReload] = await Promise.all([
+			page
+				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+				.then(() =>
+					page.waitForResponse((response) => {
+						const url = new URL(response.url());
+						return (
+							response.request().method() === 'GET' &&
+							url.origin === MOCK_API_ORIGIN &&
+							url.pathname === statusPath
+						);
+					})
+				),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		expect(statusAfterReload.status()).toBe(200);
+		expect(await statusAfterReload.json()).toMatchObject({ running: false });
+		await expect(teamHeading).toBeVisible();
+		await expect(start).toBeVisible();
+		await expect(surface.getByText(otherTaskTitle, { exact: true })).toHaveCount(0);
+		expect(await mock.state()).toMatchObject({ scenario: { timerRunning: false } });
+		const timerWrites = (await mock.requests()).filter(
+			(call) =>
+				call.method === 'POST' &&
+				['/api/timesheet/timer/start', '/api/timesheet/timer/stop'].includes(call.path)
+		);
+		expect(timerWrites).toEqual([expect.objectContaining({ path: '/api/timesheet/timer/stop', status: 200 })]);
+	});
+
 	// -------------------------------- 1. the lane's own home, nothing stubbed
 
 	test('1 · the member home as printed: breadcrumb, team name and figures, the view switch, and every read of the load', async ({
