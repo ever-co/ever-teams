@@ -2521,4 +2521,62 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		// the day the run runs on holds no served time, so the grid draws no entry for it
 		expect(await entryLabels(page)).toEqual([]);
 	});
+
+	test('14 · saving a custom split time keeps both unequal entries after reload', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		test.setTimeout(420_000);
+		const day = dragDayOffset();
+		const title = fixture.names.task;
+		const startedAt = at(day, 10, 0);
+		const splitAt = at(day, 10, 30);
+		const stoppedAt = at(day, 12, 0);
+		const api = await serveCalendarApi(page, splitServedFor(fixture));
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await showWeekOf(page, day);
+		await openSplitOn(page, title);
+		const timeInput = dialogOf(page).getByRole('textbox', { name: CAL.SPLIT.TIME_LABEL, exact: true });
+		await timeInput.fill(clockOf(splitAt));
+		await timeInput.press('Tab');
+		await expect
+			.poll(() => splitPartsOf(page))
+			.toEqual([
+				`${CAL.SPLIT.FIRST_PART}${rangeTextOf(startedAt, splitAt)}${durationOf(1800)}${title}`,
+				`${CAL.SPLIT.SECOND_PART}${rangeTextOf(splitAt, stoppedAt)}${durationOf(5400)}${title}`
+			]);
+		await saveSplit(page);
+
+		const expectedLabels = [
+			entryLabelOf(title, startedAt, splitAt, 1800),
+			entryLabelOf(title, splitAt, stoppedAt, 5400)
+		].sort();
+		const taskLabels = () =>
+			labelsOf(entryBlocksOf(page).filter({ hasText: title })).then((labels) => labels.sort());
+		await expect.poll(taskLabels, { timeout: 40_000 }).toEqual(expectedLabels);
+
+		const readsForWeek = () => weekReadsOf(api, mondayOffset() - 7);
+		const readsBeforeReload = readsForWeek().length;
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await showWeekOf(page, day);
+		await expect.poll(() => readsForWeek().length).toBeGreaterThan(readsBeforeReload);
+		await expect.poll(taskLabels, { timeout: 40_000 }).toEqual(expectedLabels);
+
+		const path = SPLIT_PATH_OF(DRAG_MANUAL_ID);
+		// The split support check posts an empty body to this same endpoint.
+		const edits = api
+			.writes()
+			.filter((call) => call.method !== 'POST' || call.path !== path || Object.keys(call.body ?? {}).length > 0);
+		expect(edits).toEqual([
+			expect.objectContaining({
+				method: 'POST',
+				path,
+				body: expect.objectContaining({ splitAt: splitAt.toISOString() })
+			})
+		]);
+		expect(consoleFindingsWithout(shield, LOGGED_SPLIT_OF(DRAG_MANUAL_ID), 400)).toEqual([]);
+	});
 });

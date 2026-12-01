@@ -1209,6 +1209,64 @@ test.describe('time import edges ui', () => {
 		expect(consoleFindings(shield, expected)).toEqual([]);
 	});
 
+	test('retrying Add member imports the same file for the viewer and the newly added member', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const served = await serveTimeImportEdges(page, fixture, {
+			placeholderRefusals: [{ status: 400, message: 'one missing member' }]
+		});
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+		const section = page.locator('#time-import');
+		const day = dayBack(2);
+		await pickFile(
+			page,
+			'retry.csv',
+			[TEMPLATE_HEADER, entryRow(day, OWN_ROW), entryRow(day, GHOST_ROW_1)].join('\n')
+		);
+
+		const offer = section.locator('output').filter({ hasText: msg('timeImport.placeholders.DESCRIPTION') });
+		const add = offer.getByRole('button', { name: msg('timeImport.placeholders.ADD', { count: 1 }), exact: true });
+		const expectedMemberWrite = {
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA,
+			teamIds: [fixture.ids.teamA],
+			members: [{ firstName: 'ghost.person', email: GHOST_ROW_1.member }]
+		};
+		await expect(add).toBeVisible({ timeout: 45_000 });
+		await add.click();
+		await expect(offer.getByRole('alert')).toHaveText(
+			`${msg('timeImport.placeholders.FAILED')} ${msg('toasts.REASONS.INVALID')}`,
+			{ timeout: 30_000 }
+		);
+		expect(served.placeholderWrites()).toEqual([expectedMemberWrite]);
+		expect(served.posts).toEqual([]);
+
+		await add.click();
+		const importBoth = section.getByRole('button', {
+			name: msg('timeImport.IMPORT_ACTION', { count: 2 }),
+			exact: true
+		});
+		await expect(importBoth).toBeEnabled({ timeout: 45_000 });
+		await expect(offer).toHaveCount(0);
+		await expect(
+			rowItemOf(section, 3).getByText(entryDetailsOf('ghost.person', GHOST_ROW_1), { exact: true })
+		).toBeVisible();
+		expect(served.posts).toEqual([]);
+
+		await importBoth.click();
+		await expect(section.getByText(msg('timeImport.DONE_TITLE', { count: 2 }), { exact: true })).toBeVisible({
+			timeout: 60_000
+		});
+		expect(served.placeholderWrites()).toEqual([expectedMemberWrite, expectedMemberWrite]);
+		expect(served.posts.map((post) => post.body)).toEqual([
+			expectedPostOf(fixture, fixture.ids.employee, day, OWN_ROW),
+			expectedPostOf(fixture, 'e0000000-0000-4000-8000-000000000001', day, GHOST_ROW_1)
+		]);
+		expect(consoleFindings(shield, [armedHttpError('POST', PLACEHOLDER_BULK, 400)])).toEqual([]);
+	});
+
 	test('one answer that a person is already in the organization leaves that row out', async ({
 		page,
 		fixture,

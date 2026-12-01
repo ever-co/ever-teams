@@ -947,6 +947,53 @@ test('6 Planned: the served plan and its figures, then no plan at all', async ({
 	await expect(noPlan.getByRole('tab', { name: /^Outstanding/ })).toHaveAttribute('aria-selected', 'true');
 });
 
+test('the empty Future plan view survives reload and Today restores the member’s plan', async ({
+	app,
+	fixture,
+	page
+}) => {
+	const planDate = '2026-03-17';
+	await page.clock.setFixedTime(new Date(`${planDate}T12:00:00`));
+	await app(`/profile/${fixture.ids.user}`, { scenario: { manager: true, planDate } });
+
+	const main = page.getByRole('main');
+	const planned = page.getByRole('tab', { name: /^Planned/ }).first();
+	const views = main.getByRole('tablist', { name: 'Plans to show' });
+	const today = views.getByRole('tab', { name: /^Today/ });
+	const future = views.getByRole('tab', { name: /^Future/ });
+	const plannedTime = main.getByRole('button', { name: 'Planned time: 8h 0m', exact: true });
+	const empty = main.getByText('No task planned', { exact: true });
+	await planned.click();
+	await today.click();
+	await expect(plannedTime).toBeVisible();
+	await future.click();
+	await expect(future).toHaveAttribute('aria-selected', 'true');
+	await expect(empty).toBeVisible();
+	await expect(plannedTime).toHaveCount(0);
+
+	const assigned = page.getByRole('tab', { name: /^Assigned/ }).first();
+	await assigned.click();
+	await expect(assigned).toHaveAttribute('aria-selected', 'true');
+	const mark = (await mockRequests()).length;
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await planned.click();
+	await expect(future).toHaveAttribute('aria-selected', 'true');
+	await expect(empty).toBeVisible();
+	const employeePlans = `/api/daily-plan/employee/${fixture.ids.employee}`;
+	await expect
+		.poll(async () =>
+			(await mockRequests())
+				.slice(mark)
+				.some((call) => call.method === 'GET' && call.path === employeePlans && call.status === 200)
+		)
+		.toBe(true);
+
+	await today.click();
+	await expect(today).toHaveAttribute('aria-selected', 'true');
+	await expect(plannedTime).toBeVisible();
+	await expect(empty).toHaveCount(0);
+});
+
 // 7 — Stats: the yearly read and what the served day prints for a reader.
 test('7 Stats: the calendar read with includeDaily, and what its day and months print', async ({ app, fixture }) => {
 	const page = await app(`/profile/${fixture.ids.user}`, OWN);

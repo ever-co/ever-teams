@@ -2450,4 +2450,47 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		await expect(groupRow(page, GROUP_TASK_TITLE, 2)).toHaveCount(1, { timeout: 20_000 });
 		expect(api.reads(LOGS_PATH).length - readsBefore, 'the card click re-read the period it already had').toBe(0);
 	});
+
+	test('11 · canceling a duplicate time entry discards its notes when reopened from the same row', async ({
+		page,
+		fixture
+	}) => {
+		const weeks = servedWeeks();
+		const state = newStore(fixture, weeks);
+		const api = await serveTimesheetApi(page, state);
+		await dialogFooterViewport(page);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, weeks.shown);
+		await openListView(page);
+
+		const source = rowByTotal(page, 1_800);
+		await expect(source).toHaveCount(1, { timeout: 20_000 });
+		const originalIds = state.logs.map((log) => log.id);
+		const writesBefore = api.writes().length;
+		await page.clock.setFixedTime(atOn(zoneTodayKeyOf(LANE_TIME_ZONE), 0, 45));
+		await openRowMenu(page, source);
+		await pickMenuItem(page, REA.DUPLICATE);
+		const draft = await openAddTimeDialog(page);
+		const notes = draft.getByRole('textbox', { name: ADD_TIME_NOTES_ARIA });
+		const discarded = 'Notes for a canceled duplicate';
+		await notes.fill(discarded);
+		await expect(notes).toHaveValue(discarded);
+		await clickDialogButton(draft.getByRole('button', { name: C.CANCEL, exact: true }));
+		await expect.poll(() => dialogCount(page, C.ADD_TIME_ENTRY), { timeout: 20_000 }).toBe(0);
+		await expect(source).toBeVisible();
+
+		await openRowMenu(page, source);
+		await pickMenuItem(page, REA.DUPLICATE);
+		const reopened = await openAddTimeDialog(page);
+		await expect(reopened.getByRole('textbox', { name: ADD_TIME_NOTES_ARIA })).toHaveValue('');
+		const pickers = reopened.locator('[data-slot=select-trigger][role=combobox]');
+		await expect(pickers.nth(0)).toContainText(fixture.names.task);
+		await expect(pickers.nth(1)).toContainText(fixture.names.user);
+		await reopened.locator('[data-slot=accordion-trigger]').click();
+		await expect(reopened.locator(`input[placeholder='${ADD_TIME_DURATION_PLACEHOLDER}']`)).toHaveValue(
+			durationOf(1_800)
+		);
+		expect(api.writes().slice(writesBefore)).toEqual([]);
+		expect(state.logs.map((log) => log.id)).toEqual(originalIds);
+	});
 });
