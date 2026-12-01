@@ -1852,4 +1852,38 @@ test.describe('lane-a · Settings › Team › General', () => {
 		report('18 avatar writes', served.writesSince(mark));
 		expect(consoleFindings(shield)).toEqual([]);
 	});
+
+	test('19 canceling a team transfer clears the selected manager when the dialog reopens', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const { ids, names } = fixture;
+		const store = newStore(ids, names, {
+			members: rosterOf(ids, names, 'EMPLOYEE', { selfIsManager: true, teammateIsManager: true })
+		});
+		const served = await serveStore(page, ids, store);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const transfer = dangerButton(page, S.TRANSFER_ACTION);
+		await expect(transfer).toBeEnabled({ timeout: 45_000 });
+
+		const mark = served.calls.length;
+		await transfer.click();
+		const dialog = page.getByRole('dialog');
+		const picker = dialog.getByRole('combobox');
+		const confirm = dialog.getByRole('button', { name: S.TRANSFER_ACTION, exact: true });
+		await openSelect(picker);
+		await pickOption(page, names.teammate);
+		await expect(picker).toHaveText(names.teammate);
+		await expect(confirm).toBeEnabled();
+		await dialog.getByRole('button', { name: C.CANCEL, exact: true }).click();
+		await expect(dialog).toBeHidden();
+
+		await transfer.click();
+		await expect(dialog).toBeVisible();
+		await expect(picker).toHaveText(S.TRANSFER_PICK_PLACEHOLDER);
+		await expect(confirm).toBeDisabled();
+		expect(served.writesSince(mark)).toEqual([]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
 });

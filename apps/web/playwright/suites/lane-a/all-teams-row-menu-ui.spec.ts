@@ -1205,3 +1205,47 @@ test('while the team list read is held: the page is the cards skeleton, with no 
 	/* Once the list is answered the same page is the team groups it serves. */
 	await expect(page.locator('[data-slot="accordion-item"]')).toHaveCount(teams.length, { timeout: 30_000 });
 });
+
+test('promoting a shared member in Beta leaves their Alpha role unchanged after reload', async ({ page, fixture }) => {
+	const { ids, teams, tasks, manager, paused, beta } = await managedTeams(fixture);
+	const [alphaTeam, betaTeam] = teams;
+	const sharedMember = alphaTeam.members.find((member) => member.employeeId === paused.id);
+	if (!sharedMember) throw new Error('Expected the shared member in Alpha');
+	betaTeam.members.push({ ...sharedMember, id: memberRowId('b', 3), organizationTeamId: ids.teamB });
+
+	const harness = await serveTeamsAndTasks(page, teams, tasks);
+	await signInAndVisit(page, fixture, ALL_TEAMS_PATH);
+	await openRowMenu(page, TEAM_BETA, PAUSED_NAME);
+	harness.resetCalls();
+	await menuItem(page, EN.common.MAKE_A_MANAGER).click();
+	const write = await harness.waitForCall('PUT', teamsDetailRoute(ids.teamB));
+	expect(write.body?.id).toBe(ids.teamB);
+	expect(write.body?.memberIds).toEqual([manager.id, beta.id, paused.id]);
+	expect(write.body?.managerIds).toEqual([manager.id, paused.id]);
+	await expect(menuPanels(page)).toHaveCount(0);
+	await openRowMenu(page, TEAM_BETA, PAUSED_NAME);
+	await expect(menuItem(page, EN.common.UNMAKE_A_MANAGER)).toBeVisible();
+	await closeMenu(page);
+
+	const beforeReload = harness.calls().length;
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect
+		.poll(
+			() =>
+				harness
+					.calls()
+					.slice(beforeReload)
+					.some((call) => call.method === 'GET' && call.path === TEAMS_LIST_ROUTE),
+			{ timeout: 30_000 }
+		)
+		.toBe(true);
+
+	await openRowMenu(page, TEAM_ALPHA, PAUSED_NAME);
+	await expect(menuItem(page, EN.common.MAKE_A_MANAGER)).toBeVisible();
+	await expect(menuItem(page, EN.common.UNMAKE_A_MANAGER)).toHaveCount(0);
+	await closeMenu(page);
+	await openRowMenu(page, TEAM_BETA, PAUSED_NAME);
+	await expect(menuItem(page, EN.common.UNMAKE_A_MANAGER)).toBeVisible();
+	await expect(menuItem(page, EN.common.MAKE_A_MANAGER)).toHaveCount(0);
+	expect(harness.calls().filter((call) => call.method !== 'GET')).toEqual([write]);
+});

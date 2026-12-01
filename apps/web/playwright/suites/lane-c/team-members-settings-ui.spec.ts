@@ -1489,8 +1489,10 @@ test('11. the rate editor of a member: what it sends and what it refuses first',
 	const againBilling = again.getByRole('textbox', { name: R.BILLING_RATE });
 	await expect(againBilling, 'the saved rate is what the editor opens on').toHaveValue('60');
 	await againBilling.fill('70', { timeout: 15_000 });
+	t.resetCalls();
 	await again.getByRole('button', { name: EN.common.SAVE, exact: true }).click({ timeout: 15_000 });
-	await t.waitForCall('PUT', employeePath);
+	const refusedWrite = await t.waitForCall('PUT', employeePath);
+	expect(refusedWrite.body).toMatchObject({ billRateValue: 70 });
 	await expect(again.getByRole('alert')).toHaveText(EN.toasts.REASONS.INVALID);
 	await again.getByRole('button', { name: EN.common.CANCEL, exact: true }).click({ timeout: 15_000 });
 	await expect(memberRow(page, person.name)).toContainText(rateText(60));
@@ -1836,4 +1838,63 @@ test('15. two members made managers one after the other, the first answer held',
 
 	report('two writes console', { errors: shield.consoleErrors() });
 	expect(consoleFindings(shield), `console: ${JSON.stringify(shield.consoleErrors())}`).toEqual([]);
+});
+
+test('16. canceling a billing rate edit and saving a weekly limit keeps only the limit after reload', async ({
+	page,
+	app,
+	fixture
+}) => {
+	const t = await serveTeam(page, fixture, { rosterSize: 9 });
+	await app(PAGE_PATH, { scenario: MANAGER_SCENARIO });
+	const person = t.people()[5];
+	const original = t.members()[5].employee;
+	const form = page.getByRole('form', { name: fillRate('EDIT_RATE_OF', { name: person.name }) });
+	const billing = form.getByRole('textbox', { name: R.BILLING_RATE });
+	const weekly = form.getByRole('textbox', { name: R.WEEKLY_LIMIT });
+	const openEditor = async () => {
+		await openRowMenu(page, person.name);
+		await page.getByRole('menuitem', { name: R.EDIT_RATE, exact: true }).click();
+	};
+
+	await openEditor();
+	await expect(billing).toHaveValue(String(original.billRateValue));
+	await billing.fill('46');
+	await billing.press('Escape');
+	await expect(form).toHaveCount(0);
+	await openEditor();
+	await expect(billing).toHaveValue(String(original.billRateValue));
+	await expect(weekly).toHaveValue(String(original.reWeeklyLimit));
+	expect(
+		t.calls.filter((call) => call.method !== 'GET'),
+		'Escape sent no writes'
+	).toEqual([]);
+
+	const newLimit = 32;
+	await weekly.fill(String(newLimit));
+	await form.getByRole('button', { name: EN.common.SAVE, exact: true }).click();
+	const write = await t.waitForCall('PUT', `/api/employee/${person.employeeId}`);
+	expect(write.body).toEqual({
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		reWeeklyLimit: newLimit
+	});
+	await expect(form).toHaveCount(0);
+
+	const [roster] = await Promise.all([
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === '/api/organization-team'
+			);
+		}),
+		page.reload({ waitUntil: 'domcontentloaded' })
+	]);
+	expect(roster.status()).toBe(200);
+	await openEditor();
+	await expect(weekly).toHaveValue(String(newLimit));
+	await expect(billing).toHaveValue(String(original.billRateValue));
+	expect(t.calls.filter((call) => call.method !== 'GET')).toEqual([write]);
 });
