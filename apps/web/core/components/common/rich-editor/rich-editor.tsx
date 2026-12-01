@@ -403,7 +403,18 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(function
 				collaboration,
 				extraExtensions: hostExtensions
 			}),
-		[aiEnabled, characterLimit, collaboration, hasMentions, hostExtensions, images, pickImage, resolvedPlaceholder, slashCopy, t]
+		[
+			aiEnabled,
+			characterLimit,
+			collaboration,
+			hasMentions,
+			hostExtensions,
+			images,
+			pickImage,
+			resolvedPlaceholder,
+			slashCopy,
+			t
+		]
 	);
 
 	const handleKeyDown = useCallback((_view: EditorView, event: KeyboardEvent) => {
@@ -525,7 +536,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(function
 	}, [collaboration, editor, value]);
 
 	useEffect(() => {
-		// Changing editability must not mark the host's document as edited.
+		// Enabling or disabling the editor must not mark the document as edited.
 		editor?.setEditable(!disabled, false);
 	}, [editor, disabled]);
 
