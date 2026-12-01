@@ -1219,6 +1219,56 @@ test.describe('time import settings ui', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('importing another file starts a fresh report and saves only its new entry', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const served = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+		const section = page.locator('#time-import');
+		const reportHeading = section.getByRole('heading', { name: msg('timeImport.REPORT_TITLE'), exact: true });
+		await pickFile(page, 'first.csv', Buffer.from(GOOD_CSV));
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ACTION', { count: 2 }), exact: true }).click();
+		await expect(reportHeading).toBeVisible({ timeout: 30_000 });
+		expect(served.posts.map((post) => post.body.description)).toEqual(['Pairing', 'Standup']);
+
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ANOTHER'), exact: true }).click();
+		await expect(section.locator('input[type=file]')).toBeVisible();
+		const secondRow = '2026-11-04,09:00,10:30,,Fixture Project,Fixture active task,Fresh notes,yes,';
+		const secondFile = ['date,start time,end time,duration,project,task,notes,billable,member email', secondRow];
+		await pickFile(page, 'new-entry.csv', Buffer.from(secondFile.join('\n')));
+		await expect(section).toContainText(
+			msg('timeImport.PREVIEW_DESCRIPTION', { fileName: 'new-entry.csv', count: 1 })
+		);
+		await expect(section).toContainText('Fresh notes');
+		await expect(section).not.toContainText('Pairing');
+		await expect(section).not.toContainText('Standup');
+		expect(served.posts).toHaveLength(2);
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ACTION', { count: 1 }), exact: true }).click();
+
+		await expect(reportHeading).toBeVisible({ timeout: 30_000 });
+		await expect(section).toContainText(msg('timeImport.DONE_TITLE', { count: 1 }));
+		await expect(section).toContainText(msg('timeImport.DONE_DESCRIPTION', { duration: '1h 30m' }));
+		expect(served.posts.map((post) => post.body.description)).toEqual(['Pairing', 'Standup', 'Fresh notes']);
+		expect(served.posts[2]).toMatchObject({
+			status: 201,
+			body: {
+				employeeId: fixture.ids.employee,
+				projectId: fixture.ids.project,
+				taskId: fixture.ids.task,
+				startedAt: '2026-11-04T08:00:00.000Z',
+				stoppedAt: '2026-11-04T09:30:00.000Z'
+			}
+		});
+		const download = await downloadOf(
+			page,
+			section.getByRole('button', { name: msg('timeImport.DOWNLOAD_REPORT') })
+		);
+		expect(csvLines(download.text).slice(1)).toEqual([`2,${secondRow},Saved,`]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
 	test('a row that overlaps recorded time is left out and never sent', async ({ page, fixture, shield }) => {
 		const served = await serveTimeImport(
 			page,
