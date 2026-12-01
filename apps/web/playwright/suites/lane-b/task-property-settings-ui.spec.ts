@@ -1450,6 +1450,45 @@ test.describe('lane-b · issue types: the Default section', () => {
 		expect(shield.pageErrors(), 'Make default threw in the page').toEqual([]);
 	});
 
+	test('choosing a new default clears both former issue types and survives reload', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const rows = servedRows(fixture, [BUG, { ...STORY, isDefault: true }, CUSTOM]);
+		const harness = await serveTaskPropertyList(page, spec, fixture, rows);
+		await openPropertyPage(page, fixture, spec.path);
+		await expect(chipOf(page, BUG.id, copy.defaultChip)).toBeVisible();
+		await expect(chipOf(page, STORY.id, copy.defaultChip)).toBeVisible();
+
+		await page.getByRole('button', { name: copy.defaultTrigger(BUG.name), exact: true }).click();
+		await page.getByRole('menuitem', { name: CUSTOM.name }).click();
+		await expect(defaultAnnounceOf(page)).toHaveText(copy.announceDefault(CUSTOM.name));
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(page.locator('[data-property-row]')).toHaveCount(3);
+		await expect(chipOf(page, CUSTOM.id, copy.defaultChip)).toBeVisible();
+		await expect(chipOf(page, BUG.id, copy.defaultChip)).toHaveCount(0);
+		await expect(chipOf(page, STORY.id, copy.defaultChip)).toHaveCount(0);
+		await page.getByRole('button', { name: copy.defaultTrigger(CUSTOM.name), exact: true }).click();
+		const selected = page.getByRole('menuitem').filter({ hasText: LOCALE.common.SELECTED! });
+		await expect(selected).toHaveCount(1);
+		await expect(selected).toContainText(CUSTOM.name);
+
+		expect(harness.puts).toHaveLength(3);
+		expect(harness.puts[0]).toMatchObject({
+			method: 'PUT',
+			path: `/api/issue-types/${CUSTOM.id}`,
+			body: { id: CUSTOM.id, isDefault: true }
+		});
+		for (const { id } of [BUG, STORY]) {
+			const clearing = harness.puts.slice(1).find((write) => write.path === `/api/issue-types/${id}`);
+			expect(clearing).toMatchObject({ method: 'PUT', body: { id, isDefault: false } });
+		}
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	test('the Default picker lists every type, marks the current one, and Make default from it sends the same two PUTs', async ({
 		page,
 		fixture,
