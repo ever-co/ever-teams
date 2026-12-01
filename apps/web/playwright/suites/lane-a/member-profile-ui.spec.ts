@@ -436,9 +436,14 @@ test('1 own profile: the band as printed, the tabs and which one is selected, an
 	expect(figureText).toContain('Today 0h 0m');
 	expect(figureText).toContain('This month 3h 0m');
 	expect(figureText).toContain('Active days 3');
-	// `Last active` prints the served day (`useLastActiveLabel`, user-profile-detail.tsx:384-400); the served day is
-	// the first day of the month the read asked for, so only its shape is pinned here, never today's date.
-	expect(figureText).toMatch(/Last active [A-Z][a-z]{2} \d{1,2}$/);
+	// The mock serves the first day of the current UTC month. The first two days have relative labels.
+	const utcToday = new Date();
+	const utcMonth = utcToday.toISOString().slice(0, 7);
+	const monthStart = new Date(`${utcMonth}-01T00:00:00Z`);
+	const lastActive =
+		['Today', 'Yesterday'][utcToday.getUTCDate() - 1] ??
+		new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(monthStart);
+	expect(figureText).toContain(`Last active ${lastActive}`);
 	// The figures strip is a list, not a region (metric-strip.tsx:165-205).
 	await expect(page.getByRole('region', { name: 'Time figures' })).toHaveCount(0);
 
@@ -503,7 +508,6 @@ test('1 own profile: the band as printed, the tabs and which one is selected, an
 	console.log(`[profile] MEASURE summaryRead ${JSON.stringify(summaryReads)}`);
 	expect(summaryReads).toHaveLength(1);
 	// The summary is the current month in the profile's own zone (UTC), half-open (use-profile-activity.test.tsx:157-171).
-	const utcMonth = new Date().toISOString().slice(0, 7);
 	console.log(`[profile] MEASURE utcMonthStart ${JSON.stringify(`${utcMonth}-01`)}`);
 	expect(summaryReads[0]).toContain('includeDaily=false');
 	expect(summaryReads[0]).toContain(`employeeId=${fixture.ids.employee}`);
@@ -954,7 +958,9 @@ test('the empty Future plan view survives reload and Today restores the memberâ€
 }) => {
 	const planDate = '2026-03-17';
 	await page.clock.setFixedTime(new Date(`${planDate}T12:00:00`));
-	await app(`/profile/${fixture.ids.user}`, { scenario: { manager: true, planDate } });
+	// The fixed browser clock also replaces the Performance API used by the shell readiness helper.
+	await app(`/profile/${fixture.ids.user}`, { scenario: { manager: true, planDate }, requireShell: false });
+	await expect(page.getByRole('heading', { level: 1, name: fixture.names.user, exact: true })).toBeVisible();
 
 	const main = page.getByRole('main');
 	const planned = page.getByRole('tab', { name: /^Planned/ }).first();
