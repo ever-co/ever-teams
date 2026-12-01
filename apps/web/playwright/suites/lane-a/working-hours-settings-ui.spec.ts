@@ -1458,6 +1458,41 @@ test.describe('lane-a · Settings › Personal › Working hours: what the page 
 		expect(consoleFindings(shield), 'the page logged a console error while it complained').toEqual([]);
 	});
 
+	test('repairing overlapping Monday hours restores the daily total after reload', async ({ page, fixture }) => {
+		await signInAndVisit(page, fixture, PAGE);
+		await seedWeek(
+			page,
+			storageKeyOf(fixture.ids.user),
+			week([
+				{
+					day: 'monday',
+					isWorking: true,
+					slots: [
+						{ id: 'm1', start: '09:00', end: '12:00' },
+						{ id: 'm2', start: '11:00', end: '14:00' }
+					]
+				}
+			])
+		);
+		await reloadWeek(page);
+		await expect.poll(() => rowAlertTexts(page, 0)).toEqual([T.RANGE_OVERLAP]);
+		expect((await readWeek(page)).rows[0].duration).toBe(hoursLabel(3 * 3600));
+		const secondEnd = endField(page, DAY_ORDER[0], 2);
+		await expect(secondEnd).toHaveAttribute('aria-invalid', 'true');
+
+		const secondStart = startField(page, DAY_ORDER[0], 2);
+		await secondStart.fill('12:00 PM');
+		await expect.poll(() => rowAlertTexts(page, 0)).toEqual([]);
+		expect((await readWeek(page)).rows[0].duration).toBe(hoursLabel(5 * 3600));
+
+		await reloadWeek(page);
+		await expect.poll(() => rowFieldValues(page, 0)).toEqual(rangeFields(['09:00', '12:00', '12:00', '14:00']));
+		const monday = (await readWeek(page)).rows[0];
+		expect(monday.duration).toBe(hoursLabel(5 * 3600));
+		expect(monday.alerts).toEqual([]);
+		await expect(secondEnd).not.toHaveAttribute('aria-invalid', 'true');
+	});
+
 	// ---------------------------------- 8. Copy Monday to weekdays
 
 	test('8 · Copy Monday to weekdays: Tue to Fri take Monday, including whether it is a working day, and the weekend does not', async ({
