@@ -131,8 +131,7 @@ import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
  * 1. **Two zones on one page.** The page's own read sends `timeZone=<profile zone>` and its `startDate` / `endDate`
  *    are that zone's day bounds (`2026-11-23T00:00:00.000Z` … `2026-11-29T23:59:59.999Z`, `-probe-3.log` R2), while
  *    every clock it prints is the browser's zone ("09:00 AM – 11:00 AM" for a log served at `…T08:00:00.000Z`, same
- *    line) — and the sheet's write-time lookup sends the **browser** zone instead (`startDate 2026-11-22T23:00:00.000Z`,
- *    `timeZone Europe/Madrid`, `-probe-4.log` D6 readsAfterWrite).
+ *    line). The sheet also uses the profile zone to read saved time before a write, scoped to the edited member.
  * 2. **Approve and reject are offered for other members' logs only.** With the fixture manager's role the quick
  *    Approve / Reject appeared on the teammate's PENDING row and not on the reader's own (`-probe-3.log` R2 rowButtons,
  *    R3: the own row's menu has `Continue, Duplicate, Edit, Billable, Delete` and **no** Change status, the teammate's
@@ -2709,10 +2708,7 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		);
 		report('sheet toasts', writesToast);
 		expect(writesToast, 'the sheet said something about its write').toEqual([]);
-		// The write reads the saved logs under the **browser's** zone while the page's own reads name the profile's
-		// (`readSavedMemberLogs`, `use-sheet-editing.ts:184-200`), so the browser-zone read is picked by its zone, not by
-		// position (finding 1).
-		const browserZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+		// The sheet reads the member's saved time in their profile zone before posting the edit.
 		report(
 			'sheet calls after the write',
 			api.calls.slice(callsBeforeWrite).map((call) => ({
@@ -2722,13 +2718,14 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 				employeeIds: queryValuesOf(call.search, 'employeeIds')
 			}))
 		);
+		const writeIndex = api.calls.indexOf(write);
+		expect(writeIndex).toBeGreaterThan(callsBeforeWrite);
 		const savedRead = api.calls
-			.slice(callsBeforeWrite)
-			.find(
-				(call) => call.method === 'GET' && call.path === LOGS_PATH && call.params['timeZone'] === browserZone
-			);
+			.slice(callsBeforeWrite, writeIndex)
+			.filter((call) => call.method === 'GET' && call.path === LOGS_PATH)
+			.at(-1);
 		report('sheet write-time read', savedRead?.params);
-		expect(savedRead, `no read named the browser zone ${browserZone}`).toBeTruthy();
+		expect(savedRead?.params.timeZone).toBe('UTC');
 		expect(
 			queryValuesOf(savedRead?.search ?? '', 'employeeIds'),
 			'the write-time read did not name this member'
