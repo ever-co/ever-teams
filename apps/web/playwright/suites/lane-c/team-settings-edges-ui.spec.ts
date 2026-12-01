@@ -1940,9 +1940,9 @@ test('14. retrying a refused revoke removes only that invitation after reload', 
 	await expect(pendingRows(dialog)).toHaveCount(1);
 	await expect(pendingRows(dialog)).toContainText(remaining.email);
 
-	await page.reload({ waitUntil: 'commit' });
 	// The members page and the dialog share the invitation query. Either can load the new document's list.
 	const reloadMark = h.calls.length;
+	await page.reload({ waitUntil: 'commit' });
 	await expect(membersSection(page).locator('li')).toHaveCount(PEOPLE.length, { timeout: 45_000 });
 	const reopened = await openInviteDialog(page);
 	const freshRead = await h.callAfter(reloadMark, 'GET', '/api/invite');
