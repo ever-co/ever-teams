@@ -47,17 +47,12 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * answering `OPTIONS` with 204 (the pattern of `suites/lane-a/api-tokens-settings-ui.spec.ts:221-345`): the time logs
  * (the mock answers `[]` unless `scenario.timeLogs` is set, `mock-gauzy-server.mjs:798-801`), the billed (kept-rates)
  * read, the project rates (the mock has no `/api/organization-projects/<id>/rates` handler at all), the time goals and
- * their progress (`/api/time-goals/progress` → `[]` at `:820`). `route.fetch()` is never called, so every served
- * answer is this file's.
+ * their progress (`/api/time-goals/progress` → `[]` at `:820`). These reads are answered from this file's store.
  *
  * ## Time zones
  *
- * The page builds its days and its `timeZone` param from `getDefaultTimezone()`
- * (`core/lib/helpers/date-and-time.ts:313` = `Intl.DateTimeFormat().resolvedOptions().timeZone`), reached at
- * `use-my-week-page.ts:105`; `localDayKeyOf` (`core/lib/utils/dashboard-export.ts:90-95`) and the printed clocks are
- * local too. **The browser's zone is the zone of this page's days**, and the mock organization's own `timeZone: 'UTC'`
- * (`mock-gauzy-server.mjs:795`) is never used here — test 10 pins the read's `timeZone` against the zone read from the
- * page. The lane's config sets no `timezoneId` (`playwright/playwright.lane.config.ts:45-55`), so the browser runs in
+ * My Week counts days in the profile's time zone or falls back to the browser. These cases exercise that fallback:
+ * the mock's user response carries a null profile zone, and test 10 compares the API zone with the browser's zone. The lane's config sets no `timezoneId` (`playwright/playwright.lane.config.ts:45-55`), so the browser runs in
  * the machine's zone and the served instants and the expected labels come from the same clock. Every date here is
  * calendar arithmetic (`setDate`), never ± 24 h, and no test pins today's date.
  *
@@ -386,12 +381,22 @@ type Script = {
 };
 
 /**
- * Store-backed: every answer is the current store, `route.fetch()` is never called, and `OPTIONS` answers 204 with the
+ * The week data comes from the current store, and `OPTIONS` answers 204 with the
  * mock's CORS headers (a page on `localhost:3031` talking to `127.0.0.1:3992` throws an answer away without them).
  */
 async function serveMyWeek(page: Page, script: Script) {
 	const calls: ServedCall[] = [];
 	const json = { ...CORS_HEADERS, 'content-type': 'application/json' };
+
+	await page.route(
+		(url) => url.origin === new URL(MOCK_ORIGIN).origin && url.pathname === '/api/user/me',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const profile = await response.json();
+			return route.fulfill({ response, json: { ...profile, timeZone: null } });
+		}
+	);
 
 	await page.route(
 		(url) =>

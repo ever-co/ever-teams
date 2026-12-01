@@ -922,8 +922,12 @@ test('6 Planned: the served plan and its figures, then no plan at all', async ({
 	expect(aria).toContain('Blocks');
 	// The Planned sub-tabs and their views (user-profile-plans.tsx:379-427); the labels below are the strings the run printed.
 	expect(aria).toContain('Planned time: 8h 0m');
-	expect(aria).toContain('Estimate: 1h');
-	expect(await mainText(page)).toContain('This tab shows all your planned tasks');
+	await expect(page.getByRole('main').getByRole('button', { name: 'Estimate: 1h', exact: true })).toBeVisible();
+	await page
+		.getByRole('tab', { name: /^Planned/ })
+		.first()
+		.hover();
+	await expect(page.getByText('This tab shows all your planned tasks', { exact: true })).toBeVisible();
 	const planReads = await readsTo('/api/daily-plan');
 	console.log(`[profile] MEASURE planReads ${JSON.stringify(planReads)}`);
 	expect(planReads.some((line) => line.includes(`/api/daily-plan/employee/${fixture.ids.employee}`))).toBe(true);
@@ -1038,10 +1042,15 @@ test('7 Stats: the calendar read with includeDaily, and what its day and months 
 	const monthRows = await textsOf(page.locator('main ul[aria-label] li'));
 	console.log(`[profile] MEASURE months ${JSON.stringify({ monthLabel, monthRows })}`);
 	expect(monthLabel).toContain(`Tracked time per month in ${year}`);
-	expect(monthRows[0]).toContain('1h 0m');
-	expect(monthRows[0]).toContain('1 active day');
-	expect(monthRows[1]).toContain('0h 0m');
-	expect(monthRows[monthRows.length - 1]).toContain('–');
+	expect(monthRows).toHaveLength(12);
+	const currentMonth = new Date().getUTCMonth();
+	for (const [month, row] of monthRows.entries()) {
+		const name = new Intl.DateTimeFormat('en', { month: 'long', timeZone: 'UTC' }).format(
+			Date.UTC(Number(year), month)
+		);
+		const figures = month === 0 ? '1h 0m 1 active day' : '0h 0m 0 active days';
+		expect(row).toBe(`${name} ${month > currentMonth ? '– –' : figures}`);
+	}
 
 	const tableText = flat(await page.locator('main table').first().innerText());
 	console.log(`[profile] MEASURE srOnlyTable ${JSON.stringify(tableText)}`);
