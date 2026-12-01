@@ -2603,4 +2603,51 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		await expect(backCells).toEqual(savedCells);
 		expect(consoleFindings(shield)).toEqual([]);
 	});
+
+	test('15 · canceling invoice confirmation keeps the discount, resets the recipient and saves the revised total', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const store = await serveNewInvoice(page, baseScript());
+		await signInAndVisit(page, fixture, `${NEW_PATH}?client=${CLIENT_A}`, { scenario: FULL_SET });
+		await expect(saveButton(page)).toBeVisible({ timeout: 30_000 });
+		const discount = fieldInput(page, NEW.adjustments.DISCOUNT);
+		await discount.fill(String(DISCOUNT_PERCENT));
+		await saveButton(page).click();
+
+		const recipient = dialog(page).getByLabel(T.send.RECIPIENT, { exact: true });
+		await expect(recipient).toHaveValue(CLIENT_A_EMAIL);
+		await recipient.fill(RECIPIENT_TEXT);
+		await expect(recipient).toHaveValue(RECIPIENT_TEXT);
+		await dialog(page).getByRole('button', { name: EN.common.CANCEL, exact: true }).click();
+		await expect(dialog(page)).toHaveCount(0);
+		await expect(discount).toHaveValue(String(DISCOUNT_PERCENT));
+		expect(store.writesOf()).toEqual([]);
+
+		await fieldInput(page, NEW.adjustments.TAX).fill(String(TAX_PERCENT));
+		await saveButton(page).click();
+		await expect(dialog(page)).toBeVisible();
+		await expect(recipient).toHaveValue(CLIENT_A_EMAIL);
+		const revisedLines = messageOf(NEW.confirm.LINES, {
+			count: 3,
+			hours: hoursText(HOURS_TOTAL),
+			total: money(TOTAL)
+		});
+		await expect(dialog(page).getByText(revisedLines, { exact: true })).toBeVisible();
+		await dialog(page).getByRole('button', { name: NEW.SAVE, exact: true }).click();
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href, { timeout: 30_000 });
+		const card = page.getByRole('listitem').filter({ hasText: filled(T.NUMBER, { number: NUMBER }) });
+		await expect(card).toContainText(money(TOTAL), { timeout: 30_000 });
+		expect(store.writesOf().map((call) => `${call.method} ${call.path}`)).toEqual(['POST /invoices']);
+		expect(store.created()).toEqual([
+			expect.objectContaining({
+				status: 'DRAFT',
+				discountValue: DISCOUNT_PERCENT,
+				tax: TAX_PERCENT,
+				totalValue: TOTAL
+			})
+		]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
 });
