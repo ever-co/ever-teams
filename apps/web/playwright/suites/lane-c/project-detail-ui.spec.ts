@@ -1871,6 +1871,7 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		await editor.press('Escape');
 		await expect(edit).toBeVisible();
 		await expect(editor).toHaveCount(0);
+		await expect(section.getByText('Probe description', { exact: true })).toBeVisible();
 		expect(harness.writesAfter(beforeEdit)).toEqual([]);
 	});
 });
