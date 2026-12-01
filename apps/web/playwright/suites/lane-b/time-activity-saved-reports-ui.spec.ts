@@ -1909,3 +1909,39 @@ test('22 a list answer that is not a list: the same error state, no page error',
 		await served.unroute();
 	}
 });
+
+test('23 reopening a saved report restores the updated Member grouping', async ({ page, fixture }) => {
+	const id = 'monthly-hours';
+	const name = 'Monthly hours';
+	const { DATE, MEMBER } = EN.dashboard.timeActivity.grouping;
+	const served = await bootServed(page, fixture, { reports: [reportOf(id, name, { periodRule: 'lastMonth' })] });
+	await openReport(page, name);
+	await expect(groupingTab(page, DATE)).toHaveAttribute('aria-selected', 'true');
+	await pickGrouping(page, MEMBER);
+	await openMenu(page);
+	await menuItem(page, T.UPDATE).click();
+	await expect(page.getByText(filled('UPDATED', { name }), { exact: true }).first()).toBeVisible();
+
+	const path = served.reportPathOf(id);
+	expect(served.bodiesOf('PUT', path)).toEqual([
+		expect.objectContaining({
+			grouping: 'member',
+			periodRule: 'lastMonth',
+			startDate: null,
+			endDate: null,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		})
+	]);
+
+	// The current URL contains groupBy=member. Start a new document without that view before reopening it.
+	const reads = served.countOf('GET', REPORTS_ROUTE);
+	await page.goto(APP_REPORTS_PATH, { waitUntil: 'domcontentloaded' });
+	await expect.poll(() => served.countOf('GET', REPORTS_ROUTE)).toBeGreaterThan(reads);
+	await expect(groupingTab(page, DATE)).toHaveAttribute('aria-selected', 'true');
+	await openReport(page, name);
+	await expect(groupingTab(page, MEMBER)).toHaveAttribute('aria-selected', 'true');
+	await expect(periodGroup(page)).toContainText(C.LAST_MONTH);
+	await expect(page).toHaveURL((url) => url.searchParams.get('report') === id);
+	expect(served.shapes().filter((shape) => !shape.startsWith('GET '))).toEqual([`PUT ${path}`]);
+});

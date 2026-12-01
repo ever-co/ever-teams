@@ -1421,6 +1421,50 @@ test.describe('Apps and URLs dashboard', () => {
 		});
 	});
 
+	test('reloading keeps the Application grouping and clears the selected app tile', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const { reportCalls } = await openPage(page, fixture);
+		const application = page.getByRole('tab', { name: A.VIEW_APPLICATION, exact: true });
+		await application.click();
+		await expect(page.getByRole('table')).toHaveAccessibleName(A.DETAIL_APPLICATION);
+		const tile = mosaicGroup(page).getByRole('button', {
+			name: msg('MOSAIC_TILE_LABEL', { name: 'VS Code', duration: '1h 5m', share: '33%' }),
+			exact: true
+		});
+		await tile.click();
+		await expect(tile).toHaveAttribute('aria-pressed', 'true');
+		await expectTexts(() => chipTexts(page), [`${A.COLUMN_TITLE}:VS Code`]);
+		await expectTexts(() => groupToggles(page), ['VS Code2 days']);
+
+		const mark = reportCalls.length;
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(application).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByRole('table')).toHaveAccessibleName(A.DETAIL_APPLICATION);
+		await expectTexts(
+			() => groupToggles(page),
+			['VS Code2 days', 'Chrome2 days', 'Slack2 days', 'Figma1 day', 'github.com1 day']
+		);
+		await expect(tile).toHaveAttribute('aria-pressed', 'false');
+		await expectTexts(() => chipTexts(page), []);
+		await expectTexts(() => totalsRow(page), [`${titleCount(5)}${memberCount(3)}${projectCount(3)}3h 20m`]);
+		expect(
+			reportCalls
+				.slice(mark)
+				.filter((call) => call.method === 'GET')
+				.map((call) => Object.fromEntries(call.params))
+		).toContainEqual(
+			expect.objectContaining({
+				tenantId: fixture.ids.tenantA,
+				organizationId: fixture.ids.organizationA,
+				groupBy: 'date'
+			})
+		);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
 	/* -------------------------------------------- 6. sorting and expanding ------------------------------------------ */
 
 	test('6 · the sort cycle on both sortable columns, then collapse all and expand all', async ({
