@@ -1317,18 +1317,17 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 			served.calls.filter((call) => call.method === 'GET' && call.path === MY_INVITES_ROUTE).length,
 			'the panel exists because the invitation read answered (`page-component.tsx:127-135`)'
 		).toBeGreaterThanOrEqual(1);
-		const mockInvitations = (await mock.calls('/invite')).map(
-			(request) => `${request.method} ${request.path.split('?')[0]}`
-		);
+		const readMockInvitations = async () =>
+			(await mock.calls('/invite')).map((request) => `${request.method} ${request.path.split('?')[0]}`);
+		await expect
+			.poll(readMockInvitations, { message: 'the mock receives the team invitation read', timeout: 25_000 })
+			.toContain('GET /api/invite');
+		const mockInvitations = await readMockInvitations();
 		report('mock-side invitation reads', mockInvitations);
 		expect(
 			mockInvitations.filter((line) => line.includes('/invite/me')),
 			"the mock was never asked for this person's own invitations: this file answered every one of those reads"
 		).toEqual([]);
-		expect(
-			mockInvitations.filter((line) => !line.includes('/invite/me')).length,
-			"the team's own invitation read (`GET /invite?where[teams][id][0]=…`) is still answered by the mock"
-		).toBeGreaterThanOrEqual(1);
 		expectAllowedHosts(traffic, 'the invitation panel');
 		expect(
 			consoleFindings(shield),
