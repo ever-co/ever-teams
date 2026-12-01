@@ -1874,6 +1874,59 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 		expect(consoleFindings(shield), 'the export test logged a console error').toEqual([]);
 	});
 
+	test('filtering by member exports only that member’s planned and tracked hours', async ({ page, fixture }) => {
+		const manager = fixture.ids.employee;
+		const teammate = fixture.ids.teammateEmployee;
+		const date = dayKey(begunDayOffset());
+		const calls = await serveWeeklyReport(page, {
+			honourIds: true,
+			rows: [
+				{ employeeId: manager, fullName: 'Served Manager', dates: { [date]: 9 * HOUR } },
+				{ employeeId: teammate, fullName: 'Served Teammate', dates: { [date]: 5 * HOUR } }
+			]
+		});
+		await serveDailyPlans(page, [
+			{ date, employeeId: manager, workTimePlanned: 8, status: 'ready' },
+			{ date, employeeId: teammate, workTimePlanned: 4, status: 'ready' }
+		]);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const managerRow = bulletRows(page).filter({ hasText: fixture.names.user });
+		const teammateRow = bulletRows(page).filter({ hasText: fixture.names.teammate });
+		await expect(managerRow).toContainText('9h 0m / 8h');
+		await expect(teammateRow).toContainText('5h 0m / 4h');
+
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: C.MEMBERS, exact: true }).click();
+		await page.getByRole('menuitemcheckbox').filter({ hasText: fixture.names.teammate }).click();
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
+		await settled(() => employeeIdsOf(lastOf(calls)), [teammate]);
+		await expect(managerRow).toHaveCount(0);
+		await expect(bulletRows(page).filter({ hasText: memberCount(1) })).toContainText('5h 0m / 4h');
+		await expect(teammateRow).toBeVisible();
+
+		await exportButton(page).click();
+		const csvEvent = page.waitForEvent('download');
+		await page.getByRole('menuitem', { name: EXPORT.CSV, exact: true }).click();
+		const csv = await csvEvent;
+		const csvPath = await csv.path();
+		if (!csvPath) throw new Error('The filtered report download has no local path');
+		const dataRows = readFileSync(csvPath, 'utf8').split('\r\n').slice(1);
+		expect(dataRows).toEqual([
+			[
+				fixture.names.teammate,
+				date,
+				A.SOURCE_PLANNED,
+				clockHours(4 * HOUR),
+				C.NO,
+				'',
+				clockHours(5 * HOUR),
+				signedClockHours(HOUR),
+				percent(5 * HOUR, 4 * HOUR)
+			].join(',')
+		]);
+	});
+
 	// --------------------------------- 12. a refused read: the notice and its retry
 
 	test('12 · the weekly read answers 500: the notice, what disappears, and the retry', async ({
