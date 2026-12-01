@@ -1561,6 +1561,47 @@ test('the catalog adds its picks in one bulk request', async ({ page, fixture, s
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('a hidden catalog selection survives an empty search and both saved labels reopen as added', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { api, labels } = await openLabelsPage(page, fixture);
+	await browseButtonOf(page).click();
+	const catalog = catalogOf(page);
+	const search = catalog.getByRole('searchbox', { name: copyOf.catalogSearch });
+	await pickCatalogLabels(page, 'Enhancement');
+	await search.fill('a missing catalog label');
+	await expect(catalog.getByText(CATALOG.NO_MATCH!, { exact: true })).toBeVisible();
+	await expect(catalogPickedLineOf(page, 1)).toBeVisible();
+	await search.fill('Frontend');
+	await expect(catalogCheckboxOf(page, 'Enhancement')).toHaveCount(0);
+	await catalogCheckboxOf(page, 'Frontend').click();
+	await expect(catalogPickedLineOf(page, 2)).toBeVisible();
+	await catalogAddButtonOf(page, 2).click();
+	await expect(catalog).toHaveCount(0, { timeout: 30_000 });
+
+	const saved = ['Enhancement', 'Frontend'];
+	const bulk = api.writesOf('POST', TAGS_BULK_ROUTE);
+	expect(bulk).toHaveLength(1);
+	expect((bodyOf(bulk[0]).items as Array<Record<string, unknown>>).slice().sort(byCatalogName)).toEqual(
+		saved.map((name) => catalogItemBody(name, catalogColorOf(name), fixture))
+	);
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => rowLabelsOf(page), { timeout: 30_000 }).toEqual([...printedNames(labels), ...saved]);
+	await browseButtonOf(page).click();
+	for (const name of saved) {
+		const checkbox = catalogCheckboxOf(page, name);
+		await expect(checkbox).toBeChecked();
+		await expect(checkbox).toBeDisabled();
+	}
+	await expect(catalogCheckboxOf(page, 'Backend')).toBeEnabled();
+	await expect(catalogCheckboxOf(page, 'Backend')).not.toBeChecked();
+	expect(api.writes().map(({ method, path }) => [method, path])).toEqual([['POST', TAGS_BULK_ROUTE]]);
+	expect(consoleFindings(shield)).toEqual([]);
+});
+
 test('the catalog when `POST /tags/bulk` is refused 404: one `POST /tags` per label', async ({
 	page,
 	fixture,

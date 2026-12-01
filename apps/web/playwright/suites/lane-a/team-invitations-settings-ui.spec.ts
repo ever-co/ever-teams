@@ -1058,6 +1058,61 @@ test.describe('lane-a · Settings › Team › Members: invitations, requests to
 		expect(consoleFindings(shield), 'nothing but the shell store warning was logged').toEqual([]);
 	});
 
+	test('accepting a join request below the fold keeps its answer after reload', async ({
+		page,
+		app,
+		fixture,
+		shield
+	}) => {
+		const requests = Array.from({ length: 9 }, (_, index) =>
+			servedRequest(fixture.ids, 30 + index, `request${index + 1}@example.test`, {
+				fullName: `Requester ${index + 1}`,
+				createdAt: dayIso(-1 - index)
+			})
+		);
+		const target = requests[8];
+		const neighbor = requests[7];
+		const harness = await serveInvitations(page, fixture.ids, { invitations: [], requests });
+		await app(PAGE_PATH);
+
+		const toggle = section(page, 'requests').locator('button[aria-expanded]');
+		const targetRow = rowNamed(requestRows(page), target.email);
+		await expect(sectionCount(page, 'requests')).toHaveText('9');
+		await expect(requestRows(page)).toHaveCount(8);
+		await expect(targetRow).toHaveCount(0);
+		await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+		await toggle.click();
+		await targetRow
+			.getByRole('button', {
+				name: phrase('settings.members.ACCEPT_REQUEST', { name: target.fullName }),
+				exact: true
+			})
+			.click();
+		const accepted = targetRow.getByText(phrase('settings.members.REQUEST_ACCEPTED'), { exact: true });
+		await expect(accepted).toBeVisible();
+		await expect(sectionCount(page, 'requests')).toHaveText('8');
+
+		const readsBeforeReload = harness.readsOf(JOIN_ROUTE);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect.poll(() => harness.readsOf(JOIN_ROUTE)).toBeGreaterThan(readsBeforeReload);
+		await expect(sectionCount(page, 'requests')).toHaveText('8');
+		await expect(requestRows(page)).toHaveCount(8);
+		await expect(targetRow).toHaveCount(0);
+		await toggle.click();
+		await expect(accepted).toBeVisible();
+		await expect(targetRow.getByRole('button')).toHaveCount(0);
+		await expect(
+			rowNamed(requestRows(page), neighbor.email).getByRole('button', {
+				name: phrase('settings.members.ACCEPT_REQUEST', { name: neighbor.fullName }),
+				exact: true
+			})
+		).toBeEnabled();
+		expect(harness.calls.filter((call) => call.method === 'PUT').map((call) => call.path)).toEqual([
+			`${JOIN_ROUTE}/${target.id}/ACCEPTED`
+		]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
 	test('12 · nobody has asked to join: the empty message and no count', async ({ page, app, fixture, shield }) => {
 		await serveInvitations(page, fixture.ids, { invitations: [], requests: [] });
 		await app(PAGE_PATH);

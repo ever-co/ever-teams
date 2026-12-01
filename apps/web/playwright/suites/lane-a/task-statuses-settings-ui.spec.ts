@@ -1790,3 +1790,66 @@ test('a person who may not write: the hint, no write control, and every row acti
 	report('read only', { rows: (await rowsOf(page)).length, writes: api.writes().length });
 	expect(consoleFindings(shield)).toEqual([]);
 });
+
+test('a refused status rename can be corrected in the same editor and read back after reload', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const statuses = statusesScript(fixture);
+	const script: ServedScript = {
+		statuses: statuses.all,
+		tasks: tasksScript(fixture, statuses),
+		refileOnTemplate: true,
+		editRefusal: { status: 500, message: 'the rename was refused' }
+	};
+	const api = await serveStatuses(page, script);
+	await signInAndVisit(page, fixture, STATUSES_PATH);
+	const id = statuses.signed.id;
+	const path = `${STATUSES_ROUTE}/${id}`;
+	const saveAndReadStatus = async () => {
+		const [response] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.url() === `${MOCK_API_ORIGIN}${path}` && response.request().method() === 'PUT'
+			),
+			saveButtonOf(page).click()
+		]);
+		return response.status();
+	};
+
+	await openEditorOf(page, id);
+	const firstName = 'Awaiting sign off';
+	const correctedName = 'Ready to release';
+	await nameFieldOf(page).fill(firstName);
+	expect(await saveAndReadStatus()).toBe(500);
+	await expect(nameFieldOf(page)).toHaveValue(firstName);
+	expect(api.statuses.find((status) => status.id === id)?.name).toBe(statuses.signed.name);
+
+	delete script.editRefusal;
+	await nameFieldOf(page).fill(correctedName);
+	expect(await saveAndReadStatus()).toBe(200);
+	await expect(editorOf(page)).toHaveCount(0);
+	await expect(labelOf(page, id)).toHaveText(correctedName);
+	expect(api.statuses.find((status) => status.id === id)?.name).toBe(correctedName);
+
+	const [bootstrapResponse] = await Promise.all([
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === BOOTSTRAP_ROUTE &&
+				url.searchParams.get('organizationTeamId') === fixture.ids.teamA &&
+				url.searchParams.get('include')?.split(',').includes('taskStatuses') === true &&
+				response.request().method() === 'GET'
+			);
+		}),
+		page.reload({ waitUntil: 'domcontentloaded' })
+	]);
+	expect(bootstrapResponse.ok()).toBe(true);
+	await expect(labelOf(page, id)).toHaveText(correctedName, { timeout: 30_000 });
+	expect(api.writes().map((call) => [call.method, call.path, call.body?.name])).toEqual([
+		['PUT', path, firstName],
+		['PUT', path, correctedName]
+	]);
+	expect(consoleFindings(shield, [armedRefusal('PUT', path, 500), devMutationLine])).toEqual([]);
+});
