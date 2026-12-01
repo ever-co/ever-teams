@@ -1011,6 +1011,62 @@ test.describe('favorites page UI (lane-c)', () => {
 		expect(consoleFindings(shield, ['[ERROR] [HttpClient] HTTP Error: GET /favorite/employee'])).toEqual([]);
 	});
 
+	test('removing the last starred project leaves the page and sidebar empty after reload', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		await setFavoriteFeatures(page, { docs: true, chat: false });
+		const served = await serveFavorites(page, {
+			favorites: [favRow(FAV_ALPHA, 'OrganizationProject', PROJECT_A, fixture)],
+			projects: servedProjects(fixture),
+			pages: [],
+			otherTasks: [],
+			conversations: [],
+			states: []
+		});
+		await signInAndVisit(page, fixture, '/favorites');
+		const projects = section(page, T.kinds.PROJECT);
+		const nav = sidebar(page);
+		const favorite = nav.getByRole('link', { name: NAME_PROJECT_A });
+		await expect(projects.getByRole('link', { name: NAME_PROJECT_A })).toBeVisible({ timeout: 30_000 });
+		await expect(favorite).toBeVisible({ timeout: 30_000 });
+
+		await projects.getByRole('button', { name: removeNamed(NAME_PROJECT_A) }).click();
+		await expect.poll(() => served.deleteAnswered()).toEqual([FAV_ALPHA]);
+		const empty = page.getByRole('heading', { name: T.EMPTY_TITLE, exact: true });
+		const sidebarEmpty = nav.getByText(T.NONE, { exact: true });
+		await expect(empty).toBeVisible();
+		await expect(sidebarEmpty).toBeVisible();
+
+		// The mutation also refreshes this list. Observe the request from the reloaded document.
+		const [read] = await Promise.all([
+			page
+				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+				.then(() =>
+					page.waitForRequest((request) => {
+						const url = new URL(request.url());
+						return (
+							request.method() === 'GET' &&
+							url.origin === new URL(MOCK_ORIGIN).origin &&
+							url.pathname === '/api/favorite/employee'
+						);
+					})
+				),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		const response = await read.response();
+		expect(response?.status()).toBe(200);
+		expect(await response?.json()).toEqual({ items: [], total: 0 });
+		await expect(empty).toBeVisible({ timeout: 30_000 });
+		await expect(sidebarEmpty).toBeVisible({ timeout: 30_000 });
+		await expect(projects).toHaveCount(0);
+		await expect(favorite).toHaveCount(0);
+		expect(served.callsOf('DELETE', `/api/favorite/${FAV_ALPHA}`)).toHaveLength(1);
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	test('no favourites at all: the empty state, and only the reads a shell needs', async ({
 		page,
 		fixture,
