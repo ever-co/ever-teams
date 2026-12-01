@@ -119,9 +119,6 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *   `makeEmployee`), so the page always prints `myWeek.NO_LIMIT` here. Those states are pinned by
  *   `core/lib/utils/dashboards/my-week.test.ts` (`weeklyLimitSecondsOf`, `myWeekTargetOf`, the verdicts at 25 / 75 /
  *   92.5 / 105 %).
- * - The `RECENT_ENTRY_COUNT = 8` cap and its `myWeek.RECENT_LATEST` meta (`my-week-recent-entries.tsx:132-138`) are not
- *   exercised: a served list longer than eight would leave half of it unasserted. The cap is a constant at
- *   `my-week.ts:32` and no unit test pins it.
  * - `api/page-gate.spec.ts`, `suites/lane-d/page-gate-*.spec.ts` and `suites/mock/routes.spec.ts` already cover the
  *   route and its gate; this file does not repeat them.
  */
@@ -1386,4 +1383,51 @@ test('a reload keeps no period: the page is back on this week and reads it again
 	).toBe(false);
 
 	expect(consoleFindings(shield), 'a reload logs nothing').toEqual([]);
+});
+
+test('switching weeks restores the eight newest entries and the full tracked total', async ({ page, fixture }) => {
+	const lastWeek = localWeek(-1);
+	const hours = [12, 16, 8, 14, 11, 9, 15, 10, 13];
+	const lastWeekLogs = hours.map((hour) =>
+		logOf(fixture, {
+			id: `log-at-${hour}`,
+			taskId: `task-at-${hour}`,
+			taskTitle: `Entry at ${hour}`,
+			date: dayOf(lastWeek, 2, hour),
+			seconds: 20 * 60
+		})
+	);
+	const currentLog = logOf(fixture, {
+		id: 'current-week-log',
+		taskId: fixture.ids.task,
+		taskTitle: fixture.names.task,
+		date: dayOf(localWeek(0), 0, 9),
+		seconds: 30 * 60
+	});
+	const served = await serveMyWeek(page, { logs: [...lastWeekLogs, currentLog] });
+	await signInAndVisit(page, fixture, PAGE);
+
+	const recent = recentOf(page);
+	const titles = recent.getByRole('link');
+	const expectLastWeek = async () => {
+		await expect(weekFigureOf(page)).toHaveText(EN.dashboard.myWeek.TRACKED_LAST_WEEK);
+		await expect(titles).toHaveText([16, 15, 14, 13, 12, 11, 10, 9].map((hour) => `Entry at ${hour}`));
+		await expect(metaOf(recent)).toHaveText(copy('dashboard.myWeek.RECENT_LATEST', { shown: 8, total: 9 }));
+		// The tracked figure includes the oldest entry even though its task is outside the recent list.
+		await expect(summaryOf(page).locator('p > [aria-hidden="true"]')).toHaveText(durationOf(3 * HOUR));
+	};
+
+	await expect(titles).toHaveText([fixture.names.task]);
+	await tabOf(page, EN.common.LAST_WEEK).click();
+	await expectLastWeek();
+	expect(served.weekReads().map((read) => read.params)).toContainEqual(
+		expect.objectContaining({ ...widenedOf(lastWeek), 'employeeIds[0]': fixture.ids.employee })
+	);
+
+	await tabOf(page, EN.common.THIS_WEEK).click();
+	await expect(titles).toHaveText([fixture.names.task]);
+	await expect(metaOf(recent)).toHaveText(copy('dashboard.calendar.ENTRY_COUNT', { count: 1 }));
+
+	await tabOf(page, EN.common.LAST_WEEK).click();
+	await expectLastWeek();
 });
