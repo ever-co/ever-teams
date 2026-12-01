@@ -2542,6 +2542,40 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		await expect(logRows(page)).toHaveCount(6, { timeout: 20_000 });
 	});
 
+	test('15 · canceling a bulk edit keeps the selected entries and clears the billable choice on reopen', async ({
+		page,
+		fixture
+	}) => {
+		const week = servedWeek();
+		const api = await serveTimesheetApi(page, newStore(fixture, week));
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+
+		const pending = rowCheckbox(page, fixture.names.task);
+		const draft = rowCheckbox(page, 'Suite draft task');
+		await pending.click();
+		await draft.click();
+		const edit = selectionBar(page).getByRole('button', { name: C.EDIT, exact: true });
+		await edit.click();
+		const title = copy(T.BULK_EDIT.TITLE, { count: 2 });
+		const dialog = await openDialog(page, title);
+		await dialog.getByRole('tab', { name: TIMESHEET_PAGE.BILLABLE.NO, exact: true }).click();
+		await expect(dialog).toContainText(copy(T.BULK_EDIT.WILL_UPDATE, { count: 2 }));
+		await clickDialogButton(page, dialog.getByRole('button', { name: C.CANCEL, exact: true }), 'bulk cancel');
+		await expect(dialog).toHaveCount(0);
+
+		await expect(pending).toBeChecked();
+		await expect(draft).toBeChecked();
+		await edit.click();
+		const reopened = await openDialog(page, title);
+		await expect(reopened.getByRole('tab', { name: T.BULK_EDIT.KEEP, selected: true, exact: true })).toBeVisible();
+		await expect(
+			reopened.getByRole('button', { name: copy(T.BULK_EDIT.UPDATE, { count: 0 }), exact: true })
+		).toBeDisabled();
+		expect(api.writes()).toEqual([]);
+	});
+
 	// ------------------------------------------------- 11. the sheet cell write
 
 	test('11 · a sheet cell as use-sheet-cell-writes pins it: the input, the typed duration, the POST body, the cell after', async ({
