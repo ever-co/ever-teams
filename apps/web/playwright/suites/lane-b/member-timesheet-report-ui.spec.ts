@@ -2672,10 +2672,8 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		report('sheet POST', write);
 		expect(write?.method).toBe('POST');
 		expect(write?.path).toBe(LOGS_PATH);
-		// The entry lands on the day's placement hour in the browser's own day (`PLACEMENT_START_HOUR`, the same rule the
-		// Add time entry follows in test 10): `-probe-4.log` D6 wrote `2026-11-23T08:00:00.000Z` on a Europe/Madrid
-		// browser, which is 09:00 of that day locally.
-		const placed = new Date(`${targetKey}T09:00:00`);
+		// The sheet places new entries at 09:00 in the member's profile zone. The fixture profile uses UTC.
+		const placed = new Date(`${targetKey}T09:00:00Z`);
 		expect(write?.body).toEqual({
 			startedAt: isoOf(placed),
 			stoppedAt: isoOf(new Date(placed.getTime() + 5400_000)),

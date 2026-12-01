@@ -25,7 +25,7 @@ import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
  * on, and a whole future week), and `stepWeeksTo` — whole `Next / Previous period` steps in either direction,
  * proved per view because a period step is not always followed by a read (finding 22).
  *
- * ## The eight things asked for, and the ten tests they became
+ * ## Coverage of the member timesheet tools
  *
  * 1 grouping (`SHEET` list rows, `SIMILAR.*`, `Group similar entries`) → **tests 1 and 2**: test 1 is the switch and
  *    what one group row stands for, test 2 is the group row's own menu acting on every entry of the group. The brief
@@ -39,6 +39,7 @@ import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
  *    `editing.sheetLock === 'none'` gate, `timesheets-sheet-tools.tsx:110-122`, `timesheets-week-sheet.tsx:460`).
  * 6 `SHEET.EDIT.LOCK_*` wording and the controls it removes → test 8. 7 a refused save (400 then 500) → test 9.
  * 8 the calendar view → test 10.
+ * Test 11 reopens a canceled duplicate and checks its notes, task, member, duration and write history.
  *
  * ## Where every number came from
  *
@@ -55,7 +56,7 @@ import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
  * and `-probe-7b.log` (V1: what the sheet's period stepper does and does not read, and what its day columns are named
  * after a `Next period`; V2: `Add row` → `Remove … from the sheet` → `Add row` again → a typed cell, its one `POST`,
  * and the 0 writes the draft row cost).
- * Every value asserted below is one those runs printed, or one this file's own `MEASURE` line printed on a run that
+ * Every value asserted in tests 1–10 is one those runs printed, or one this file's own `MEASURE` line printed on a run that
  * passed: `D:\Coding\.tmp\s3-lane-b-timesheettools-measure-1.log` (the group row's cells, the Billable submenu
  * `["YesSelected","No"]`, the confirmation text, the two periods' fields, the copy menu's two items, the sheet's
  * rowheaders and its locked cell titles), `-measure-2.log` (the same, on the run that fixed the last of the waits) and

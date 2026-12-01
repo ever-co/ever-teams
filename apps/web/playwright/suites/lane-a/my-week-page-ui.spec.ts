@@ -1385,7 +1385,11 @@ test('a reload keeps no period: the page is back on this week and reads it again
 	expect(consoleFindings(shield), 'a reload logs nothing').toEqual([]);
 });
 
-test('switching weeks restores the eight newest entries and the full tracked total', async ({ page, fixture }) => {
+test('switching weeks restores the eight newest entries and the full tracked total', async ({
+	page,
+	fixture,
+	shield
+}) => {
 	const lastWeek = localWeek(-1);
 	const hours = [12, 16, 8, 14, 11, 9, 15, 10, 13];
 	const lastWeekLogs = hours.map((hour) =>
@@ -1430,4 +1434,5 @@ test('switching weeks restores the eight newest entries and the full tracked tot
 
 	await tabOf(page, EN.common.LAST_WEEK).click();
 	await expectLastWeek();
+	expect(consoleFindings(shield)).toEqual([]);
 });

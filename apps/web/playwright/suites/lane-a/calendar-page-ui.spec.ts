@@ -2527,7 +2527,6 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		fixture,
 		shield
 	}) => {
-		test.setTimeout(420_000);
 		const day = dragDayOffset();
 		const title = fixture.names.task;
 		const startedAt = at(day, 10, 0);
@@ -2566,16 +2565,11 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		await expect.poll(taskLabels, { timeout: 40_000 }).toEqual(expectedLabels);
 
 		const path = SPLIT_PATH_OF(DRAG_MANUAL_ID);
-		// The split support check posts an empty body to this same endpoint.
-		const edits = api
-			.writes()
-			.filter((call) => call.method !== 'POST' || call.path !== path || Object.keys(call.body ?? {}).length > 0);
-		expect(edits).toEqual([
-			expect.objectContaining({
-				method: 'POST',
-				path,
-				body: expect.objectContaining({ splitAt: splitAt.toISOString() })
-			})
+		// Opening the dialog probes support with the tenant and organization. Saving adds the split time.
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		expect(api.writes().map(({ method, path: endpoint, body }) => [method, endpoint, body])).toEqual([
+			['POST', path, scope],
+			['POST', path, { ...scope, splitAt: splitAt.toISOString() }]
 		]);
 		expect(consoleFindingsWithout(shield, LOGGED_SPLIT_OF(DRAG_MANUAL_ID), 400)).toEqual([]);
 	});

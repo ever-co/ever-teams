@@ -902,7 +902,7 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 		await mockReset();
 	});
 
-	test('stopping another team’s task from Home restores the active team’s timer after reload', async ({
+	test('stopping another team’s task from Home keeps the timer stopped after reload', async ({
 		page,
 		fixture,
 		mock
@@ -981,18 +981,14 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 		await expect(start).toBeVisible();
 
 		const [statusAfterReload] = await Promise.all([
-			page
-				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
-				.then(() =>
-					page.waitForResponse((response) => {
-						const url = new URL(response.url());
-						return (
-							response.request().method() === 'GET' &&
-							url.origin === MOCK_API_ORIGIN &&
-							url.pathname === statusPath
-						);
-					})
-				),
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === statusPath
+				);
+			}),
 			page.reload({ waitUntil: 'domcontentloaded' })
 		]);
 		expect(statusAfterReload.status()).toBe(200);
