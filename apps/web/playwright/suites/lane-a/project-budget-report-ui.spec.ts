@@ -1454,4 +1454,51 @@ test.describe('lane-a · Reports › Project budget: what the page shows and sen
 			unbudgetedAfterCoercion: flat(await unbudgeted(page).innerText())
 		});
 	});
+
+	test('14 · removing a conflicting status restores the selected project and keeps it after reload', async ({
+		page,
+		fixture
+	}) => {
+		const project = 'Row pb-near-hours';
+		await openReport(page, fixture, { rows: REPORT_ROWS }, { listed: listedProjects(fixture) });
+		await expect(metaLine(page)).toHaveText(projectsMeta(10), { timeout: 20_000 });
+
+		// Once a filter is active the trigger also shows its count.
+		const trigger = page.getByRole('button').filter({ has: page.getByText(EN.common.FILTER, { exact: true }) });
+		const pick = async (category: string, option: string) => {
+			await trigger.click();
+			await page.getByRole('menuitem', { name: category, exact: true }).click();
+			await menuOption(page, option).click();
+			await page.keyboard.press('Escape');
+			await page.keyboard.press('Escape');
+		};
+		await pick(B.FILTER_PROJECTS, project);
+		await pick(B.FILTER_STATUS, B.RISK_OVER);
+		const projectChip = page.getByRole('button', { name: removeChip(project), exact: true });
+		const statusChip = page.getByRole('button', { name: removeChip(B.RISK_OVER), exact: true });
+		await expect(metaLine(page)).toHaveText(projectsMeta(0));
+		await expect(board(page).getByText(B.FILTERED_EMPTY_TITLE, { exact: true })).toBeVisible();
+		await expect(exportButton(page)).toBeDisabled();
+		await expect(projectChip).toBeVisible();
+
+		const expectSelectedProject = async () => {
+			await expect(metaLine(page)).toHaveText(projectsMeta(1), { timeout: 20_000 });
+			await expect(statusChip).toHaveCount(0);
+			await expect(projectChip).toBeVisible();
+			const card = laneCards(page, B.RISK_NEAR);
+			await expect(card).toHaveCount(1);
+			await expect(card).toContainText(project);
+			await expect(card).toContainText(left('0h 30m'));
+			await expect(exportButton(page)).toBeEnabled();
+		};
+		await statusChip.click();
+		await expectSelectedProject();
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expectSelectedProject();
+		report('14 filter recovery', {
+			meta: await metaLine(page).innerText(),
+			selected: await laneCards(page, B.RISK_NEAR).allTextContents(),
+			exportEnabled: await exportButton(page).isEnabled()
+		});
+	});
 });

@@ -1961,6 +1961,67 @@ test.describe('lane-c · Reports › Weekly limit: what a manager sees and what 
 		expect(consoleFindings(shield), 'the filtered empty state logged a console error').toEqual([]);
 	});
 
+	test('clearing an empty member filter restores the tracked rows and their CSV export', async ({
+		page,
+		fixture
+	}) => {
+		const entries = [
+			{
+				employeeId: fixture.ids.employee,
+				name: fixture.names.user,
+				seconds: 9 * HOUR,
+				limit: STANDARD_DAY_LIMIT
+			},
+			{
+				employeeId: fixture.ids.teammateEmployee,
+				name: fixture.names.teammate,
+				seconds: 7.5 * HOUR,
+				limit: STANDARD_DAY_LIMIT
+			}
+		];
+		const calls = await serveReport(page, { honourIds: true, days: [{ offset: periodDayOffsets(1)[0], entries }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect(memberRows(page)).toHaveCount(2);
+
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: C.MEMBERS, exact: true }).click();
+		await memberOption(page, fixture.names.denied).click();
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
+
+		const section = heatmapSection(page, L.HEATMAP_TITLE_DAYS);
+		await expect(section.getByText(L.EMPTY_FILTERED_MESSAGE, { exact: true })).toBeVisible();
+		expect(employeeIdsOf(lastOf(calls))).toEqual([fixture.ids.deniedEmployee]);
+		await expect(memberRows(page)).toHaveCount(0);
+		await expect(exportButton(page)).toBeDisabled();
+		const chip = page.getByRole('button', {
+			name: copy(L.REMOVE_MEMBER, { name: fixture.names.denied }),
+			exact: true
+		});
+		await expect(chip).toBeVisible();
+
+		await section.getByRole('button', { name: C.CLEAR_FILTERS, exact: true }).click();
+		await expect(chip).toHaveCount(0);
+		await expect(memberRows(page)).toHaveCount(2);
+		for (const { name } of entries) {
+			await expect(memberRow(page, name)).toBeVisible();
+		}
+		await expect(exportButton(page)).toBeEnabled();
+
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: L.CSV, exact: true }).click()
+		]);
+		const path = await download.path();
+		if (!path) throw new Error('The restored report did not download');
+		const [header, ...rows] = readFileSync(path, 'utf8').trim().split(/\r?\n/);
+		expect(header.split(',').slice(0, 3)).toEqual([L.CSV_DAY, C.MEMBER, L.CSV_TRACKED]);
+		expect(rows.map((line) => line.split(',').slice(1, 3)).sort()).toEqual(
+			entries.map(({ name, seconds }) => [name, clockOf(seconds)]).sort()
+		);
+	});
+
 	// ------------------------------------------- 17. the export
 
 	test('17 · the export: the three options of the day view, the CSV with its BOM, its header and its row, the PDF file name', async ({

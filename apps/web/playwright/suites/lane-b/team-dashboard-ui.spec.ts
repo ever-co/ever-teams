@@ -521,6 +521,7 @@ function clockOf() {
 		to: shift(new Date(Math.max(to.getTime(), endOf(0).getTime())), 1)
 	});
 	const initialLogs = logsWindowOf(last7Period.from, last7Period.to);
+	const previousLogs = logsWindowOf(prev7Period.from, prev7Period.to);
 	const customLogs = logsWindowOf(customFrom, customEnd);
 	const weeksOf = (from: Date, to: Date) =>
 		mondaysOf(from, to).map((monday) => msg('dashboard.team.chart.WEEK_OF', { date: monthDay.format(monday) }));
@@ -538,6 +539,8 @@ function clockOf() {
 		prev7Trigger,
 		prev7From: startOf(13).toISOString(),
 		prev7To: endOf(7).toISOString(),
+		prev7LogsFrom: previousLogs.from.toISOString(),
+		prev7LogsTo: previousLogs.to.toISOString(),
 		twoWeeksText: range(startOf(13), endOf(0)),
 		twoWeeksFrom: startOf(13).toISOString(),
 		monthText: range(monthFrom, monthTo),
@@ -1860,5 +1863,67 @@ test.describe('Team dashboard UI (lane-b)', () => {
 			refusedTeamReads: refused.length,
 			memberRowsWhileRefused: await memberRows(page).count()
 		});
+	});
+
+	test('17 · moving to the previous period keeps the member filter until it is cleared', async ({
+		page,
+		fixture
+	}) => {
+		test.setTimeout(120_000);
+		const clock = clockOf();
+		await serveReport(page, fixture);
+		const reads = recordReads(page, [DAILY, COUNTS, LOGS]);
+		await signInAndVisit(page, fixture, pagePathOf(fixture.ids.teamA));
+
+		await expect(memberRows(page)).toHaveCount(3);
+		await filterTrigger(page).click();
+		await page.getByRole('menuitem', { name: EN.common.MEMBERS, exact: true }).first().hover();
+		await page.getByRole('menuitemcheckbox', { name: fixture.names.teammate, exact: false }).first().click();
+		await closeFilterMenu(page);
+		await expect.poll(() => reads.paramsOf(DAILY).at(-1)?.['employeeIds[0]']).toBe(fixture.ids.teammateEmployee);
+
+		const previousScope = (path: string, since: number) => {
+			const params = reads.calls
+				.slice(since)
+				.filter((call) => call.method === 'GET' && call.path === path)
+				.at(-1)?.params;
+			if (!params) return undefined;
+			return {
+				startDate: params.startDate,
+				endDate: params.endDate,
+				members: Object.entries(params)
+					.filter(([key]) => key.startsWith('employeeIds'))
+					.map(([, value]) => value)
+					.sort()
+			};
+		};
+		const period = { startDate: clock.prev7From, endDate: clock.prev7To };
+		const logsPeriod = { startDate: clock.prev7LogsFrom, endDate: clock.prev7LogsTo };
+		const beforePrevious = reads.calls.length;
+		await periodGroup(page).getByRole('button', { name: EN.dashboard.period.PREVIOUS, exact: true }).click();
+		await expect(filterChip(page, fixture.names.teammate)).toBeVisible();
+		await expect
+			.poll(() => memberRowNames(page))
+			.toEqual([msg('dashboard.team.table.OPEN_MEMBER', { name: fixture.names.teammate })]);
+		for (const path of [DAILY, COUNTS]) {
+			await expect
+				.poll(() => previousScope(path, beforePrevious))
+				.toEqual({ ...period, members: [fixture.ids.teammateEmployee] });
+		}
+
+		await expect
+			.poll(() => previousScope(LOGS, beforePrevious))
+			.toEqual({ ...logsPeriod, members: [fixture.ids.teammateEmployee] });
+
+		const beforeClear = reads.calls.length;
+		await page.getByRole('button', { name: EN.common.CLEAR_FILTERS, exact: true }).first().click();
+		await expect.poll(() => chipsOf(page)).toEqual([]);
+		await expect.poll(() => flatText(periodTrigger(page))).toBe(clock.prev7Trigger);
+		await expect(memberRows(page)).toHaveCount(3);
+		for (const path of [DAILY, COUNTS]) {
+			await expect.poll(() => previousScope(path, beforeClear)).toEqual({ ...period, members: [] });
+		}
+		const roster = [fixture.ids.employee, fixture.ids.teammateEmployee, fixture.ids.deniedEmployee].sort();
+		await expect.poll(() => previousScope(LOGS, beforeClear)).toEqual({ ...logsPeriod, members: roster });
 	});
 });

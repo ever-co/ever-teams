@@ -2291,4 +2291,41 @@ test.describe('lane-a · Reports › Time and activity: what the page shows and 
 		).toBe(false);
 		expect(rows.at(-1)?.join(' ')).toContain(totalsPill('timer.labels.COUNT', 1));
 	});
+
+	test('14 · retrying Activity restores the percentage and keeps the date rows collapsed', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const status: Record<string, number> = { [COUNTS_PATH]: 500 };
+		await openReport(page, fixture, { script: (clock) => ({ ...servedScript(clock, fixture), status }) });
+		await expect(notices(page)).toBeVisible();
+		await expect(bandFigure(page, 1)).toHaveAttribute('title', TA.figures.UNAVAILABLE);
+		await expect(bandValue(page, 0)).toHaveText('5h 15m');
+		const title = TA.table.TITLE_DATE;
+		const rowHeaders = table(page, title).getByRole('rowheader');
+		await expect(rowHeaders).toHaveCount(5);
+		await block(page, title).getByRole('button', { name: TA.table.COLLAPSE_ALL, exact: true }).click();
+		await expect(rowHeaders).toHaveCount(3);
+
+		delete status[COUNTS_PATH];
+		const [response] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === COUNTS_PATH &&
+					response.request().method() === 'GET'
+				);
+			}),
+			tryAgain(page).click()
+		]);
+		expect(response.status()).toBe(200);
+		await expect(bandValue(page, 1)).toHaveText('55%');
+		await expect(notices(page)).toHaveCount(0);
+		await expect(bandValue(page, 0)).toHaveText('5h 15m');
+		await expect(rowHeaders).toHaveCount(3);
+		await expect(rowHeaders).toContainText([EN.common.YESTERDAY, EN.common.TODAY, EN.common.TOTAL]);
+		expect(consoleFindings(shield, [armedRead(COUNTS_LOG_PATH, 500), FAILED_RESOURCE])).toEqual([]);
+	});
 });

@@ -63,8 +63,8 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *   `:46`; `showPreviousPeriod` = `setPeriod(shiftPeriod(period, -1))` `:51-54`; the header meta
  *   `formatPeriod(requestPeriod) · MEMBERS_COUNT(populationCount)` `:56-58`; `isExportDisabled = !hasRows || isLoading`
  *   `:59`; `showsReport = !showsError && !showsNoMembers` `:60`; the breadcrumb `:62-65`; `ExportMenu` `:79`;
- *   `PeriodPicker` `:82-87`; `MemberFilterMenu` `:88-93`; `PaymentsGroupingControl` `:97`; `AppliedMemberFilters`
- *   `:100-105`; `DashboardErrorNotice onRetry={report.refetch}` `:111`; the `showsNoMembers` branch `:112-119`; the
+ *   `PeriodPicker`, `PropertyFilterMenu`, `PaymentsGroupingControl` and `AppliedPropertyFilters` in the toolbar;
+ *   `DashboardErrorNotice onRetry={report.refetch}` and the `showsNoMembers` branch; the
  *   tiles `:122-126`; the unpriced callout `:127`; the statements `:128-143` with `PaymentsDueEmpty` as their `empty`
  *   `:136-141`.
  * - `core/hooks/dashboards/payments-due/use-payments-due-report.ts`: the period starts at
@@ -116,9 +116,9 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *   month, anything else by its own day count, `formatPeriod` `:147-158`); `kit/export-menu.tsx` (one `common.EXPORT`
  *   button, disabled by `isExportDisabled`, one item per option); `kit/dashboard-states.tsx:20-24`
  *   (`dashboard.states.ERROR_TITLE` + `ERROR_MESSAGE` + `pages.unauthorized.TRY_AGAIN`);
- *   `weekly-limit/weekly-limit-toolbar.tsx` (`MemberFilterMenu` `:18-49` → `tasks/property-filter-menu.tsx:98`
- *   `common.FILTER`, `AppliedMemberFilters` `:61-107`: the chip `common.MEMBER` `:86` + the name + the remove button
- *   `dashboard.weeklyLimit.REMOVE_MEMBER` `:90`, then `common.CLEAR_FILTERS` `:103`);
+ *   `payments-due-toolbar.tsx` supplies the Members and Projects categories to `PropertyFilterMenu`;
+ *   `kit/applied-property-filters.tsx` labels the member chip with `common.MEMBERS` and its remove button with
+ *   `dashboard.timesheets.REMOVE_FILTER`;
  *   `kit/member-cell.tsx` (`initialsOf` `:13-20` — the first initial plus the last word's, upper case);
  *   `core/lib/utils/dashboard-export.ts` (`periodFileNameOf` `:86-88` = `<prefix>-<localDayKey(from)>-<localDayKey(to)>.<ext>`,
  *   `downloadCsv` `:56-60`, which prepends a UTF-8 BOM, `csvOf` joining with `\r\n`); `payments-due-export.tsx`
@@ -207,6 +207,7 @@ const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 
 		paymentsDue: Copy & { figures: Copy; tiles: Copy; statements: Copy; export: Copy };
 		period: Copy;
 		states: Copy;
+		timesheets: Copy;
 		weeklyLimit: Copy;
 	};
 	common: Copy;
@@ -328,9 +329,12 @@ const nextMonthPeriod = () => {
 };
 
 const formatWith = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(WORKSPACE_LOCALE, options);
-/** `formatPeriod` (`dashboard-period.ts:147-158`) with `yearFormatOptions(false)` — the year only shows off-year. */
-const periodTextOf = (from: Date, to: Date) =>
-	flat(formatWith({ month: 'short', day: 'numeric' }).formatRange(from, to));
+/** The period heading shows the year for ranges outside this year or across New Year. */
+const periodTextOf = (from: Date, to: Date) => {
+	const showsYear = from.getFullYear() !== to.getFullYear() || from.getFullYear() !== new Date().getFullYear();
+	const format = formatWith({ month: 'short', day: 'numeric', year: showsYear ? 'numeric' : undefined });
+	return flat(format.formatRange(from, to));
+};
 const shortDayOf = (day: Date) => formatWith({ month: 'short', day: 'numeric' }).format(day);
 /** The day card's day (`payments-due-statement-card.tsx:320`). */
 const longDayOf = (day: Date) => formatWith({ weekday: 'long', month: 'long', day: 'numeric' }).format(day);
@@ -477,6 +481,8 @@ const groupingTab = (page: Page, label: string) => page.getByRole('tab', { name:
 const filterButton = (page: Page) => page.getByRole('button', { name: C.FILTER, exact: true });
 /** Not exact: `FilterOptionRow` puts the member's avatar initials before the name (`property-filter-menu.tsx:218-219`, the initials from `weekly-limit-toolbar.tsx:40` → `weekly-limit/limit-cells.tsx:171`), so the row's text is `FTFixture Teammate` and its accessible name `FT Fixture Teammate`. */
 const memberOption = (page: Page, name: string) => page.getByRole('menuitemcheckbox', { name });
+const removeMemberFilter = (page: Page, name: string) =>
+	page.getByRole('button', { name: copy(EN.dashboard.timesheets.REMOVE_FILTER, { value: name }), exact: true });
 const periodGroup = (page: Page) => page.getByRole('group', { name: PERIOD.LABEL, exact: true });
 const popover = (page: Page) => page.locator('[data-slot=popover-content]');
 const errorNotice = (page: Page) => page.locator('output').filter({ hasText: STATES.ERROR_TITLE });
@@ -1394,13 +1400,13 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 			`${FIGURES.OWED}${moneyOf(20, 'USD')}USD${copy(FIGURES.CURRENCY_HINT, { count: 1, duration: trackedOf(1800) })}`
 		);
 		await expect(
-			page.getByRole('button', {
-				name: copy(LIMITS.REMOVE_MEMBER, { name: fixture.names.teammate }),
-				exact: true
-			}),
+			removeMemberFilter(page, fixture.names.teammate),
 			'the chip does not carry the named remove button'
 		).toBeVisible();
-		await expect(page.getByText(`${C.MEMBER}:`, { exact: true }), 'the chip is not labelled Member:').toBeVisible();
+		await expect(
+			page.getByText(`${C.MEMBERS}:`, { exact: true }),
+			'the chip is not labelled Members:'
+		).toBeVisible();
 		report('filtered', {
 			lastQuery: lastOf(calls).params,
 			cards: await cardNamesOf(statements),
@@ -1408,9 +1414,7 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 		});
 
 		// removing it brings the cached three-member read back and asks for nothing
-		await page
-			.getByRole('button', { name: copy(LIMITS.REMOVE_MEMBER, { name: fixture.names.teammate }), exact: true })
-			.click();
+		await removeMemberFilter(page, fixture.names.teammate).click();
 		expect(await textOf(pageMeta(page)), 'the header member count did not come back').toBe(
 			`${monthMeta} · ${copy(P.MEMBERS_COUNT, { count: 3 })}`
 		);
@@ -1789,5 +1793,44 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 		// `validateApiResponse` throws inside the query, so nothing reaches the console (finding 8)
 		expect(shield.consoleErrors(), 'a rejected answer logged something').toEqual([]);
 		expect(shield.pageErrors(), 'a rejected answer threw a page error').toEqual([]);
+	});
+
+	test('19 · clearing an empty member filter restores the owed statement in By day', async ({ page, fixture }) => {
+		await serveReport(page, {
+			honourIds: true,
+			days: [
+				{
+					offset: 0,
+					entries: [
+						{ employeeId: fixture.ids.employee, seconds: 3600, amount: 40, rate: 40, currency: 'USD' }
+					]
+				}
+			]
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const byDay = groupingTab(page, P.GROUPING_DAY);
+		await byDay.click();
+		const statement = dayCard(page, localDay(0));
+		await expect(statement).toBeVisible();
+
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: C.MEMBERS, exact: true }).click();
+		await memberOption(page, fixture.names.teammate).click();
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
+
+		const chip = removeMemberFilter(page, fixture.names.teammate);
+		const statements = dayStatements(page);
+		await expect(chip).toBeVisible();
+		await expect(statements.getByText(P.EMPTY_FILTERED_TITLE, { exact: true })).toBeVisible();
+		await expect(statements.getByRole('article')).toHaveCount(0);
+		await expect(exportButton(page)).toBeDisabled();
+		await statements.getByRole('button', { name: C.CLEAR_FILTERS, exact: true }).click();
+
+		await expect(chip).toHaveCount(0);
+		await expect(byDay).toHaveAttribute('aria-selected', 'true');
+		await expect(statement.getByRole('listitem')).toContainText(fixture.names.user);
+		await expect(statement.locator('footer')).toContainText(moneyOf(40, 'USD'));
+		await expect(exportButton(page)).toBeEnabled();
 	});
 });

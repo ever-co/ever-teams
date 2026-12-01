@@ -155,7 +155,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * - Export: `manual-time-edits-export.tsx` — `FILE_PREFIX = 'manual-time-edits'` `:35`; the CSV columns `:139-157`
  *   (project cell: hidden → `common.PRIVATE_PROJECT`, else name else `NO_PROJECT` `:50-56`; deleted rows write the
  *   `DELETED` copy in the After cell `:97-100`); the file cells `localDayKeyOf` / `clockTimeOf` / `clockDateTimeOf`
- *   `:122-127`; the option order CSV then PDF `:277-290`; `periodFileNameOf(FILE_PREFIX, period.from, period.to, ext)`
+ *   `:122-127`; the export options are CSV, XLSX and PDF; `periodFileNameOf(FILE_PREFIX, period.from, period.to, ext)`
  *   (`core/lib/utils/dashboard-export.ts:86-88`), the CSV written with a UTF-8 BOM and `\r\n` (`:56-60`).
  *
  * ## What this file found (measured; each has the line that explains it)
@@ -2084,13 +2084,12 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 
 		const fileBase = `manual-time-edits-${localDayKeyOf(period.from)}-${localDayKeyOf(period.to)}`;
 		await exportButton(page).click();
-		expect(await allTextsOf(page.getByRole('menuitem')), 'the export menu is not CSV then PDF').toEqual([
-			LIMITS.CSV,
-			C.PDF
-		]);
+		const csvOption = page.getByRole('menuitem', { name: LIMITS.CSV, exact: true });
+		const menu = page.getByRole('menu').filter({ has: csvOption });
+		await expect(menu.getByRole('menuitem')).toHaveText([LIMITS.CSV, C.XLSX, C.PDF]);
 
 		const csvEvent = page.waitForEvent('download');
-		await page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click();
+		await csvOption.click();
 		const csv = await csvEvent;
 		expect(csv.suggestedFilename(), 'the CSV is not named after the prefix and the shown period').toBe(
 			`${fileBase}.csv`
@@ -2412,5 +2411,31 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 			'a stubbed read fell through to the mock'
 		).toEqual([]);
 		report('junk-history', { calls: history.length, entries: await entriesOf(feedEntries(page)) });
+	});
+
+	test('16 · exporting the Edited feed includes only its two matching entries', async ({ page, fixture }) => {
+		await serveChangedLogs(page, { added: addedLogs(fixture), edited: editedLogs(fixture) });
+		await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { pages: [{ items: [], total: 0 }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await openPreset(page, C.FILTER_LAST_7_DAYS);
+		await expectEntries(page, 4, 'the full feed includes the two added-only entries');
+
+		await actionTab(page, M.EDITED).click();
+		await expectEntries(page, 2, 'the Edited filter narrows the feed');
+		await expect(feedEntries(page)).toContainText([fixture.names.task, 'Suite edited task']);
+
+		await exportButton(page).click();
+		const downloadEvent = page.waitForEvent('download');
+		await page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click();
+		const download = await downloadEvent;
+		const rows = readFileSync(await download.path(), 'utf8')
+			.trimEnd()
+			.split(/\r?\n/)
+			.slice(1);
+		expect(rows).toEqual([
+			expect.stringContaining(`,${fixture.names.user},Fixture Project,${fixture.names.task},`),
+			expect.stringContaining(`,${fixture.names.teammate},${SHEET.NO_PROJECT},Suite edited task,`)
+		]);
 	});
 });
