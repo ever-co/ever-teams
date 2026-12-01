@@ -1894,6 +1894,7 @@ test.describe('Team dashboard UI (lane-b)', () => {
 				members: Object.entries(params)
 					.filter(([key]) => key.startsWith('employeeIds'))
 					.map(([, value]) => value)
+					.sort()
 			};
 		};
 		const period = { startDate: clock.prev7From, endDate: clock.prev7To };
