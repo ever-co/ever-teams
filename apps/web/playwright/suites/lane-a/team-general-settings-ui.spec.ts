@@ -1872,6 +1872,7 @@ test.describe('lane-a · Settings › Team › General', () => {
 		const dialog = page.getByRole('dialog');
 		const picker = dialog.getByRole('combobox');
 		const confirm = dialog.getByRole('button', { name: S.TRANSFER_ACTION, exact: true });
+		await expect(picker).toHaveText(S.TRANSFER_PICK_PLACEHOLDER);
 		await openSelect(picker);
 		await pickOption(page, names.teammate);
 		await expect(picker).toHaveText(names.teammate);

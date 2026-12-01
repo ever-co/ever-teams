@@ -3,11 +3,11 @@
 import { render, screen } from '@testing-library/react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './select';
 
-function TaskSelect({ value }: Readonly<{ value: string }>) {
+function TaskSelect({ value, selectedLabel }: Readonly<{ value: string; selectedLabel?: string }>) {
 	return (
 		<Select value={value}>
 			<SelectTrigger aria-label="task">
-				<SelectValue placeholder="Select a task" />
+				<SelectValue placeholder="Select a task">{selectedLabel}</SelectValue>
 			</SelectTrigger>
 			<SelectContent>
 				<SelectItem value="first">First task</SelectItem>
@@ -18,6 +18,16 @@ function TaskSelect({ value }: Readonly<{ value: string }>) {
 }
 
 describe('Select', () => {
+	it('shows an explicit label supplied when a value is picked', () => {
+		const { rerender } = render(<TaskSelect value="" />);
+		const trigger = screen.getByRole('combobox');
+		expect(trigger.textContent).toBe('Select a task');
+
+		rerender(<TaskSelect value="second" selectedLabel="Chosen task" />);
+
+		expect(trigger.textContent).toBe('Chosen task');
+	});
+
 	it('shows the label of a value set from outside after the placeholder was shown', () => {
 		const { rerender } = render(<TaskSelect value="" />);
 		const trigger = screen.getByRole('combobox');

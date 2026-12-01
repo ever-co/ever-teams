@@ -177,7 +177,12 @@ const SelectValue = React.forwardRef<HTMLSpanElement, SelectValueProps>(
 				return placeholderNodeOf(placeholder);
 			}
 			if (hasChildren) {
-				return children;
+				// Keep an explicit text label separate from the item label being removed from the portal.
+				return typeof children === 'string' || typeof children === 'number' ? (
+					<span>{children}</span>
+				) : (
+					children
+				);
 			}
 			return null;
 		};
