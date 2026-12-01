@@ -51,10 +51,10 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *
  * ## Time zones
  *
- * My Week counts days in the profile's time zone or falls back to the browser. These cases exercise that fallback:
- * the mock's user response carries a null profile zone, and test 10 compares the API zone with the browser's zone. The lane's config sets no `timezoneId` (`playwright/playwright.lane.config.ts:45-55`), so the browser runs in
- * the machine's zone and the served instants and the expected labels come from the same clock. Every date here is
- * calendar arithmetic (`setDate`), never ± 24 h, and no test pins today's date.
+ * My Week counts days in the profile's time zone or falls back to the browser. For these browser-local cases,
+ * this spec replaces the mock user's UTC zone with null on GET /api/user/me. Test 10 checks the API zone against
+ * the browser's zone. Chrome inherits the machine's zone, so the served instants and expected labels share a clock.
+ * The ranges use calendar arithmetic (`setDate`) across daylight-saving changes.
  *
  * ## Where the numbers came from
  *
