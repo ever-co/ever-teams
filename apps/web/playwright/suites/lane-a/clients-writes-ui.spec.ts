@@ -1097,6 +1097,56 @@ test.describe('lane-a · editing a saved client (client-form-dialog.tsx, clients
 		});
 		expect(consoleFindings(shield), 'nothing was refused in this arm').toEqual([]);
 	});
+
+	test('canceling one client edit keeps its original notes when another client is saved and reloaded', async ({
+		page,
+		fixture
+	}) => {
+		const scope = workspaceOf(fixture);
+		const alphaNotes = 'Monthly retainer.';
+		const betaNotes = 'Quarterly review.';
+		const savedNotes = 'Review the revised invoice.';
+		const standIn = await openClients(page, fixture, {
+			permissions: [P_VIEW, P_EDIT],
+			store: {
+				clients: [
+					clientOf(scope, { id: 'probe-alpha', name: 'Alpha Client', notes: alphaNotes }),
+					clientOf(scope, { id: 'probe-beta', name: 'Beta Client', notes: betaNotes })
+				]
+			}
+		});
+		const writes = () => standIn.calls.filter((call) => call.method !== 'GET');
+		const cancel = openDialog(page).getByRole('button', { name: TEXT.cancel, exact: true });
+
+		await openRowAction(page, 'Alpha Client', TEXT.edit);
+		await expect(notesField(page)).toHaveValue(alphaNotes);
+		await nameField(page).fill('Unsaved client name');
+		await notesField(page).fill('Unsaved notes');
+		await cancel.click();
+		await expect(openDialog(page)).toHaveCount(0);
+		await expect(nameLink(page, 'Alpha Client')).toBeVisible();
+		expect(writes()).toEqual([]);
+
+		await openRowAction(page, 'Beta Client', TEXT.edit);
+		await expect(nameField(page)).toHaveValue('Beta Client');
+		await expect(notesField(page)).toHaveValue(betaNotes);
+		await notesField(page).fill(savedNotes);
+		await byRole(page, 'button', TEXT.saveChanges).click();
+		await expect(openDialog(page)).toHaveCount(0);
+		const betaPath = `${WRITE_PATH}/probe-beta`;
+		expect(standIn.bodyOf('PUT', betaPath)).toMatchObject({ name: 'Beta Client', notes: savedNotes });
+
+		const readsBeforeReload = standIn.countOf('GET', READ_PATH);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect.poll(() => standIn.countOf('GET', READ_PATH)).toBeGreaterThan(readsBeforeReload);
+		await openRowAction(page, 'Alpha Client', TEXT.edit);
+		await expect(notesField(page)).toHaveValue(alphaNotes);
+		await cancel.click();
+		await expect(openDialog(page)).toHaveCount(0);
+		await openRowAction(page, 'Beta Client', TEXT.edit);
+		await expect(notesField(page)).toHaveValue(savedNotes);
+		expect(writes().map(({ method, path }) => [method, path])).toEqual([['PUT', betaPath]]);
+	});
 });
 
 test.describe("lane-a · the client's own page (client-header.tsx, client-facts.tsx)", () => {
