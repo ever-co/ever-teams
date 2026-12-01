@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { BrowserContext, Page, Route } from '@playwright/test';
+import type { BrowserContext, Frame, Page, Route } from '@playwright/test';
 
 import { expect, test, type BootstrapFixture, type Shield } from '../../fixtures';
 import { APP_ORIGIN, mockReset, signInAndVisit, waitForShellReady } from '../../helpers';
@@ -980,17 +980,26 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 		const start = surface.getByRole('button', { name: 'Start timer', exact: true });
 		await expect(start).toBeVisible();
 
-		const [statusAfterReload] = await Promise.all([
-			page.waitForResponse((response) => {
-				const url = new URL(response.url());
+		let committed = false;
+		const onNavigation = (frame: Frame) => {
+			if (frame === page.mainFrame()) committed = true;
+		};
+		page.on('framenavigated', onNavigation);
+		const [freshRequest] = await Promise.all([
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
 				return (
-					response.request().method() === 'GET' &&
+					committed &&
+					request.method() === 'GET' &&
 					url.origin === MOCK_API_ORIGIN &&
 					url.pathname === statusPath
 				);
 			}),
 			page.reload({ waitUntil: 'domcontentloaded' })
 		]);
+		page.off('framenavigated', onNavigation);
+		const statusAfterReload = await freshRequest.response();
+		if (!statusAfterReload) throw new Error('The reloaded page received no timer status response');
 		expect(statusAfterReload.status()).toBe(200);
 		expect(await statusAfterReload.json()).toMatchObject({ running: false });
 		await expect(teamHeading).toBeVisible();
