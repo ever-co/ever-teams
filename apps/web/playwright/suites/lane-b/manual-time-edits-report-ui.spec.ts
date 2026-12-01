@@ -2084,10 +2084,12 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 
 		const fileBase = `manual-time-edits-${localDayKeyOf(period.from)}-${localDayKeyOf(period.to)}`;
 		await exportButton(page).click();
-		await expect(page.getByRole('menuitem')).toHaveText([LIMITS.CSV, C.XLSX, C.PDF]);
+		const csvOption = page.getByRole('menuitem', { name: LIMITS.CSV, exact: true });
+		const menu = page.getByRole('menu').filter({ has: csvOption });
+		await expect(menu.getByRole('menuitem')).toHaveText([LIMITS.CSV, C.XLSX, C.PDF]);
 
 		const csvEvent = page.waitForEvent('download');
-		await page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click();
+		await csvOption.click();
 		const csv = await csvEvent;
 		expect(csv.suggestedFilename(), 'the CSV is not named after the prefix and the shown period').toBe(
 			`${fileBase}.csv`
