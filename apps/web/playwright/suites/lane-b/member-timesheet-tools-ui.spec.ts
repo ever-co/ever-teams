@@ -56,7 +56,7 @@ import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
  * and `-probe-7b.log` (V1: what the sheet's period stepper does and does not read, and what its day columns are named
  * after a `Next period`; V2: `Add row` → `Remove … from the sheet` → `Add row` again → a typed cell, its one `POST`,
  * and the 0 writes the draft row cost).
- * Every value asserted in tests 1–10 is one those runs printed, or one this file's own `MEASURE` line printed on a run that
+ * Every value asserted in tests 1–10 was printed by those runs or by this file's own `MEASURE` line on a run that
  * passed: `D:\Coding\.tmp\s3-lane-b-timesheettools-measure-1.log` (the group row's cells, the Billable submenu
  * `["YesSelected","No"]`, the confirmation text, the two periods' fields, the copy menu's two items, the sheet's
  * rowheaders and its locked cell titles), `-measure-2.log` (the same, on the run that fixed the last of the waits) and
