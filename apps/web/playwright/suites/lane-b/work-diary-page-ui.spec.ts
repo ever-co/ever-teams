@@ -1976,6 +1976,44 @@ test('10 · typing a time into an empty cell writes exactly that log', async ({ 
 	expect(shield.pageErrors()).toEqual([]);
 });
 
+test('Escape discards a replacement duration in the Work Diary week sheet', async ({ page, fixture, shield }) => {
+	const store = newStore(fixture);
+	const api = await serveDiaryApi(page, store);
+	const target = store.logs.find((log) => log.id === 'diary-task-b');
+	if (!target) throw new Error('the served store lost diary-task-b');
+	const day = new Date(target.startedAt);
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(day)}&view=week`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const dayLabel = sheetDayLabelOf(day);
+	const label = copy(ED.CELL_INPUT, { task: 'Probe afternoon task', day: dayLabel });
+	const cell = sheet.getByRole('cell').filter({ has: page.getByRole('textbox', { name: label, exact: true }) });
+	const box = cell.getByRole('textbox');
+	const dayTotal = copy(SH.DAY_HEADER, { day: dayLabel, total: durationOf(DAY_SECONDS) });
+	await expect(box).toHaveValue(durationOf(target.duration), { timeout: 20_000 });
+	await box.fill('2:15');
+	await expect(box).toHaveValue('2:15');
+	await box.press('Escape');
+	await expect(box).not.toBeFocused();
+	await expect(box).toHaveValue(durationOf(target.duration));
+
+	await cell.hover();
+	await cell.getByRole('button', { name: SHOW_ENTRIES_LABEL, exact: true }).click();
+	const entry = page.getByRole('dialog', { name: SH.ENTRIES_LABEL, exact: true }).getByRole('listitem');
+	await expect(entry).toHaveCount(1);
+	await expect(entry).toContainText(`${entryClockOf(day)} – ${entryClockOf(new Date(target.stoppedAt))}`);
+	await expect(entry).toContainText(durationOf(target.duration));
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(box).toHaveValue(durationOf(target.duration), { timeout: 20_000 });
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(dayTotal);
+	expect(api.writes().filter((call) => call.path === LOGS_PATH || call.path.startsWith(`${LOGS_PATH}/`))).toEqual([]);
+	expect(consoleFindings(shield)).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+});
+
 /* ------------------------------------------------------------------ a refused read, a refused write */
 
 test('11 · a refused slots read prints its notice in the screenshots section and leaves the rest of the day', async ({
