@@ -1068,7 +1068,8 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 
 	test('creating a task rule from a template keeps its edited name and actions after reload', async ({
 		page,
-		fixture
+		fixture,
+		shield
 	}) => {
 		await turnAutomationsOnHere(page);
 		const templateKey = 'assigned-moves-in-progress';
@@ -1121,6 +1122,8 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 			conditions: template.conditions,
 			actions: template.actions
 		});
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
 	});
 
 	// ---------------------------------------------------------------- 9. editing a rule, and an edit the editor refuses
