@@ -56,7 +56,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * A read is answered **only with what its own `employeeIds[]`, `startDate` and `endDate` ask for** — what a real
  * backend does, and what makes a day navigation visibly cost, or not cost, a request. The daily-plan read is answered by
  * the mock itself (`route.fallback()`), so the plan block runs on the mock's own fixture plan and its real
- * `dailyPlanSchema` shape. `route.fetch()` is never called on a served path.
+ * `dailyPlanSchema` shape. The profile read fetches the mock's user and overrides only `timeZone` for the diary.
  *
  * ## Findings worth naming
  *
