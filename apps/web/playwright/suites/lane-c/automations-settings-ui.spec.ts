@@ -1066,6 +1066,63 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		expect(shield.pageErrors()).toEqual([]);
 	});
 
+	test('creating a task rule from a template keeps its edited name and actions after reload', async ({
+		page,
+		fixture
+	}) => {
+		await turnAutomationsOnHere(page);
+		const templateKey = 'assigned-moves-in-progress';
+		const template = {
+			key: templateKey,
+			name: 'Platform template name',
+			description: 'Platform template description',
+			trigger: { type: 'TASK_ASSIGNED' },
+			conditions: [{ type: 'STATUS_CATEGORY_IS', values: ['todo'] }],
+			actions: [{ type: 'SET_STATUS', category: 'in_progress' }]
+		};
+		const served = await serveAutomations(page, { templates: [template], rules: [] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect(sentence(page, T.EMPTY_TITLE)).toBeVisible({ timeout: 25_000 });
+
+		const translated = T.templates[templateKey];
+		await newRuleButton(page).click();
+		await dialogOf(page).getByRole('button').filter({ hasText: translated.NAME }).click();
+		const editor = dialogOf(page);
+		const name = editor.getByRole('textbox', { name: T.NAME, exact: true });
+		await expect(name).toHaveValue(translated.NAME);
+		await expect(editor.getByRole('textbox', { name: T.DESCRIPTION, exact: true })).toHaveValue(
+			translated.DESCRIPTION
+		);
+		const savedName = 'Move newly assigned tasks';
+		await name.fill(savedName);
+		await editor.getByRole('button', { name: T.CREATE, exact: true }).click();
+		await expect(editor).toHaveCount(0);
+		await expect.poll(() => ruleNames(page), { timeout: 15_000 }).toEqual([savedName]);
+
+		const readsBeforeReload = served.countOf('GET', ROUTE);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect.poll(() => served.countOf('GET', ROUTE), { timeout: 25_000 }).toBeGreaterThan(readsBeforeReload);
+		await expect.poll(() => ruleNames(page), { timeout: 15_000 }).toEqual([savedName]);
+		await expect(ruleRows(page)).toContainText(`${T.triggers.TASK_ASSIGNED} → ${T.actions.SET_STATUS}`);
+		await expect(
+			ruleRows(page).getByRole('switch', { name: filled('SWITCH_ARIA', { name: savedName }), exact: true })
+		).toBeChecked();
+		const writes = served.calls.filter((call) => call.method !== 'GET');
+		expect(writes.map((call) => [call.method, call.path])).toEqual([['POST', ROUTE]]);
+		expect(JSON.parse(String(writes[0].body))).toEqual({
+			organizationId: organizationIdOf(fixture),
+			name: savedName,
+			description: translated.DESCRIPTION,
+			templateKey,
+			projectId: null,
+			organizationTeamId: null,
+			isEnabled: true,
+			trigger: template.trigger,
+			conditions: template.conditions,
+			actions: template.actions
+		});
+	});
+
 	// ---------------------------------------------------------------- 9. editing a rule, and an edit the editor refuses
 
 	test('9 · editing a rule: the form opened with the rule, the full body it puts, and an incomplete edit it refuses', async ({
