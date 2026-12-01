@@ -329,9 +329,12 @@ const nextMonthPeriod = () => {
 };
 
 const formatWith = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(WORKSPACE_LOCALE, options);
-/** `formatPeriod` (`dashboard-period.ts:147-158`) with `yearFormatOptions(false)` — the year only shows off-year. */
-const periodTextOf = (from: Date, to: Date) =>
-	flat(formatWith({ month: 'short', day: 'numeric' }).formatRange(from, to));
+/** The period heading shows the year for ranges outside this year or across New Year. */
+const periodTextOf = (from: Date, to: Date) => {
+	const showsYear = from.getFullYear() !== to.getFullYear() || from.getFullYear() !== new Date().getFullYear();
+	const format = formatWith({ month: 'short', day: 'numeric', year: showsYear ? 'numeric' : undefined });
+	return flat(format.formatRange(from, to));
+};
 const shortDayOf = (day: Date) => formatWith({ month: 'short', day: 'numeric' }).format(day);
 /** The day card's day (`payments-due-statement-card.tsx:320`). */
 const longDayOf = (day: Date) => formatWith({ weekday: 'long', month: 'long', day: 'numeric' }).format(day);
