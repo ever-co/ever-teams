@@ -670,7 +670,7 @@ test.describe('time import settings ui', () => {
 		await expect(
 			guide.getByText(
 				msg('timeImport.COLUMNS_DESCRIPTION', {
-					timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
+					timeZone: importTimeZone
 				}),
 				{ exact: true }
 			)
