@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import { activeTeamState, tasksByTeamState } from '@/core/stores';
 import { useLocalStorageState } from '@/core/hooks/common/use-local-storage-state';
+import { useToday } from '@/core/hooks/common/use-today';
 import { useOrganizationProjectsQuery } from '@/core/hooks/organizations/projects/use-organization-projects-query';
 import { useTaskStatusesQuery } from './use-task-statuses-query';
 import { useTaskPrioritiesValue } from './use-task-priorities-value';
@@ -243,13 +244,15 @@ export function useTeamTasksView(options: TeamTasksViewOptions = {}) {
 	// A board has its lanes for groups, a timeline one row per task: their tasks come in the view's ordering alone,
 	// and a group collapsed in the list hides nothing there, nor from the selection.
 	const isUngrouped = shownTeamTasksLayout(settings) !== 'list';
+	const today = useToday();
 	const groupedSettings = useMemo<TeamTasksViewSettings>(
 		() => (isUngrouped ? { ...settings, grouping: 'none' } : settings),
 		[isUngrouped, settings]
 	);
 	const groups = useMemo(
-		() => buildTeamTasksGroups(listedTasks, groupedSettings, lookups, priorityValues, manualOrder),
-		[listedTasks, groupedSettings, lookups, priorityValues, manualOrder]
+		() => buildTeamTasksGroups(listedTasks, groupedSettings, lookups, priorityValues, manualOrder, today.getTime()),
+		// `today` moves at local midnight, so the due-date groups never stay on yesterday's classification
+		[listedTasks, groupedSettings, lookups, priorityValues, manualOrder, today]
 	);
 	/** The listed tasks in the view's manual order, groups aside: what a move is made against. */
 	const shownOrder = useMemo(
