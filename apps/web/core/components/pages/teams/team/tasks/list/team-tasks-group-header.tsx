@@ -2,16 +2,23 @@
 
 import { memo, type CSSProperties, type ReactNode } from 'react';
 import { useAtomValue } from 'jotai';
-import { useTranslations } from 'next-intl';
+import { useTranslations, type DottedLanguageObjectStringPaths } from 'next-intl';
 import { Checkbox } from '@/core/components/common/checkbox';
-import { ChevronRight, Plus, User } from '@/core/components/icons';
+import { Calendar, ChevronRight, CircleAlert, Plus, User } from '@/core/components/icons';
 import { dataColorHue, isPaintableColor } from '@/core/components/tasks/task-data-color';
 import { TaskPropertyIcon, TaskPropertyPlaceholderIcon } from '@/core/components/tasks/task-property-icon';
 import { PersonAvatar } from '@/core/components/teams/people-avatars';
 import { activeTeamWorkedDurationByTaskState } from '@/core/stores';
 import { secondsToTime } from '@/core/lib/helpers/date-and-time';
 import { cn } from '@/core/lib/helpers';
-import { isNoLabelGroup, labelColorOf, NONE_VALUE, type TeamTasksGroup } from '@/core/lib/utils/team-tasks-view';
+import {
+	DUE_DATE_BUCKETS,
+	isNoLabelGroup,
+	labelColorOf,
+	NONE_VALUE,
+	type DueDateBucket,
+	type TeamTasksGroup
+} from '@/core/lib/utils/team-tasks-view';
 import type { TTask } from '@/core/types/schemas/task/task.schema';
 import { useTeamTasksList } from './team-tasks-list-context';
 import { TEAM_TASK_WIDE_CELL } from './team-tasks-grid';
@@ -131,6 +138,9 @@ function useGroupIdentity(group: TeamTasksGroup): GroupIdentity {
 	if (group.grouping === 'label') {
 		return labelIdentityOf(group, t('timer.labels.NO_LABEL'));
 	}
+	if (group.grouping === 'dueDate') {
+		return dueDateIdentityOf(group, (key) => t(key));
+	}
 	if (isNone) {
 		const glyph = <TaskPropertyPlaceholderIcon kind="issueType" />;
 		return { glyph, name: t('pages.teamTasks.NO_ISSUE_TYPE'), keepsCase: true };
@@ -147,6 +157,31 @@ function labelIdentityOf(group: TeamTasksGroup, noLabelName: string): GroupIdent
 	const color = labelColorOf(group.tasks, group.value);
 	const glyph = <TaskPropertyIcon kind="label" name={group.value} color={color} />;
 	return { glyph, name: group.value, keepsCase: true };
+}
+
+const DUE_DATE_NAME_KEYS: Record<DueDateBucket, DottedLanguageObjectStringPaths> = {
+	overdue: 'pages.teamTasks.DUE_OVERDUE',
+	earlier: 'pages.teamTasks.DUE_EARLIER',
+	today: 'pages.teamTasks.DUE_TODAY',
+	tomorrow: 'pages.teamTasks.DUE_TOMORROW',
+	week: 'pages.teamTasks.DUE_WITHIN_WEEK',
+	later: 'pages.teamTasks.DUE_LATER'
+};
+
+/** A due-date band: how far off its tasks are due, or "No due date"; overdue is drawn in the alert colour. */
+function dueDateIdentityOf(group: TeamTasksGroup, t: (key: DottedLanguageObjectStringPaths) => string): GroupIdentity {
+	const bucket = DUE_DATE_BUCKETS.find((candidate) => candidate === group.value);
+	if (!bucket) {
+		const glyph = <Calendar className="size-4 text-muted-foreground" />;
+		return { glyph, name: t('pages.teamTasks.NO_DUE_DATE'), keepsCase: true };
+	}
+	const glyph =
+		bucket === 'overdue' ? (
+			<CircleAlert className="size-4 text-destructive" />
+		) : (
+			<Calendar className="size-4 text-muted-foreground" />
+		);
+	return { glyph, name: t(DUE_DATE_NAME_KEYS[bucket]), keepsCase: true };
 }
 
 function selectionStateOf(ids: string[], selectedIds: ReadonlySet<string>): CheckedState {
