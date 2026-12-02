@@ -38,7 +38,7 @@ const GROUPING_LABEL_KEYS: Record<TeamTasksGrouping, DottedLanguageObjectStringP
 	issueType: 'taskMenus.fields.issueType',
 	label: 'taskMenus.fields.label',
 	dueDate: 'pages.taskDetails.DUE_DATE',
-	none:'pages.teamTasks.GROUP_NONE'
+	none: 'pages.teamTasks.GROUP_NONE'
 };
 
 const ORDERING_LABEL_KEYS: Record<TeamTasksOrdering, DottedLanguageObjectStringPaths> = {

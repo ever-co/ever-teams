@@ -1,3 +1,4 @@
+import { runInThisContext } from 'node:vm';
 import {
 	buildTeamTasksGroups,
 	DEFAULT_TEAM_TASKS_VIEW,
@@ -12,6 +13,24 @@ import type { TTaskStatus } from '@/core/types/schemas';
 
 // Wednesday 10 June 2026, mid-afternoon in the machine's own zone.
 const NOW = new Date(2026, 5, 10, 15, 30).getTime();
+
+/**
+ * Runs `body` with the clock in `zone`, as a browser there would be. Jest hands each test file a copy of
+ * process.env, where TZ changes nothing: the zone is set on the real process, reached through node:vm.
+ */
+function inZone<T>(zone: string, body: () => T): T {
+	const host = runInThisContext('process') as NodeJS.Process;
+	const previous = host.env.TZ;
+	const current = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	host.env.TZ = zone;
+	try {
+		return body();
+	} finally {
+		// Deleting TZ does not reset the clock's zone: set the one before first.
+		host.env.TZ = previous ?? current;
+		if (previous === undefined) delete host.env.TZ;
+	}
+}
 
 const DONE = { id: 'done', name: 'Done', isDone: true } as unknown as TTaskStatus;
 const TODO = { id: 'todo', name: 'Todo', isTodo: true } as unknown as TTaskStatus;
@@ -56,6 +75,42 @@ describe('the due-date group of a task', () => {
 	});
 });
 
+describe('the due-date group of a task, for a reader in another zone', () => {
+	it('switches the clock’s zone for real (the cases below would hold in one zone)', () => {
+		expect(inZone('America/Los_Angeles', () => new Date(2026, 5, 10).getTimezoneOffset())).toBe(420);
+		expect(inZone('Pacific/Kiritimati', () => new Date(2026, 5, 10).getTimezoneOffset())).toBe(-840);
+	});
+
+	it.each(['Pacific/Pago_Pago', 'America/Los_Angeles', 'UTC', 'Asia/Tokyo', 'Pacific/Kiritimati'])(
+		'reads a due date stored at midnight UTC as the day it names in %s, early and late in the day',
+		(zone) => {
+			inZone(zone, () => {
+				for (const hour of [0, 23]) {
+					const now = new Date(2026, 5, 10, hour, 30).getTime();
+					const at = `${zone} ${hour}:30`;
+					expect(`${at} ${dueDateBucketOf('2026-06-09T00:00:00.000Z', false, now)}`).toBe(`${at} overdue`);
+					expect(`${at} ${dueDateBucketOf('2026-06-10T00:00:00.000Z', false, now)}`).toBe(`${at} today`);
+					expect(`${at} ${dueDateBucketOf('2026-06-11T00:00:00.000Z', false, now)}`).toBe(`${at} tomorrow`);
+					expect(`${at} ${dueDateBucketOf('2026-06-17T00:00:00.000Z', false, now)}`).toBe(`${at} week`);
+					expect(`${at} ${dueDateBucketOf('2026-06-18T00:00:00.000Z', false, now)}`).toBe(`${at} later`);
+				}
+			});
+		}
+	);
+
+	it('counts whole days across a daylight-saving change', () => {
+		inZone('America/New_York', () => {
+			// The clocks go forward on Sunday 8 March 2026 and back on Sunday 1 November 2026.
+			const beforeSpring = new Date(2026, 2, 7, 23, 30).getTime();
+			expect(dueDateBucketOf('2026-03-14', false, beforeSpring)).toBe('week');
+			expect(dueDateBucketOf('2026-03-15', false, beforeSpring)).toBe('later');
+			const beforeAutumn = new Date(2026, 9, 31, 0, 30).getTime();
+			expect(dueDateBucketOf('2026-11-07T00:00:00.000Z', false, beforeAutumn)).toBe('week');
+			expect(dueDateBucketOf('2026-11-08T00:00:00.000Z', false, beforeAutumn)).toBe('later');
+		});
+	});
+});
+
 describe('grouping the team tasks by due date', () => {
 	it('lists the tasks by how far off they are due, the ones without a due date last', () => {
 		const tasks = [
@@ -67,7 +122,14 @@ describe('grouping the team tasks by due date', () => {
 			task('tomorrow', '2026-06-11')
 		];
 		const groups = buildTeamTasksGroups(tasks, byDueDate, lookups, [], null, NOW);
-		expect(groups.map((group) => group.value)).toEqual(['overdue', 'today', 'tomorrow', 'week', 'later', NONE_VALUE]);
+		expect(groups.map((group) => group.value)).toEqual([
+			'overdue',
+			'today',
+			'tomorrow',
+			'week',
+			'later',
+			NONE_VALUE
+		]);
 		expect(groups.map((group) => group.key)).toEqual([
 			'dueDate:overdue',
 			'dueDate:today',
@@ -113,7 +175,14 @@ describe('grouping the team tasks by due date', () => {
 	it('shows the empty groups on request, but never an empty group of tasks without a due date', () => {
 		const shown = { ...byDueDate, showsEmptyGroups: true };
 		const groups = buildTeamTasksGroups([task('a', '2026-06-10')], shown, lookups, [], null, NOW);
-		expect(groups.map((group) => group.value)).toEqual(['overdue', 'earlier', 'today', 'tomorrow', 'week', 'later']);
+		expect(groups.map((group) => group.value)).toEqual([
+			'overdue',
+			'earlier',
+			'today',
+			'tomorrow',
+			'week',
+			'later'
+		]);
 	});
 
 	it('moves a task to another group when the day changes', () => {

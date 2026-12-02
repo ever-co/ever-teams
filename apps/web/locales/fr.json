@@ -2885,7 +2885,7 @@
 			"DUE_EARLIER": "Plus tôt",
 			"DUE_TODAY": "Aujourd'hui",
 			"DUE_TOMORROW": "Demain",
-			"DUE_WITHIN_WEEK": "Dans la semaine",
+			"DUE_WITHIN_WEEK": "Dans les 7 prochains jours",
 			"DUE_LATER": "Plus tard",
 			"NO_DUE_DATE": "Sans échéance",
 			"NO_USER_ASSIGNED": "Aucun utilisateur assigné",

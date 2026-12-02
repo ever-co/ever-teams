@@ -2887,7 +2887,7 @@
 			"DUE_TOMORROW": "Morgen",
 			"DUE_WITHIN_WEEK": "Binnen een week",
 			"DUE_LATER": "Later",
-			"NO_DUE_DATE": "Geen einddatum",
+			"NO_DUE_DATE": "Geen deadline",
 			"NO_USER_ASSIGNED": "Geen gebruiker toegewezen",
 			"ACTIVE_EMPTY_TITLE": "Niets in uitvoering",
 			"ACTIVE_EMPTY_MESSAGE": "Alle taken van het team zijn klaar. Ze blijven onder Klaar.",
