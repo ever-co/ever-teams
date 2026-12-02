@@ -9,7 +9,16 @@ import {
 	type TeamTasksViewSettings
 } from './team-tasks-view';
 
-const GROUPINGS: TeamTasksGrouping[] = ['status', 'priority', 'assignee', 'project', 'issueType', 'label', 'none'];
+const GROUPINGS: TeamTasksGrouping[] = [
+	'status',
+	'priority',
+	'assignee',
+	'project',
+	'issueType',
+	'label',
+	'dueDate',
+	'none'
+];
 
 const LAYOUTS: TeamTasksLayout[] = ['list', 'board', 'timeline', 'calendar', 'table'];
 

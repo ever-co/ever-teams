@@ -124,6 +124,26 @@ describe('the band of a group of the team tasks list', () => {
 		}
 	});
 
+	it('names a due-date group by how far off its tasks are due, and the tasks without one "No due date"', () => {
+		const names: Array<[string, string]> = [
+			['overdue', 'pages.teamTasks.DUE_OVERDUE'],
+			['earlier', 'pages.teamTasks.DUE_EARLIER'],
+			['today', 'pages.teamTasks.DUE_TODAY'],
+			['tomorrow', 'pages.teamTasks.DUE_TOMORROW'],
+			['week', 'pages.teamTasks.DUE_WITHIN_WEEK'],
+			['later', 'pages.teamTasks.DUE_LATER'],
+			[NONE_VALUE, 'pages.teamTasks.NO_DUE_DATE']
+		];
+		for (const [value, name] of names) {
+			const { band, unmount } = renderBand(groupOf('dueDate', value));
+
+			expect(band.textContent).toContain(name);
+			expect(isNeutral(band)).toBe(true);
+			expect(bandColorOf(band)).toBe('');
+			unmount();
+		}
+	});
+
 	it('folds and unfolds through the list, by the key of its group', () => {
 		const group = statusGroupOf('in-progress', BLUE);
 		const open = renderBand(group);

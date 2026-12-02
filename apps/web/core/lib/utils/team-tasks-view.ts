@@ -8,7 +8,15 @@ import { dayNumberOf, dayOfStoredDate } from './date-only';
 /** Which part of the team's work the page shows, from the statuses' own workflow flags. */
 export type TeamTasksScope = 'active' | 'done' | 'all';
 
-export type TeamTasksGrouping = 'status' | 'priority' | 'assignee' | 'project' | 'issueType' | 'label' | 'none';
+export type TeamTasksGrouping =
+	| 'status'
+	| 'priority'
+	| 'assignee'
+	| 'project'
+	| 'issueType'
+	| 'label'
+	| 'dueDate'
+	| 'none';
 
 /** `manual` is a saved view's own order (its `manualOrder`), offered only on a saved view. */
 export type TeamTasksOrdering = 'priority' | 'updated' | 'created' | 'dueDate' | 'number' | 'title' | 'manual';
@@ -625,12 +633,63 @@ function groupByProject(tasks: TTask[], projectNames: Map<string, string>) {
 	return groups;
 }
 
+/** How far a due date is from the reader's today, as the due-date grouping reads it. */
+export type DueDateBucket = 'overdue' | 'earlier' | 'today' | 'tomorrow' | 'week' | 'later';
+
+/** The due-date groups in the order the list shows them, the tasks without a due date coming last. */
+export const DUE_DATE_BUCKETS: readonly DueDateBucket[] = ['overdue', 'earlier', 'today', 'tomorrow', 'week', 'later'];
+
+/** "Within a week" runs from the day after tomorrow to this many days from today. */
+const WEEK_BUCKET_LAST_DAY = 7;
+
+/**
+ * The due-date group of a task: a day before today is overdue (a finished task is never late: it is earlier), then
+ * today, tomorrow, the days up to a week from today, and later. Days are the reader's, as for the due-date tone.
+ * Null when the task has no due date (or one that cannot be read).
+ */
+export function dueDateBucketOf(
+	dueDate: Date | string | null | undefined,
+	isDone: boolean,
+	now: number
+): DueDateBucket | null {
+	const dueDay = dayOfStoredDate(dueDate);
+	if (dueDay === null) {
+		return null;
+	}
+	const daysAway = dueDay - dayNumberOf(new Date(now));
+	if (daysAway < 0) {
+		return isDone ? 'earlier' : 'overdue';
+	}
+	if (daysAway === 0) {
+		return 'today';
+	}
+	if (daysAway === 1) {
+		return 'tomorrow';
+	}
+	if (daysAway <= WEEK_BUCKET_LAST_DAY) {
+		return 'week';
+	}
+	return 'later';
+}
+
+function groupByDueDate(tasks: TTask[], statuses: TTaskStatus[], now: number) {
+	const byBucket = new Map<string, TTask[]>();
+	for (const task of tasks) {
+		const bucket = dueDateBucketOf(task.dueDate, isTaskDone(task, statuses), now);
+		pushTo(byBucket, bucket ?? NONE_VALUE, task);
+	}
+	const groups = DUE_DATE_BUCKETS.map((bucket) => groupOf('dueDate', bucket, byBucket.get(bucket) ?? []));
+	groups.push(groupOf('dueDate', NONE_VALUE, byBucket.get(NONE_VALUE) ?? []));
+	return groups;
+}
+
 export function buildTeamTasksGroups(
 	tasks: TTask[],
 	settings: TeamTasksViewSettings,
 	lookups: TeamTasksLookups,
 	priorityValues: string[],
-	manualOrder?: readonly string[] | null
+	manualOrder?: readonly string[] | null,
+	now: number = Date.now()
 ): TeamTasksGroup[] {
 	const sorted = sortTeamTasks(tasks, settings.ordering, settings.isDescending, manualOrder);
 	let groups: TeamTasksGroup[];
@@ -646,6 +705,8 @@ export function buildTeamTasksGroups(
 		groups = groupByProject(sorted, lookups.projectNames);
 	} else if (settings.grouping === 'label') {
 		groups = groupByLabel(sorted);
+	} else if (settings.grouping === 'dueDate') {
+		groups = groupByDueDate(sorted, lookups.statuses, now);
 	} else {
 		groups = [groupOf('none', 'all', sorted)];
 	}
