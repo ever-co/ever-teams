@@ -1264,6 +1264,70 @@ test.describe('lane-a chat conversation', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('discarding one failed message lets the other be retried and delivered', async ({ page, fixture, shield }) => {
+		const served = await serveChat(page, { ...servedStore(fixture), refuse: { send: 500 } });
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const field = composerOf(page, 'random');
+		const pending = chatPane(page).locator('[data-message-id^="pending:"]');
+		const firstText = 'Discard these meeting notes';
+		const secondText = 'Keep this project update';
+		const first = pending.filter({ hasText: firstText });
+		const second = pending.filter({ hasText: secondText });
+		const failedToast = page.locator('[data-sonner-toast]').filter({ hasText: T.SEND_FAILED });
+		const dismissFailure = async () => {
+			await failedToast.getByRole('button', { name: 'Close toast', exact: true }).click();
+			await expect(failedToast).toHaveCount(0);
+		};
+
+		await field.fill(firstText);
+		await sendButton(page).click();
+		const discard = first.getByRole('button', { name: T.DISCARD, exact: true });
+		await expect(discard).toBeVisible();
+		await dismissFailure();
+		await field.fill(secondText);
+		await sendButton(page).click();
+		await expect(second.getByRole('button', { name: T.RETRY, exact: true })).toBeVisible();
+		await expect(pending).toHaveCount(2);
+		await dismissFailure();
+
+		await discard.click();
+		await expect(first).toHaveCount(0);
+		await expect(pending).toHaveCount(1);
+		await expect(second).toContainText(T.SEND_FAILED);
+		await expect(second.getByRole('button', { name: T.DISCARD, exact: true })).toBeEnabled();
+		served.script.refuse = {};
+		await second.getByRole('button', { name: T.RETRY, exact: true }).click();
+		const delivered = rowOf(page, 'srv-1');
+		await expect(delivered).toContainText(secondText);
+		await expect(pending).toHaveCount(0);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(delivered).toContainText(secondText);
+		await expect(rowOf(page, MSG_NEWEST)).toContainText('the newest one');
+		await expect(chatPane(page).getByText(firstText, { exact: true })).toHaveCount(0);
+		await expect(pending).toHaveCount(0);
+
+		const writes = served.calls.filter(
+			(call) => call.path.includes('/messages') && !['GET', 'OPTIONS'].includes(call.method)
+		);
+		const path = `/api/chat/conversations/${ID_RANDOM}/messages`;
+		const sends = writes.map((call) => ({
+			method: call.method,
+			path: call.path,
+			body: JSON.parse(String(call.body))
+		}));
+		expect(sends).toMatchObject([
+			{ method: 'POST', path, body: { body: firstText } },
+			{ method: 'POST', path, body: { body: secondText } },
+			{ method: 'POST', path, body: { body: secondText } }
+		]);
+		expect(sends[1].body.nonce).toEqual(expect.any(String));
+		expect(sends[2].body.nonce).toBe(sends[1].body.nonce);
+		expect(sends[0].body.nonce).not.toBe(sends[1].body.nonce);
+		expect(
+			consoleFindings(shield, [armedRefusal(`HTTP Error: POST /chat/conversations/${ID_RANDOM}/messages 500`)])
+		).toEqual([]);
+	});
+
 	test('a refused send: the row it leaves behind, and what Retry sends again', async ({ page, fixture, shield }) => {
 		const served = await serveChat(page, { ...servedStore(fixture), refuse: { send: 500 } });
 		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
