@@ -527,6 +527,98 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 		expect(shield.consoleErrors()).toEqual([]);
 	});
 
+	test('reopening a resolved document discussion keeps its reply with the original thread', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const root = {
+			id: '71000000-0000-4000-8000-000000000001',
+			entity: 'Document',
+			entityId: PAGE_ID,
+			comment: 'Review the revised schedule',
+			createdAt: '2026-01-05T10:00:00.000Z',
+			employeeId: fixture.ids.employee,
+			createdByUserId: fixture.ids.user,
+			parentId: null
+		};
+		const reply = {
+			...root,
+			id: '72000000-0000-4000-8000-000000000002',
+			parentId: root.id,
+			employeeId: fixture.ids.teammateEmployee,
+			createdByUserId: fixture.ids.teammateUser,
+			comment: 'The revised dates work for me',
+			createdAt: '2026-01-05T10:05:00.000Z'
+		};
+		let resolution: { resolved: boolean; resolvedAt: string | null } = { resolved: false, resolvedAt: null };
+		const writes: Array<{ method: string; path: string; body: unknown }> = [];
+		const commentsPath = '/api/comment';
+		const rootPath = `${commentsPath}/${root.id}`;
+		await page.route(
+			(url) =>
+				url.origin === MOCK_API_ORIGIN &&
+				(url.pathname === commentsPath || url.pathname.startsWith(commentsPath + '/')),
+			async (route) => {
+				const request = route.request();
+				const method = request.method();
+				const url = new URL(request.url());
+				if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (method === 'GET') {
+					if (
+						url.pathname !== commentsPath ||
+						url.searchParams.get('where[entity]') !== 'Document' ||
+						url.searchParams.get('where[entityId]') !== PAGE_ID
+					)
+						return route.fallback();
+					return route.fulfill({
+						headers: CORS_HEADERS,
+						json: { items: [{ ...root, ...resolution }, reply], total: 2 }
+					});
+				}
+				const body = request.postDataJSON();
+				writes.push({ method, path: url.pathname, body });
+				if (method !== 'PUT' || url.pathname !== rootPath) return route.fallback();
+				resolution = { resolved: body.resolved, resolvedAt: body.resolvedAt };
+				return route.fulfill({ headers: CORS_HEADERS, json: { ...root, ...resolution } });
+			}
+		);
+
+		await openDocsPage(page, fixture, { canWrite: true });
+		const commentsButton = page.getByRole('button', { name: EN_DOCS.COMMENTS, exact: true });
+		await commentsButton.click();
+		const panel = page.getByRole('complementary', { name: EN_DOCS.COMMENTS, exact: true });
+		const openTab = panel.getByRole('tab').filter({ hasText: EN_DOCS.COMMENTS_OPEN });
+		const resolvedTab = panel.getByRole('tab').filter({ hasText: EN_DOCS.COMMENTS_RESOLVED });
+		const thread = panel.locator(`[data-thread-id="${root.id}"]`);
+		const resolve = thread.getByRole('button', { name: EN_DOCS.COMMENT_RESOLVE, exact: true });
+		await expect(thread.getByText(reply.comment, { exact: true })).toBeVisible();
+		await resolve.click();
+		await expect(resolvedTab).toContainText('1');
+		await resolvedTab.click();
+		await expect(thread.getByText(root.comment, { exact: true })).toBeVisible();
+		await expect(thread.getByText(reply.comment, { exact: true })).toBeVisible();
+		await thread.getByRole('button', { name: EN_DOCS.COMMENT_REOPEN, exact: true }).click();
+		await expect(openTab).toContainText('1');
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await commentsButton.click();
+		await expect(openTab).toHaveAttribute('aria-selected', 'true');
+		await expect(resolvedTab).toContainText('0');
+		await expect(resolve).toBeVisible();
+		await expect(thread.getByText(root.comment, { exact: true })).toBeVisible();
+		await expect(thread.getByText(reply.comment, { exact: true })).toBeVisible();
+		expect(writes).toMatchObject([
+			{
+				method: 'PUT',
+				path: rootPath,
+				body: { resolved: true, resolvedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) }
+			},
+			{ method: 'PUT', path: rootPath, body: { resolved: false, resolvedAt: null } }
+		]);
+		expect(shield.consoleErrors()).toEqual([]);
+	});
+
 	test('C · canWrite absent (a platform that predates the field) — editable, and no such notice', async ({
 		page,
 		fixture,
