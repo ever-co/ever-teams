@@ -97,7 +97,7 @@ chatter in three browser cases whose sign-in request went straight to the mock. 
 | file | reds | verdicts (A app / M mock gap / C contention / T wrong assumption) | re-run by this lane |
 | --- | --- | --- | --- |
 | `route-refusals.spec.ts` | 7 | 4 T, 3 carrying A (`/api/auth/login` 500 crash; unguarded join relay; the bearer-less `/user/me` check), 2 carrying M | **`17 passed (22.3s)`** — `E:\Coding\.tmp\lane-b-diag-refusals-1.log`, on a lane this lane started itself; every case 46-420 ms, so no C among them |
-| `passcode-journey.spec.ts` | 5 | 5 T, one carrying A (the too-short-code silence) | none yet — the lane was taken back before a run |
+| `passcode-journey.spec.ts` | 5 | 5 T, one carrying A (the too-short-code silence, since fixed: T-3093) | none yet — the lane was taken back before a run |
 | `password-journey.spec.ts` | 4 | 4 T (three: `'/api/auth/'` matching NextAuth's own `/api/auth/session`; one: the password POST goes to the mock, not to this app) | none |
 | `password-recovery.spec.ts` | 4 | 3 T (forgot and reset both take the direct branch; one eager-message `textContent()` hang) + **1 open** (the six rules, `:201`) | one fixed in code (`:255`), two queued with their exact fix written in PLAN.md §9 |
 | `signup-forms.spec.ts` | 4 | 2 T fixed (the same eager-`textContent()` hang; a `getByText` that hit both the `<h1>` and the `sr-only` `<legend>`), **2 open** (`:211`, `:253`: the register route really is on the app leg, so the form never submitted) | none |
