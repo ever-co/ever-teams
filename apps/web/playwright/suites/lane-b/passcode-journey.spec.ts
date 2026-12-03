@@ -304,6 +304,11 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 			fieldError(view, 'passcode-code'),
 			'a too-short code was refused without any message under the code field'
 		).toBeVisible();
+		// The sign-in step words it as a sign-in code (`pages.auth.SIGN_IN_CODE_TOO_SHORT`), not as an invitation code
+		await expect(
+			fieldError(view, 'passcode-code'),
+			'the too-short code message is not the sign-in wording'
+		).toContainText('Your sign-in code must contain 8 characters');
 		await expect(
 			view.locator('#passcode-code-label'),
 			'a too-short code left the code step; the person should still be on it'

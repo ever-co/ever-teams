@@ -2444,6 +2444,7 @@
 			"ENTER_EMAIL": "Voer e-mail in",
 			"WORKSPACES_NOT_FOUND": "Werkruimtes niet gevonden",
 			"INVALID_CODE_TRY_AGAIN": "Ongeldige code. Probeer opnieuw.",
+			"SIGN_IN_CODE_TOO_SHORT": "Je inlogcode moet {length} tekens bevatten",
 			"EXISTING_ACCOUNT_SIGN_IN_FIRST": "Dit e-mailadres heeft al een account. Log daarop in en accepteer daarna de uitnodiging vanaf je startpagina.",
 			"EMPTY_WORKSPACE_WARNING_TITLE": "Deze werkruimte heeft geen teams",
 			"EMPTY_WORKSPACE_WARNING_MESSAGE": "U wordt gevraagd een team aan te maken na het inloggen.",

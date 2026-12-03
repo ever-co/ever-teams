@@ -1,5 +1,6 @@
 'use client';
 
+import { AUTH_CODE_LENGTH } from '@/core/constants/config/constants';
 import { authFormValidate } from '@/core/lib/helpers/validations';
 import { ISigninEmailConfirmWorkspaces } from '@/core/types/interfaces/auth/auth';
 import { AxiosError, isAxiosError } from 'axios';
@@ -333,13 +334,25 @@ export function useAuthenticationPasscode() {
 		[queryCall]
 	);
 
+	/**
+	 * `authFormValidate` words a short code for an invitation. This is the sign-in step, where the person typed a
+	 * sign-in code, so the code error is replaced by the translated sign-in wording (the only error it gives a code).
+	 */
+	const validateSignInForm = (keys: Parameters<typeof authFormValidate>[0]) => {
+		const result = authFormValidate(keys, formValues as any);
+		if (result.errors.code) {
+			result.errors.code = t('pages.auth.SIGN_IN_CODE_TOO_SHORT', { length: AUTH_CODE_LENGTH });
+		}
+		return result;
+	};
+
 	const handleCodeSubmit = (e: React.FormEvent<HTMLFormElement>) => {
 		e.preventDefault();
 		setErrors({});
 		setStatus('loading');
 
 		if (everIdConfirm) {
-			const { errors, valid } = authFormValidate(['code'], formValues as any);
+			const { errors, valid } = validateSignInForm(['code']);
 			if (!valid) {
 				setStatus('error');
 				setErrors(errors);
@@ -349,7 +362,7 @@ export function useAuthenticationPasscode() {
 			return;
 		}
 
-		const { errors, valid } = authFormValidate(['email', 'code'], formValues as any);
+		const { errors, valid } = validateSignInForm(['email', 'code']);
 		if (!valid) {
 			// The code step shows its error line only while the status is 'error' (as the Ever ID branch above does)
 			setStatus('error');
@@ -364,6 +377,7 @@ export function useAuthenticationPasscode() {
 		});
 	};
 
+	/** The Join team flow (`JoinTeamModal`, `JoinTeamPage`): its field is an invitation code, so it keeps that wording. */
 	const handleSubmit = (e: any) => {
 		e.preventDefault();
 		setErrors({});

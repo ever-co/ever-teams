@@ -262,7 +262,8 @@ describe('useAuthenticationPasscode in Ever ID mode', () => {
 		await submitCode(result, 'AB');
 
 		expect(mockConfirmLink).not.toHaveBeenCalled();
-		expect(result.current.errors.code).toBeTruthy();
+		expect(result.current.status).toBe('error');
+		expect(result.current.errors).toEqual({ code: 'pages.auth.SIGN_IN_CODE_TOO_SHORT' });
 	});
 
 	it.each([
