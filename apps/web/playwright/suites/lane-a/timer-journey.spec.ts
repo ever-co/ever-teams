@@ -291,6 +291,72 @@ test.describe('a timer run from start to stop', () => {
 		expect(browserWritesTo(writes, MOCK_STOP)).toEqual([]);
 	});
 
+	test('opts out of billing the default project before starting a task without its own project', async ({
+		app,
+		page,
+		fixture,
+		mock
+	}) => {
+		const projects = '/api/organization-projects';
+		const projectPath = projects + '/' + fixture.ids.project;
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && [projects, projectPath].includes(url.pathname),
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const data = await response.json();
+				const json =
+					new URL(route.request().url()).pathname === projects
+						? {
+								...data,
+								items: data.items.map((project: { id: string }) =>
+									project.id === fixture.ids.project ? { ...project, billable: true } : project
+								)
+							}
+						: { ...data, billable: true };
+				return route.fulfill({ response, json });
+			}
+		);
+		await app('/', { scenario: { manager: false, hasPlan: false, requirePlanToTrack: false } });
+		const task = await page.request.get(MOCK_ORIGIN + '/api/tasks/' + fixture.ids.task);
+		expect(task.ok()).toBe(true);
+		const selected = await task.json();
+		expect(selected.id).toBe(fixture.ids.task);
+		expect(selected.projectId ?? null).toBeNull();
+		const team = await page.request.get(MOCK_ORIGIN + '/api/organization-team/' + fixture.ids.teamA);
+		expect(team.ok()).toBe(true);
+		const currentTeam = await team.json();
+		expect(currentTeam.defaultProjectId ?? currentTeam.projects[0]?.id).toBe(fixture.ids.project);
+		await expect(page.getByRole('textbox', { name: 'What are you working on?' })).toHaveValue(fixture.names.task);
+		const timer = page.locator('[data-timer-surface]:visible');
+		const billable = timer.getByRole('button', { name: 'Billable', exact: true });
+		await expect(billable).toHaveAttribute('aria-pressed', 'true');
+		await billable.click();
+		await expect(billable).toHaveAttribute('aria-pressed', 'false');
+		const writes = recordWrites(page);
+		await timer.getByRole('button', { name: 'Start timer', exact: true }).click();
+		const stop = timer.getByRole('button', { name: 'Stop timer', exact: true });
+		await expect(stop).toBeVisible();
+		await expect(billable).toHaveAttribute('aria-disabled', 'true');
+		await expect(billable).toHaveAttribute('aria-pressed', 'false');
+		expect(browserWritesTo(writes, MOCK_START).map((w) => w.body)).toEqual([
+			expect.objectContaining({
+				taskId: fixture.ids.task,
+				projectId: fixture.ids.project,
+				isBillable: false,
+				organizationTeamId: fixture.ids.teamA
+			})
+		]);
+		await stop.click();
+		await expect(timer.getByRole('button', { name: 'Start timer', exact: true })).toHaveAttribute(
+			'aria-disabled',
+			'false'
+		);
+		expect(
+			(await mock.calls(MOCK_START)).filter((call) => call.method === 'POST' && call.status === 200)
+		).toHaveLength(1);
+	});
+
 	test('the stop ends the run the mock holds, and the status is read again after it', async ({ app, mock }) => {
 		const page = await app('/', { scenario: { hasPlan: false, requirePlanToTrack: false } });
 		const writes = recordWrites(page);
