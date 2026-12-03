@@ -55,8 +55,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   `user-team-active-task.tsx:37` prints (`--`), in both teams; the rows without a task are word for word
  *   unchanged.
  *
- * Not covered here: the items that leave this page (`Edit task`, `Estimate`, `Add task to favorites`, `See plans`
- * — the menu shape is asserted, their dialogs are another spec's), the 60 s team poll the survey lists (a whole-file
+ * The owner opens See plans below to edit and discard planned hours. The menu shape covers `Edit task`, `Estimate`
+ * and `Add task to favorites`. Other coverage limits include the 60 s team poll the survey lists (a whole-file
  * run never waits that long), and the second `AllTeamsPageSkeleton` at `page-component.tsx:52-54`, which needs
  * `filteredTeams.length === 0` while `userManagedTeams.length >= 2` and so was not reachable to measure.
  */
@@ -1204,6 +1204,55 @@ test('while the team list read is held: the page is the cards skeleton, with no 
 
 	/* Once the list is answered the same page is the team groups it serves. */
 	await expect(page.locator('[data-slot="accordion-item"]')).toHaveCount(teams.length, { timeout: 30_000 });
+});
+
+test('See plans restores invalid hours, normalizes a comma decimal on blur, and cancels without writes', async ({
+	page,
+	fixture,
+	mock
+}) => {
+	const planDate = '2026-03-17';
+	await mock.scenario({ planDate });
+
+	await openAllTeams(page, fixture);
+	await page.clock.setFixedTime(new Date(`${planDate}T12:00:00Z`));
+
+	await openRowMenu(page, TEAM_ALPHA, MANAGER_NAME);
+	await menuItem(page, EN.common.plan.SEE_PLANS).click();
+
+	const editorDialog = page.getByRole('dialog');
+	const plannedTime = editorDialog.getByRole('textbox', { name: 'Planned time', exact: true });
+
+	await expect(editorDialog).toBeVisible();
+	await expect(plannedTime).toHaveValue('8');
+
+	await plannedTime.fill('');
+	await plannedTime.pressSequentially('3h');
+	await plannedTime.press('Tab');
+
+	await expect(page.getByText('Enter the hours as H:MM or as a decimal, like 4.5')).toBeVisible();
+	await expect(plannedTime).toHaveValue('8');
+
+	await plannedTime.fill('');
+	await plannedTime.pressSequentially('2,5');
+	await plannedTime.press('Tab');
+
+	await expect(plannedTime).toHaveValue('2:30');
+
+	await editorDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(editorDialog).toBeHidden();
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await openRowMenu(page, TEAM_ALPHA, MANAGER_NAME);
+	await menuItem(page, EN.common.plan.SEE_PLANS).click();
+
+	await expect(editorDialog).toBeVisible();
+	await expect(plannedTime).toHaveValue('8');
+
+	const writes = (await mock.requests()).filter(
+		(call) => call.method !== 'GET' && call.method !== 'OPTIONS' && /^\/api\/daily-plan(?:\/|$)/.test(call.path)
+	);
+	expect(writes).toEqual([]);
 });
 
 test('promoting a shared member in Beta leaves their Alpha role unchanged after reload', async ({ page, fixture }) => {
