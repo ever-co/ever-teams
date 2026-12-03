@@ -570,6 +570,30 @@ const sectionText = async (page: Page) => {
 const pickFile = async (page: Page, name: string, buffer: Buffer, mimeType = 'text/csv') =>
 	page.locator('input[type=file]').setInputFiles({ name, mimeType, buffer });
 
+/**
+ * A field select's accessible name: the label's own words and its requirement chip, space separated
+ * (`Date Required`, `Start time Required`, `End time One of the two`, and plain `Member` — `probe5-1.log`).
+ */
+const fieldCombo = (fieldKey: string, requirementKey?: string) =>
+	[
+		msg(`timeImport.mapping.fields.${fieldKey}`),
+		...(requirementKey ? [msg(`timeImport.columns.${requirementKey}`)] : [])
+	].join(' ');
+/**
+ * One pick of one of these selects. Only the popup of the select that is open is a **visible**
+ * `role="listbox"`: a closed popup stays mounted, hidden, and carries the same option names
+ * (`probe8-1.log` printed two `select-content` nodes with one visible; `subset-2.log` is where a plain
+ * `getByRole('option')` resolved to two). Escape closes it and the wait makes the next pick unambiguous
+ * (the whole flow is measured in `probe9-1.log`).
+ */
+const chooseColumn = async (page: Page, comboName: string, columnName: string) => {
+	const combo = page.getByRole('combobox', { name: comboName, exact: true });
+	await combo.click();
+	await page.locator('[role="listbox"]:visible').getByRole('option', { name: columnName, exact: true }).click();
+	await page.keyboard.press('Escape');
+	await expect(page.locator('[role="listbox"]:visible')).toHaveCount(0);
+};
+
 const downloadOf = async (page: Page, button: Locator) => {
 	const downloadPromise = page.waitForEvent('download');
 	await button.click();
@@ -953,29 +977,6 @@ test.describe('time import settings ui', () => {
 			.getByRole('combobox')
 			.evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? '').replace(/\s+/g, ' ').trim()));
 		report('columnsStep', { combos, blocker: await section.locator('[role=status]').innerText() });
-		/**
-		 * A field select's accessible name: the label's own words and its requirement chip, space separated
-		 * (`Date Required`, `Start time Required`, `End time One of the two`, and plain `Member` — `probe5-1.log`).
-		 */
-		const fieldCombo = (fieldKey: string, requirementKey?: string) =>
-			[
-				msg(`timeImport.mapping.fields.${fieldKey}`),
-				...(requirementKey ? [msg(`timeImport.columns.${requirementKey}`)] : [])
-			].join(' ');
-		/**
-		 * One pick of one of these selects. Only the popup of the select that is open is a **visible**
-		 * `role="listbox"`: a closed popup stays mounted, hidden, and carries the same option names
-		 * (`probe8-1.log` printed two `select-content` nodes with one visible; `subset-2.log` is where a plain
-		 * `getByRole('option')` resolved to two). Escape closes it and the wait makes the next pick unambiguous
-		 * (the whole flow is measured in `probe9-1.log`).
-		 */
-		const chooseColumn = async (comboName: string, columnName: string, exact = true) => {
-			const combo = page.getByRole('combobox', { name: comboName, exact: true });
-			await combo.click();
-			await page.locator('[role="listbox"]:visible').getByRole('option', { name: columnName, exact }).click();
-			await page.keyboard.press('Escape');
-			await expect(page.locator('[role="listbox"]:visible')).toHaveCount(0);
-		};
 		const missingParts = [
 			msg('timeImport.mapping.fields.DATE'),
 			msg('timeImport.mapping.fields.START_TIME'),
@@ -1009,10 +1010,10 @@ test.describe('time import settings ui', () => {
 		).toBeVisible();
 		expect(served.conflictQueries).toEqual([]);
 
-		await chooseColumn(fieldCombo('DATE', 'REQUIRED'), 'k1');
-		await chooseColumn(fieldCombo('START_TIME', 'REQUIRED'), 'k2');
-		await chooseColumn(fieldCombo('END_TIME', 'ONE_OF_TWO'), 'k3');
-		await chooseColumn(fieldCombo('MEMBER'), 'k4');
+		await chooseColumn(page, fieldCombo('DATE', 'REQUIRED'), 'k1');
+		await chooseColumn(page, fieldCombo('START_TIME', 'REQUIRED'), 'k2');
+		await chooseColumn(page, fieldCombo('END_TIME', 'ONE_OF_TWO'), 'k3');
+		await chooseColumn(page, fieldCombo('MEMBER'), 'k4');
 		// the columns are chosen; only the way the dates are written is still open
 		await expect(section.locator('[role=status]')).toHaveText(msg('timeImport.mapping.DATE_FORMAT_MISSING'));
 		await expect(continueButton).toBeDisabled();
@@ -1065,6 +1066,66 @@ test.describe('time import settings ui', () => {
 			}
 		]);
 		expect(served.posts).toEqual([]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('editing columns in the preview imports the corrected note from the same file', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const served = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+		const section = page.locator('#time-import');
+		await expect(section).toBeVisible();
+		const initial = 'Internal working note';
+		const corrected = 'Approved design review';
+		const file = [
+			['Workday', CSV_HEADERS.startTime, CSV_HEADERS.endTime, CSV_HEADERS.notes, 'Revised memo'].join(','),
+			['2026-11-03', '09:00', '10:00', initial, corrected].join(',')
+		].join('\n');
+		const fileName = 'weekly-hours.csv';
+		await pickFile(page, fileName, Buffer.from(file));
+
+		const columns = section.getByRole('heading', { name: msg('timeImport.COLUMNS_TITLE'), exact: true });
+		const preview = section.getByRole('heading', { name: msg('timeImport.PREVIEW_TITLE'), exact: true });
+		const reviewRows = section.getByRole('button', {
+			name: msg('timeImport.mapping.CONTINUE', { count: 1 }),
+			exact: true
+		});
+		await expect(columns).toBeVisible();
+		await chooseColumn(page, fieldCombo('DATE', 'REQUIRED'), 'Workday');
+		await reviewRows.click();
+		await expect(preview).toBeVisible();
+		await expect(section).toContainText(initial);
+		await expect(section).not.toContainText(corrected);
+
+		await section.getByRole('button', { name: msg('timeImport.mapping.EDIT'), exact: true }).click();
+		await expect(columns).toBeVisible();
+		await expect(section).toContainText(msg('timeImport.mapping.DESCRIPTION', { fileName }));
+		await chooseColumn(page, fieldCombo('NOTES'), 'Revised memo');
+		await reviewRows.click();
+		await expect(preview).toBeVisible();
+		await expect(section).toContainText(corrected);
+		await expect(section).not.toContainText(initial);
+		expect(served.posts).toHaveLength(0);
+
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ACTION', { count: 1 }), exact: true }).click();
+		await expect(section.getByRole('heading', { name: msg('timeImport.REPORT_TITLE'), exact: true })).toBeVisible();
+		await expect(section).toContainText(msg('timeImport.DONE_TITLE', { count: 1 }));
+		await expect(section).toContainText(msg('timeImport.DONE_DESCRIPTION', { duration: '1h 0m' }));
+		await expect(section).toContainText(corrected);
+		await expect(section).not.toContainText(initial);
+		expect(served.posts).toHaveLength(1);
+		expect(served.posts[0]).toMatchObject({
+			status: 201,
+			body: {
+				description: corrected,
+				employeeId: fixture.ids.employee,
+				startedAt: '2026-11-03T08:00:00.000Z',
+				stoppedAt: '2026-11-03T09:00:00.000Z'
+			}
+		});
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
