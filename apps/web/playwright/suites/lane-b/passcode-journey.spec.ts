@@ -263,7 +263,7 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 		).toHaveURL(/\/auth\/passcode/);
 	});
 
-	test('a code shorter than the 8 the app asks for never leaves the browser — and the page says nothing about it', async ({
+	test('a code shorter than the 8 the app asks for never leaves the browser — and the page says why', async ({
 		anon
 	}) => {
 		const view = await anon('/auth/passcode');
@@ -297,17 +297,18 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 		).toEqual([]);
 		await mockAskedNoNewAuthPath(asksBefore);
 
-		// REAL DEFECT, asserted as it is, and read straight off the two functions: `handleCodeSubmit`
-		// (`core/hooks/auth/use-authentication-passcode.ts:323-343`) puts the hook in status 'loading' at line 326, then
-		// runs `authFormValidate(['email','code'])` at 339 and on an invalid form only `setErrors(errors); return;` —
-		// the status is never moved to 'error'. `codeErrorOf` (`core/components/pages/auth/sign-in/code-step.tsx:29-35`)
-		// returns `null` unless `form.status === 'error'`, so the errors are stored and never shown: the person who
-		// typed too little is told nothing at all. This assertion pins that silence; a fix that shows the reason fails
-		// it, on purpose. (It held in the 2026-11-21 run too — that case died two assertions later, on the slots.)
+		// `handleCodeSubmit` (`core/hooks/auth/use-authentication-passcode.ts`) validates the form and, on a refusal,
+		// moves the status to 'error' so `codeErrorOf` (`core/components/pages/auth/sign-in/code-step.tsx`) shows the
+		// reason under the field. (It used to leave the status at 'loading', and the refusal was silent.)
 		await expect(
 			fieldError(view, 'passcode-code'),
 			'a too-short code was refused without any message under the code field'
-		).toHaveCount(0);
+		).toBeVisible();
+		// The sign-in step words it as a sign-in code (`pages.auth.SIGN_IN_CODE_TOO_SHORT`), not as an invitation code
+		await expect(
+			fieldError(view, 'passcode-code'),
+			'the too-short code message is not the sign-in wording'
+		).toContainText('Your sign-in code must contain 8 characters');
 		await expect(
 			view.locator('#passcode-code-label'),
 			'a too-short code left the code step; the person should still be on it'

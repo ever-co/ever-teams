@@ -163,6 +163,59 @@ describe('useAuthenticationPasscode → a code shorter than the sign-in code', (
 	});
 });
 
+describe('useAuthenticationPasscode → handleCodeSubmit validation', () => {
+	beforeEach(() => {
+		mockNavigateAfterSignIn.mockReset();
+		mockConfirm.mockReset();
+		mockInvite.mockReset();
+	});
+
+	it('reports a too-short code as an error (the code step only shows errors in that status) and sends nothing', async () => {
+		const { result } = renderHook(() => useAuthenticationPasscode());
+		await submitCode(result, 'a@b.co', '12345');
+
+		expect(result.current.status).toBe('error');
+		expect(result.current.errors.code).toBe('pages.auth.SIGN_IN_CODE_TOO_SHORT');
+		expect(mockConfirm).not.toHaveBeenCalled();
+		expect(mockInvite).not.toHaveBeenCalled();
+	});
+
+	it('reports a malformed e-mail as an error and sends nothing', async () => {
+		const { result } = renderHook(() => useAuthenticationPasscode());
+		await submitCode(result, 'not-an-email', '12345678');
+
+		expect(result.current.status).toBe('error');
+		expect(result.current.errors.email).toBeTruthy();
+		expect(mockConfirm).not.toHaveBeenCalled();
+	});
+
+	it('still confirms a complete code without leaving an error behind', async () => {
+		mockConfirm.mockResolvedValue({ data: { user: { id: 'u1' } } });
+		const { result } = renderHook(() => useAuthenticationPasscode());
+		await submitCode(result, 'a@b.co', '12345678');
+		await flush();
+
+		expect(mockConfirm).toHaveBeenCalledWith('a@b.co', '12345678');
+		expect(result.current.status).toBe('success');
+		expect(result.current.errors).toEqual({});
+	});
+
+	it('lets the person finish a refused short code: the next submit confirms it and clears the error', async () => {
+		mockConfirm.mockResolvedValue({ data: { user: { id: 'u1' } } });
+		const { result } = renderHook(() => useAuthenticationPasscode());
+		await submitCode(result, 'a@b.co', '12345');
+		expect(result.current.status).toBe('error');
+
+		await submitCode(result, 'a@b.co', '12345678');
+		await flush();
+
+		expect(mockConfirm).toHaveBeenCalledTimes(1);
+		expect(mockConfirm).toHaveBeenCalledWith('a@b.co', '12345678');
+		expect(result.current.status).toBe('success');
+		expect(result.current.errors).toEqual({});
+	});
+});
+
 describe('useAuthenticationPasscode → handleWorkspaceSubmit', () => {
 	beforeEach(() => {
 		mockNavigateAfterSignIn.mockReset();
