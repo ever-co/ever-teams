@@ -1501,4 +1501,77 @@ test.describe('lane-a · Reports › Project budget: what the page shows and sen
 			exportEnabled: await exportButton(page).isEnabled()
 		});
 	});
+
+	test('exporting selected projects reflects the remaining project after a filter is removed', async ({
+		page,
+		fixture
+	}) => {
+		await openReport(page, fixture, { rows: REPORT_ROWS }, { listed: listedProjects(fixture) });
+		await expect(metaLine(page)).toHaveText(projectsMeta(10));
+		const over = 'Row pb-over-hours';
+		const near = 'Row pb-near-hours';
+		const trigger = page.getByRole('button').filter({ has: page.getByText(EN.common.FILTER, { exact: true }) });
+		await trigger.click();
+		await page.getByRole('menuitem', { name: B.FILTER_PROJECTS, exact: true }).click();
+		await menuOption(page, over).click();
+		await menuOption(page, near).click();
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
+
+		const exportedRows = async () => {
+			await exportButton(page).click();
+			const [download] = await Promise.all([
+				page.waitForEvent('download'),
+				page.getByRole('menuitem', { name: B.CSV, exact: true }).click()
+			]);
+			return readFileSync(await download.path(), 'utf8')
+				.trimEnd()
+				.split(/\r?\n/)
+				.slice(1);
+		};
+		const overRow = `${over},Hours,,6,9.75,-3.75,162.5,Over budget`;
+		const nearRow = `${near},Hours,,8,7.5,0.5,93.8,Near budget`;
+		await expect(metaLine(page)).toHaveText(projectsMeta(2));
+		expect(await exportedRows()).toEqual([overRow, nearRow]);
+
+		await page.getByRole('button', { name: removeChip(over), exact: true }).click();
+		await expect(metaLine(page)).toHaveText(projectsMeta(1));
+		await expect(laneCards(page, B.RISK_NEAR)).toContainText(near);
+		expect(await exportedRows()).toEqual([nearRow]);
+	});
+
+	test('budget type and risk filters stay applied when comparing periods', async ({ page, fixture }) => {
+		const calls = await openReport(page, fixture, { rows: REPORT_ROWS }, { listed: listedProjects(fixture) });
+		await expect(metaLine(page)).toHaveText(projectsMeta(10));
+		const clock = await browserClock(page);
+		const pick = async (category: string, option: string) => {
+			await page
+				.getByRole('button')
+				.filter({ has: page.getByText(EN.common.FILTER, { exact: true }) })
+				.click();
+			await page.getByRole('menuitem', { name: category, exact: true }).click();
+			await menuOption(page, option).click();
+			await page.keyboard.press('Escape');
+			await page.keyboard.press('Escape');
+		};
+		await pick(B.FILTER_BUDGET_TYPE, B.TYPE_COST);
+		await pick(B.FILTER_STATUS, B.RISK_OVER);
+
+		const costChip = page.getByRole('button', { name: removeChip(B.TYPE_COST), exact: true });
+		const card = board(page).locator('a[href="/projects/pb-over-cost"]');
+		const expectCostProject = async (meta: string) => {
+			await expect(metaLine(page)).toHaveText(meta);
+			await expect(card).toBeVisible();
+			await expect(costChip).toBeVisible();
+		};
+		await expectCostProject(projectsMeta(1));
+		await scopeTabs(page).getByRole('tab', { name: B.SCOPE_PERIOD }).click();
+		await expectCostProject(`${clock.monthText} · ${projectsMeta(1)}`);
+		await periodGroup(page).getByRole('button', { name: EN.dashboard.period.PREVIOUS }).click();
+		await expect.poll(() => rangesOf(calls)).toContain(`${clock.previousFrom}..${clock.previousTo}`);
+		await expectCostProject(`${clock.previousText} · ${projectsMeta(1)}`);
+		await scopeTabs(page).getByRole('tab', { name: B.SCOPE_WHOLE }).click();
+		await expectCostProject(projectsMeta(1));
+		expect(filterParamsOf(calls)).toEqual([]);
+	});
 });

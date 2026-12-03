@@ -1876,6 +1876,40 @@ test('8 · deleting one entry out of the week sheet, with the permission for it'
 	expect(shield.pageErrors()).toEqual([]);
 });
 
+test('canceling an entry deletion keeps its duration and day total after reload', async ({ page, fixture, shield }) => {
+	const store = newStore(fixture);
+	const api = await serveDiaryApi(page, store);
+	const target = store.logs.find((log) => log.id === 'diary-task-b');
+	if (!target) throw new Error('Missing fixture entry diary-task-b');
+	const day = new Date(target.startedAt);
+	const header = copy(SH.DAY_HEADER, { day: sheetDayLabelOf(day), total: durationOf(DAY_SECONDS) });
+	const range = `${entryClockOf(day)} – ${entryClockOf(new Date(target.stoppedAt))}`;
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(day)}&view=week`, {
+		scenario: weekSheetTests.scenarioForWrites
+	});
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const panel = await openEntriesPanel(page, sheet);
+	await expect(panel.getByRole('listitem')).toContainText(range);
+	await panel.getByRole('button', { name: C.DELETE, exact: true }).click();
+	const confirmation = page
+		.getByRole('dialog')
+		.filter({ has: page.getByRole('heading', { name: C.DELETE_CONFIRMATION, exact: true }) });
+	await expect(confirmation.getByText(C.IRREVERSIBLE_ACTION_WARNING, { exact: true })).toBeVisible();
+	await confirmation.getByRole('button', { name: C.CANCEL, exact: true }).click();
+	await expect(confirmation).toHaveCount(0);
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(header);
+	const reloaded = await openEntriesPanel(page, sheet);
+	const entry = reloaded.getByRole('listitem');
+	await expect(entry).toHaveCount(1);
+	await expect(entry).toContainText(range);
+	await expect(entry).toContainText(durationOf(target.duration));
+	expect(api.writes().filter((call) => call.path === LOGS_PATH)).toEqual([]);
+	expect(consoleFindings(shield)).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+});
+
 test('9 · the entries of a cell this role may not delete', async ({ page, fixture, shield }) => {
 	const store = newStore(fixture);
 	const api = await serveDiaryApi(page, store);
@@ -2201,6 +2235,58 @@ test('13 · a refused delete keeps every row it was asked to remove', async ({ p
 });
 
 /* ------------------------------------------------------------------ a malformed address */
+
+test('retrying a refused entry deletion updates the day total and survives reload', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const key = `DELETE ${LOGS_PATH}`;
+	const store = newStore(fixture, { refusals: { [key]: 500 } });
+	const api = await serveDiaryApi(page, store);
+	const target = store.logs.find((log) => log.id === 'diary-task-b');
+	if (!target) throw new Error('Missing fixture entry diary-task-b');
+	const day = new Date(target.startedAt);
+	const headerFor = (seconds: number) =>
+		copy(SH.DAY_HEADER, { day: sheetDayLabelOf(day), total: durationOf(seconds) });
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(day)}&view=week`, {
+		scenario: weekSheetTests.scenarioForWrites
+	});
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const row = sheet.getByRole('rowheader', { name: /Probe afternoon task/ });
+	const removeEntry = async () => {
+		const panel = await openEntriesPanel(page, sheet);
+		await expect(panel.getByRole('listitem')).toContainText(durationOf(target.duration));
+		await panel.getByRole('button', { name: C.DELETE, exact: true }).click();
+		const confirm = page
+			.getByRole('dialog')
+			.filter({ has: page.getByRole('heading', { name: C.DELETE_CONFIRMATION, exact: true }) });
+		await confirm.getByRole('button', { name: C.DELETE, exact: true }).click();
+	};
+	await removeEntry();
+	await expect(page.getByText(TOASTS.MUTATION_FAILED, { exact: true })).toBeVisible();
+	await expect(row).toBeVisible();
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(headerFor(DAY_SECONDS));
+
+	delete store.refusals[key];
+	await removeEntry();
+	await expect(page.getByText(TOAST_TIME.LOG_DELETED, { exact: true })).toBeVisible();
+	const reducedTotal = headerFor(DAY_SECONDS - target.duration);
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(reducedTotal);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(reducedTotal);
+	await expect(row).toHaveCount(0);
+	await expect(sheet.getByRole('rowheader', { name: fixture.names.task, exact: false })).toBeVisible();
+	expect(store.logs.map((log) => log.id)).toEqual(['diary-task-a', 'diary-untasked', 'diary-teammate']);
+	const writes = api.writes().filter((call) => call.path === LOGS_PATH);
+	expect(writes.map((call) => [call.method, queryValuesOf(call.params, 'logIds')])).toEqual([
+		['DELETE', [target.id]],
+		['DELETE', [target.id]]
+	]);
+	const armed = armedHttpErrorPattern('DELETE', LOGS_PATH.replace('/api', ''), 500);
+	expect(consoleFindings(shield, [armed], [MUTATION_TOASTER, ...DELETE_HOOK_LOGS])).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+});
 
 test('14 · a malformed ?date= or ?view= falls back, and the address keeps what was typed', async ({
 	page,
