@@ -597,6 +597,41 @@ test('a creation the server refuses prints its own reason and keeps the retry ar
 	).toEqual([]);
 });
 
+test('correcting pasted workspace invitations creates two unique invitations', async ({ app, mock, shield }) => {
+	const page = await app(CREATE_WORKSPACE_PATH);
+	const traffic = watchCreateRequests(page);
+	const addresses = 'Grace@Example.TEST; Ada@example.test, grace@example.test\nADA@EXAMPLE.TEST';
+	const normalized = ['ada@example.test', 'grace@example.test'];
+	await nameField(page).fill('Aurora Studio');
+	await teamField(page).fill('Design');
+	await invitesField(page).fill(`${addresses} invalid-address`);
+	await createButton(page).click();
+	await expect(page.locator('#workspace-invites-error')).toHaveText(
+		filled('INVITES_INVALID', { addresses: 'invalid-address' })
+	);
+	expect(traffic.asks).toEqual([]);
+
+	await invitesField(page).fill(addresses);
+	const [request] = await Promise.all([
+		page.waitForRequest(
+			(request) => request.method() === 'POST' && request.url() === `${APP_ORIGIN}${CREATE_WORKSPACE_ROUTE}`
+		),
+		createButton(page).click()
+	]);
+	const body = request.postDataJSON() as { invites: string[] };
+	expect([...body.invites].sort()).toEqual(normalized);
+	await expect(page).toHaveURL(`${APP_ORIGIN}${WELCOME_PATH}?invited=2`, { timeout: 60_000 });
+	await expect(page.locator('header p')).toContainText('2 invitations were sent.');
+	expect(traffic.answers).toEqual([201]);
+	const created = (await mock.state()).workspaceCreation as {
+		openings: number;
+		invites: { emails: string[] } | null;
+	};
+	expect(created.openings).toBe(1);
+	expect([...(created.invites?.emails ?? [])].sort()).toEqual(normalized);
+	expect(consoleFindings(shield)).toEqual([]);
+});
+
 test('a creation the mock completes runs the whole chain and lands on the welcome page with its counts', async ({
 	app,
 	fixture,
