@@ -8,6 +8,8 @@ import { login } from './login';
 import { verifyInviteCodeRequest } from '../../requests/invite';
 import { verifyAuthCodeRequest } from '../../requests/auth';
 
+// test/setup.ts answers every message as its key: these tests read the real wording of the sign-in code error
+jest.unmock('../../../../i18n/translate');
 jest.mock('../../../../helpers/generate-secure-token', () => ({
 	__esModule: true,
 	default: async () => '0'.repeat(32),
@@ -21,6 +23,8 @@ jest.mock('../../requests/invite', () => ({
 	acceptInviteRequest: jest.fn(),
 	verifyInviteCodeRequest: jest.fn()
 }));
+// login.ts reaches it through workspace-setup.ts: its '@env' import has no module under Jest (as in register.test.ts)
+jest.mock('../../requests/features/smtp', () => ({ createSmtpTenantRequest: jest.fn() }));
 jest.mock('../../requests/organization', () => ({ getUserOrganizationsRequest: jest.fn() }));
 jest.mock('../../requests/organization-team', () => ({ getAllOrganizationTeamRequest: jest.fn() }));
 

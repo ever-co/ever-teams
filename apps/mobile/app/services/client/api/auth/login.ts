@@ -64,7 +64,8 @@ export async function login(params: ILoginDataAPI) {
 			};
 		}
 
-		loginResponse = authReq.data;
+		// Any other confirm reply is read as a login reply, which its type does not describe
+		loginResponse = authReq.data as unknown as ILoginResponse;
 		/**
 		 * If provided code is an invite code and
 		 * verified the accepte and register the related user

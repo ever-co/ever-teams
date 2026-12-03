@@ -14,6 +14,9 @@ import { secondsToTime, convertMsToTime, addHours } from './date';
 import { EMAIL_REGEX, PHONE_REGEX, URL_REGEX, VALID_HEX_COLOR } from './regex';
 import { imgTitle } from './img-title';
 
+// test/setup.ts answers every message as its key: these tests read the real wording of the sign-in code error
+jest.unmock('../i18n/translate');
+
 // ---------------------------------------------------------------------------------------------
 // getTimerStatusValue — drives the coloured status dot next to every team member
 // ---------------------------------------------------------------------------------------------
