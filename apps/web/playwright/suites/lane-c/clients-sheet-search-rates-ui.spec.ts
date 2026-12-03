@@ -1338,6 +1338,45 @@ test.describe('lane-c · the client payment terms, the number /clients does hold
 		expect(consoleFindings(shield), 'the held save answered fine').toEqual([]);
 	});
 
+	test('changing one client’s payment terms keeps the other client’s terms when stepping between them', async ({
+		page,
+		fixture
+	}) => {
+		const inherited = seedOf('cs-beta');
+		const neighbor = seedOf('cs-cedar');
+		const days = 42;
+		const store = await openClients(page, fixture, {
+			permissions: [P_VIEW, P_EDIT],
+			store: { ids: [inherited.id, neighbor.id] }
+		});
+		await openSheet(page, inherited.id);
+		await expect(sheetOf(page, inherited.id)).toContainText(pluralOf('clients.terms.WORKSPACE_DAYS', { days: 30 }));
+		await openTermsForm(page, inherited.id);
+		await expect(termsChoice(page, key('clients.terms.WORKSPACE'))).toHaveAttribute('aria-selected', 'true');
+		await termsChoice(page, TEXT.termsCustom).click();
+		await daysField(page).fill(String(days));
+		await saveButton(page).click();
+		await expect(editForm(page)).toHaveCount(0, { timeout: 30_000 });
+		await expect(sheetOf(page, inherited.id)).toContainText(TEXT.termsNetDays(days));
+
+		await sheetButton(page, inherited.id, TEXT.next).click();
+		await expect(sheetOf(page, neighbor.id).getByRole('heading').first()).toHaveText(neighbor.name);
+		await expect(sheetOf(page, neighbor.id)).toContainText(TEXT.termsNetDays(neighbor.paymentTermsDays as number));
+		await sheetButton(page, neighbor.id, TEXT.previous).click();
+		await expect(sheetOf(page, inherited.id).getByRole('heading').first()).toHaveText(inherited.name);
+		await expect(sheetOf(page, inherited.id)).toContainText(TEXT.termsNetDays(days));
+
+		const path = `${WRITE_PATH}/${inherited.id}`;
+		expect(store.calls.filter((call) => call.method !== 'GET').map((call) => [call.method, call.path])).toEqual([
+			['PUT', path]
+		]);
+		expect(store.bodyOf('PUT', path)).toMatchObject({
+			paymentTermsDays: days,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+	});
+
 	test('R5 · restoring workspace payment terms removes the client override after reload', async ({
 		page,
 		fixture

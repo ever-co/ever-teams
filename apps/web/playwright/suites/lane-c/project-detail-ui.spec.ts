@@ -353,9 +353,9 @@ function listSearch(ids: Record<string, string>) {
 type ServedTask = Record<string, unknown>;
 type ServedRates = {
 	id: string;
-	billRateValue: number;
+	billRateValue: number | null;
 	currency: string;
-	members: Array<{ employeeId: string; billRateValue: number }>;
+	members: Array<{ employeeId: string; billRateValue: number | null }>;
 };
 type ServedLink = {
 	id: string;
@@ -651,7 +651,7 @@ async function serveProject(
 		}
 		if (path === PROJECT_RATE_PATH(ids.project) || path.startsWith(`${PROJECT_PATH(ids.project)}/members/`)) {
 			const body = JSON.parse(String(request.postData() ?? '{}')) as Record<string, unknown>;
-			const value = Number(body.billRateValue);
+			const value = body.billRateValue === null ? null : Number(body.billRateValue);
 			if (path.includes('/members/')) {
 				const employeeId = decodeURIComponent(path.slice(path.indexOf('/members/') + 9).split('/rate')[0]);
 				const row = store.rates.members.find((member) => member.employeeId === employeeId);
@@ -1173,6 +1173,52 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 	});
 
 	// ------------- 5. editing the project: the composer's write and the two reads that write invalidates
+
+	test('clearing a member rate keeps the project rate after reload', async ({ page, fixture }) => {
+		const { ids, names } = fixture;
+		const harness = await serveProject(page, ids, names, {});
+		await signInAndVisit(page, fixture, `${PROJECTS_PATHNAME(ids.project)}?tab=people`);
+		await settle(page);
+
+		const memberLabel = fill(RATES.RATE_ON_PROJECT_OF, { name: names.teammate });
+		const memberRate = `${memberLabel}: ${money(90)}`;
+		const projectDefault = `${RATES.PROJECT_RATE}: ${money(75)}`;
+
+		await expect(page.getByRole('button', { name: memberRate, exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: projectDefault, exact: true })).toBeVisible();
+
+		await page.getByRole('button', { name: memberRate, exact: true }).click({ timeout: 15_000 });
+		const popover = dialogOf(page);
+		await expect(popover).toBeVisible({ timeout: 15_000 });
+
+		const beforeClear = harness.calls.length;
+		await popover.getByRole('button', { name: C.CLEAR, exact: true }).click({ timeout: 15_000 });
+		await expect(popover).toHaveCount(0, { timeout: 15_000 });
+
+		expect(harness.bodyOf('PUT', MEMBER_RATE_PATH(ids.project, ids.teammateEmployee), beforeClear)).toEqual({
+			billRateValue: null,
+			organizationId: ids.organizationA,
+			tenantId: ids.tenantA
+		});
+
+		const expectCleared = async () => {
+			await expect(page.getByRole('button', { name: projectDefault, exact: true })).toBeVisible({
+				timeout: 20_000
+			});
+			await expect(page.getByRole('button', { name: memberLabel, exact: true })).toContainText(RATES.ADD_RATE);
+			await expect(page.getByRole('button', { name: memberRate, exact: true })).toHaveCount(0);
+		};
+
+		await expectCleared();
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+
+		await expectCleared();
+
+		expect(harness.writesAfter(beforeClear)).toEqual([
+			`PUT ${MEMBER_RATE_PATH(ids.project, ids.teammateEmployee)}`
+		]);
+	});
 
 	test('5 · Edit project: what the save sends, what the header shows after it, and the two reads it invalidates', async ({
 		page,
