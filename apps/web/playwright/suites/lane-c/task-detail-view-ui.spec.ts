@@ -197,6 +197,7 @@ const MOCK_API_ORIGIN = new URL(MOCK_ORIGIN).origin;
 
 /** `locales/en.json`, read by key: never a typed copy of the product's words. */
 type Messages = {
+	toasts: { tasks: { TITLE_TOO_LONG: string } };
 	common: { [key: string]: string } & { timesheets: { [key: string]: string } };
 	pages: {
 		taskDetails: { [key: string]: string };
@@ -1129,6 +1130,47 @@ test('1 · a fully served task: the band, the title, the byline, every property,
 });
 
 // --------------------------------------------------------------------------- 2. the description
+
+test('correcting an overlong task title saves the trimmed title at the limit', async ({ page, fixture, shield }) => {
+	const ids = fixture.ids;
+	const served = await serveTaskDetail(page, ids, {});
+	const apiPath = `/api/tasks/${ids.task}`;
+	const titles: unknown[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === apiPath,
+		async (route) => {
+			const request = route.request();
+			if (request.method() !== 'PUT') return route.fallback();
+			const body = request.postDataJSON() as { title: string };
+			titles.push(body.title);
+			served.store.task.title = body.title;
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: served.store.task });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const heading = page.getByRole('heading', { level: 1 });
+	await heading.getByRole('button', { name: TASK_TITLE, exact: true }).click();
+	const input = page.getByRole('textbox', { name: C.EDIT_TASK, exact: true });
+	const accepted = 'Project handoff '.repeat(16).trimEnd();
+	expect(accepted).toHaveLength(255);
+	const overlong = accepted + '!';
+	await input.fill(overlong);
+	await input.press('Enter');
+	await expect(page.getByText(EN.toasts.tasks.TITLE_TOO_LONG, { exact: true })).toBeVisible();
+	await expect(input).toHaveValue(overlong);
+	expect(titles).toEqual([]);
+
+	await input.fill(`  ${accepted}  `);
+	await input.press('Enter');
+	await expect(heading).toHaveText(accepted);
+	await expect.poll(() => titles).toEqual([accepted]);
+	const readsBeforeReload = served.countOf(apiPath);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => served.countOf(apiPath)).toBeGreaterThan(readsBeforeReload);
+	await expect(heading.getByRole('button', { name: accepted, exact: true })).toBeVisible();
+	expect(titles).toEqual([accepted]);
+	expect(consoleFindings(shield)).toEqual([]);
+});
 
 test('2 · the description: the rich body as rendered, the link the view hardens, and the two empty shapes', async ({
 	page,
