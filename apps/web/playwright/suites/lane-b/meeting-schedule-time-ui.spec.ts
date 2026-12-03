@@ -145,3 +145,48 @@ test('renames a meeting in the later Madrid hour without changing its original i
 	await expect(cards.getByRole('button', { name: `Actions for ${renamedTitle}`, exact: true })).toBeVisible();
 	expect(updates).toHaveLength(1);
 });
+
+test('correcting a guest address keeps the participants already added', async ({ app, page }) => {
+	const title = 'Client review';
+	const first = 'alex@example.test';
+	const second = 'sam@example.test';
+	await page.clock.setFixedTime(new Date('2027-03-22T12:00:00Z'));
+	const posts: Record<string, unknown>[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (request.method() === 'POST' && url.origin === MOCK_ORIGIN && url.pathname === '/api/employee-appointment')
+			posts.push(request.postDataJSON());
+	});
+	await app('/meet', { requireShell: false });
+	await page.getByTestId('meetings-schedule').click();
+	const dialog = page.getByRole('dialog');
+	await dialog.locator('#meeting-title').fill(title);
+	const address = dialog.getByRole('textbox', { name: 'Participants', exact: true });
+	const chips = dialog.getByRole('list', { name: 'Participants', exact: true }).getByRole('listitem');
+	await address.fill(first);
+	await address.press('Enter');
+	await expect(chips).toHaveText([first]);
+	await address.fill('sam');
+	const schedule = dialog.getByRole('button', { name: 'Schedule', exact: true });
+	await schedule.click();
+	await expect(dialog.getByRole('alert')).toHaveText('Type an email address, or pick a team member.');
+	await expect(address).toHaveValue('sam');
+	await expect(chips).toHaveText([first]);
+	expect(posts).toHaveLength(0);
+
+	await address.fill(second);
+	await schedule.click();
+	await expect(page.getByTestId('meeting-scheduled')).toContainText(title);
+	expect(posts).toEqual([expect.objectContaining({ agenda: title, emails: first + ', ' + second })]);
+	await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const cards = page.getByTestId('scheduled-meeting');
+	await expect(cards).toHaveCount(1);
+	await expect(cards.getByRole('button', { name: 'Actions for ' + title, exact: true })).toBeVisible();
+	const stored = await page.request.get(MOCK_ORIGIN + '/api/employee-appointment');
+	expect(stored.ok()).toBe(true);
+	expect((await stored.json()).items).toEqual([
+		expect.objectContaining({ agenda: title, emails: first + ', ' + second })
+	]);
+	expect(posts).toHaveLength(1);
+});
