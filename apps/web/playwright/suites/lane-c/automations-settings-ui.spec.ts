@@ -1724,18 +1724,21 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
 
+	const rulesAtLimit = () =>
+		Array.from({ length: 100 }, (_unused, index) =>
+			ruleOf(`bbbb0000-0000-4000-8000-0000000002${String(index).padStart(2, '0')}`, `Limit rule ${index + 1}`, {
+				position: index,
+				createdAt: dayIso(-index - 1)
+			})
+		);
+
 	test('17 · a hundred rules: New rule is disabled, the list still shows all of them, and the ends cannot move', async ({
 		page,
 		fixture,
 		shield
 	}) => {
 		await turnAutomationsOnHere(page);
-		const many = Array.from({ length: 100 }, (_unused, index) =>
-			ruleOf(`bbbb0000-0000-4000-8000-0000000001${String(index).padStart(2, '0')}`, `Limit rule ${index + 1}`, {
-				position: index,
-				createdAt: dayIso(-index - 1)
-			})
-		);
+		const many = rulesAtLimit();
 		const served = await serveAutomations(page, { templates: [], rules: many });
 		await signInAndVisit(page, fixture, PAGE_PATH);
 
@@ -1770,6 +1773,45 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 			consoleErrors: shield.consoleErrors()
 		});
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
+	});
+
+	test('replacing a rule at the limit makes one slot available and fills it again', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		await turnAutomationsOnHere(page);
+		const rules = rulesAtLimit();
+		const removed = rules[rules.length - 1];
+		const keptNames = rules.slice(0, -1).map((rule) => rule.name);
+		const replacementName = 'Replacement rule';
+		const served = await serveAutomations(page, { templates: [], rules });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		await expect(rulesHeading(page)).toBeVisible({ timeout: 25_000 });
+		await expect.poll(() => ruleNames(page)).toEqual([...keptNames, removed.name]);
+		await expect(newRuleButton(page)).toBeDisabled();
+
+		await rowButton(page, T.DELETE, removed.name).click();
+		await dialogOf(page).getByRole('button', { name: T.DELETE_CONFIRM, exact: true }).click();
+		await expect.poll(() => ruleNames(page)).toEqual(keptNames);
+		await expect(newRuleButton(page)).toBeEnabled();
+		expect(served.items.map((rule) => rule.id)).toEqual(rules.slice(0, -1).map((rule) => rule.id));
+
+		const editor = await openBlankEditor(page);
+		await editor.getByRole('textbox').first().fill(replacementName);
+		await editor.getByRole('button', { name: T.CREATE, exact: true }).click();
+		await expect(dialogOf(page)).toHaveCount(0);
+		await expect.poll(() => ruleNames(page)).toEqual([...keptNames, replacementName]);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect.poll(() => ruleNames(page), { timeout: 30_000 }).toEqual([...keptNames, replacementName]);
+		await expect(newRuleButton(page)).toBeDisabled();
+		expect(
+			served.calls.filter((call) => call.method !== 'GET').map((call) => `${call.method} ${call.path}`)
+		).toEqual([`DELETE ${served.pathOf(removed.id)}`, `POST ${ROUTE}`]);
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
 	});
 
 	// ---------------------------------------------------------------- 16. the two dialogs of a row
@@ -1860,9 +1902,10 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		const second = dialogOf(page);
 		// the lane's own task list fills the picker (taskOptionsOf, automation-pickers.tsx:71-80)
 		await second.getByRole('combobox').first().click();
+		const activeTask = page.getByRole('option', { name: '#1 Fixture active task', exact: true });
+		await expect(activeTask, 'the dry run offers the active task of this team').toBeVisible();
 		const taskOptions = await page.getByRole('option').allInnerTexts();
-		expect(taskOptions, 'the dry run offers no task of this team').toContain('#1 Fixture active task');
-		await page.getByRole('option').first().click();
+		await activeTask.click();
 		await expect(second.getByRole('button', { name: T.TEST_RUN, exact: true })).toBeEnabled();
 		await second.getByRole('button', { name: T.TEST_RUN, exact: true }).click();
 		await expect(second.getByRole('alert')).toContainText(`${T.TEST_FAILED} · ${R.SERVER}`, { timeout: 25_000 });
