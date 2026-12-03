@@ -1,4 +1,4 @@
-import { expect, test } from '../../fixtures';
+import { expect, test, type Page, type BootstrapFixture } from '../../fixtures';
 import { signInAndVisit } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
@@ -55,10 +55,7 @@ const futureOpen = {
 
 const allInvoices = [...paidInvoices, futureOpen, overdue];
 
-test('finds an overdue invoice beyond the first ledger page and keeps the filter on reload', async ({
-	page,
-	fixture
-}) => {
+async function serveInvoices(page: Page, fixture: BootstrapFixture, invoices: typeof allInvoices) {
 	const calls: Array<{ page: number; take: number; status: string | null }> = [];
 	const cors = {
 		'Access-Control-Allow-Origin': APP_ORIGIN,
@@ -101,7 +98,7 @@ test('finds an overdue invoice beyond the first ledger page and keeps the filter
 				return route.fulfill({ status: 400, body: '{}', headers: cors });
 			}
 
-			const source = status ? allInvoices.filter((invoice) => status === invoice.status) : allInvoices;
+			const source = status ? invoices.filter((invoice) => status === invoice.status) : invoices;
 			const start = (requestedPage - 1) * take;
 
 			return route.fulfill({
@@ -113,6 +110,14 @@ test('finds an overdue invoice beyond the first ledger page and keeps the filter
 		}
 	);
 
+	return calls;
+}
+
+test('finds an overdue invoice beyond the first ledger page and keeps the filter on reload', async ({
+	page,
+	fixture
+}) => {
+	const calls = await serveInvoices(page, fixture, allInvoices);
 	await signInAndVisit(page, fixture, '/invoices', { scenario: { extraPermissions: ['INVOICES_VIEW'] } });
 
 	const tabs = page.getByRole('tablist', { name: 'Invoices to show' });
@@ -147,4 +152,83 @@ test('finds an overdue invoice beyond the first ledger page and keeps the filter
 	await expect(page).not.toHaveURL(/[?&]standing=overdue/);
 	await expect(overdueRow).toHaveCount(0);
 	await expect(rowOf(paidInvoices[0].id)).toBeVisible();
+});
+
+test('loads an older void invoice and retains the first page when showing all invoices', async ({ page, fixture }) => {
+	const invoices = [
+		...paidInvoices.slice(0, 49),
+		{
+			...paidInvoices[49],
+			id: 'void-first-page',
+			invoiceNumber: 801,
+			toContactId: 'void-first-page-contact',
+			toContact: {
+				id: 'void-first-page-contact',
+				name: 'Dedicated Void Contact Alpha'
+			},
+			status: 'VOID',
+			alreadyPaid: 0
+		},
+		{
+			...paidInvoices[0],
+			id: 'void-second-page',
+			invoiceNumber: 701,
+			invoiceDate: '2020-01-01T00:00:00.000Z',
+			toContactId: 'void-second-page-contact',
+			toContact: {
+				id: 'void-second-page-contact',
+				name: 'Dedicated Void Contact Bravo'
+			},
+			status: 'VOID',
+			alreadyPaid: 0
+		}
+	];
+
+	const calls = await serveInvoices(page, fixture, invoices);
+
+	await signInAndVisit(page, fixture, '/invoices', {
+		scenario: { extraPermissions: ['INVOICES_VIEW'] }
+	});
+
+	const tabs = page.getByRole('tablist', { name: 'Invoices to show' });
+	const invoiceRows = page.locator('li a[href^="/invoices/"]');
+	const loadedOnlyDisclosure = page.getByText(/Among the 50 latest invoices\. Show more to look further back\./);
+	const showMoreButton = page.getByRole('button', { name: 'Show more invoices' });
+	const rowLink = (id: string) => page.locator(`a[href="/invoices/${id}"]`);
+
+	await tabs.getByRole('tab', { name: /^Void/ }).click();
+
+	await expect(rowLink('void-first-page')).toBeVisible();
+	await expect(rowLink('void-second-page')).toHaveCount(0);
+	await expect(rowLink(paidInvoices[0].id)).toHaveCount(0);
+
+	await expect(loadedOnlyDisclosure).toBeVisible();
+	await expect(showMoreButton).toBeVisible();
+
+	expect(calls.some((call) => call.page > 1 && !call.status)).toBe(false);
+	await showMoreButton.click();
+
+	await expect
+		.poll(() => calls.some((call) => call.page === 2 && call.take === 50 && call.status === null))
+		.toBe(true);
+
+	await expect(rowLink('void-first-page')).toBeVisible();
+	await expect(rowLink('void-second-page')).toBeVisible();
+	await expect(invoiceRows).toHaveCount(2);
+	await expect(
+		page
+			.locator('li')
+			.filter({ has: rowLink('void-second-page') })
+			.getByText('Dedicated Void Contact Bravo', { exact: true })
+	).toBeVisible();
+
+	await expect(loadedOnlyDisclosure).toHaveCount(0);
+	await expect(showMoreButton).toHaveCount(0);
+
+	await tabs.getByRole('tab', { name: /^All/ }).click();
+
+	await expect(rowLink(paidInvoices[0].id)).toBeVisible();
+	await expect(rowLink('void-first-page')).toBeVisible();
+	await expect(rowLink('void-second-page')).toBeVisible();
+	await expect(invoiceRows).toHaveCount(51);
 });
