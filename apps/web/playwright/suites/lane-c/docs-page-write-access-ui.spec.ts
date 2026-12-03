@@ -461,6 +461,72 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 		).toEqual([]);
 	});
 
+	test('an autosaved paragraph and its heading reopen from the saved document', async ({ page, fixture, shield }) => {
+		const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+		const contentUrl = documentUrl + '/content';
+		const initialPage = stubPageOf(fixture, { canWrite: true });
+		let stored = initialPage;
+		const saves: Array<Record<string, unknown>> = [];
+		await openDocsPage(page, fixture, { canWrite: true });
+		const editor = editableEditor(page);
+		await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+		await page.route(
+			(url) => [documentUrl, contentUrl].includes(url.origin + url.pathname),
+			async (route) => {
+				const request = route.request();
+				const url = new URL(request.url());
+				if (request.method() === 'PUT' && url.origin + url.pathname === contentUrl) {
+					const body = request.postDataJSON() as Record<string, unknown>;
+					saves.push(body);
+					stored = {
+						...stored,
+						contentJson: body.contentJson,
+						contentHtml: body.contentHtml,
+						version: Number(stored.version) + 1,
+						updatedAt: '2026-01-05T09:00:01.000Z'
+					};
+					return route.fulfill({ status: 200, headers: CORS_HEADERS, json: stored });
+				}
+				if (request.method() === 'GET' && url.origin + url.pathname === documentUrl) {
+					return route.fulfill({ status: 200, headers: CORS_HEADERS, json: stored });
+				}
+				return route.fallback();
+			}
+		);
+
+		const addition = ' Ready for review.';
+		const paragraph = TEXT.paragraph + addition;
+		await editor.getByText(TEXT.paragraph, { exact: true }).click();
+		await page.keyboard.press('End');
+		await page.keyboard.insertText(addition);
+		await expect(page.getByRole('status').getByText(EN_DOCS.SAVED, { exact: true })).toBeVisible();
+		expect(saves).toHaveLength(1);
+		expect(saves[0].expectedUpdatedAt).toBe(initialPage.updatedAt);
+		expect(saves[0].contentHtml).toEqual(expect.stringContaining(paragraph));
+
+		const [read] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return response.request().method() === 'GET' && url.origin + url.pathname === documentUrl;
+			}),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		expect(read.ok()).toBe(true);
+		const savedPage = await read.json();
+		expect(savedPage.version).toBe(2);
+		expect(savedPage.contentJson.content).toContainEqual(
+			expect.objectContaining({
+				type: 'paragraph',
+				attrs: expect.objectContaining({ blockId: BLOCK_PARAGRAPH }),
+				content: [expect.objectContaining({ type: 'text', text: paragraph })]
+			})
+		);
+		await expect(blockAnchor(page, BLOCK_HEADING)).toHaveText(TEXT.heading);
+		await expect(blockAnchor(page, BLOCK_PARAGRAPH)).toHaveText(paragraph);
+		expect(saves).toHaveLength(1);
+		expect(shield.consoleErrors()).toEqual([]);
+	});
+
 	test('C · canWrite absent (a platform that predates the field) — editable, and no such notice', async ({
 		page,
 		fixture,
