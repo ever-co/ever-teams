@@ -16,10 +16,12 @@ export async function login(params: ILoginDataAPI) {
 	const { errors, valid: formValid } = authFormValidate(['email', 'code'], params as any);
 
 	if (!formValid) {
+		// Every sign-in answer carries its message under `email`, the one key the sign-in step reads and shows: a too-short
+		// code answered under `code` reached no one, and Continue did nothing
 		return {
 			response: {
 				status: 400,
-				errors
+				errors: { email: errors.email ?? errors.code }
 			}
 		};
 	}

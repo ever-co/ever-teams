@@ -7,6 +7,7 @@
  */
 import { getTimerStatusValue } from './get-timer-status';
 import { authFormValidate, validateForm } from './validations';
+import { setAppLocale } from '../i18n/translate';
 import { formatName } from './name-format';
 import { pad } from './number';
 import { secondsToTime, convertMsToTime, addHours } from './date';
@@ -99,8 +100,30 @@ describe('authFormValidate', () => {
 		expect(authFormValidate(['name'], { ...base, name: 'A' }).valid).toBe(false);
 	});
 
-	it('rejects an invitation code shorter than 6 digits', () => {
+	it('rejects a sign-in code shorter than 6 characters', () => {
 		expect(authFormValidate(['code'], { ...base, code: '12345' }).valid).toBe(false);
+	});
+
+	it('words a too-short code as a sign-in code, not an invitation code', () => {
+		const { errors } = authFormValidate(['code'], { ...base, code: '12345' });
+		expect(errors.code).toBe('Your sign-in code must contain 8 characters');
+		expect(errors.code).not.toMatch(/invitation/i);
+	});
+
+	it('words a too-short code in the language of the app', () => {
+		setAppLocale('fr');
+		try {
+			expect(authFormValidate(['code'], { ...base, code: '12345' }).errors.code).toBe(
+				'Votre code de connexion doit contenir 8 caractères'
+			);
+		} finally {
+			setAppLocale('en');
+		}
+	});
+
+	it('keeps accepting the 6 characters of an earlier server and the 8 of a current one', () => {
+		expect(authFormValidate(['code'], { ...base, code: '7F016A' }).valid).toBe(true);
+		expect(authFormValidate(['code'], { ...base, code: '7F016A5O' }).valid).toBe(true);
 	});
 
 	it('only validates the keys it is asked to', () => {
