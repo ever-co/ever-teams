@@ -206,7 +206,7 @@ const SH = copyTable(
 );
 const ED = copyTable(
 	EN.dashboard.timesheets.SHEET.EDIT,
-	['SHOW_ENTRIES', 'CELL_INPUT', 'EMPTY_HINT'],
+	['SHOW_ENTRIES', 'CELL_INPUT', 'EMPTY_HINT', 'INVALID_TITLE', 'INVALID'],
 	'dashboard.timesheets.SHEET.EDIT'
 );
 const CAL = copyTable(
@@ -2012,6 +2012,56 @@ test('10 · typing a time into an empty cell writes exactly that log', async ({ 
 	expect(created.source).toBe('TEAMS');
 	await expect(page.getByText(TOASTS.MUTATION_FAILED)).toHaveCount(0);
 
+	expect(consoleFindings(shield)).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+});
+
+test('correcting an invalid diary duration saves the entry once and restores the day total on reload', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const api = await serveDiaryApi(page, newStore(fixture));
+	const loggedDay = localDay(DAY);
+	// The seeded logs are all on yesterday. Pick an empty, editable day within that same Monday-start week.
+	const day = addDaysOf(loggedDay, loggedDay.getDay() === 1 ? 1 : -1);
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(loggedDay)}&view=week`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const dayLabel = sheetDayLabelOf(day);
+	const label = copy(ED.CELL_INPUT, { task: fixture.names.task, day: dayLabel });
+	const box = sheet.getByRole('textbox', { name: label, exact: true });
+	const logWrites = () =>
+		api.writes().filter((call) => call.path === LOGS_PATH || call.path.startsWith(`${LOGS_PATH}/`));
+	await expect(box).toHaveValue('');
+	await box.fill('abc');
+	await box.press('Enter');
+	await expect(page.getByText(ED.INVALID_TITLE, { exact: true })).toBeVisible();
+	await expect(page.getByText(ED.INVALID, { exact: true })).toBeVisible();
+	await expect(box).toHaveValue('');
+	expect(logWrites()).toEqual([]);
+
+	await box.fill('1:15');
+	await box.press('Enter');
+	const duration = durationOf(75 * 60);
+	await expect(box).toHaveValue(duration);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(box).toHaveValue(duration, { timeout: 20_000 });
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(copy(SH.DAY_HEADER, { day: dayLabel, total: duration }));
+	const start = new Date(day);
+	start.setHours(PLACEMENT_START_HOUR, 0, 0, 0);
+	expect(logWrites()).toMatchObject([
+		{
+			method: 'POST',
+			path: LOGS_PATH,
+			body: {
+				taskId: fixture.ids.task,
+				startedAt: isoOf(start),
+				stoppedAt: isoOf(new Date(start.getTime() + 75 * 60_000))
+			}
+		}
+	]);
 	expect(consoleFindings(shield)).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
 });
