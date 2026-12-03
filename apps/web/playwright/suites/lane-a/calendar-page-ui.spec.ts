@@ -1878,6 +1878,51 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('resizing the end of a calendar entry keeps its start and the neighboring entry', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const day = dragDayOffset();
+		const api = await serveCalendarApi(page, dragServedFor(fixture));
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await showWeekOf(page, day);
+		const title = fixture.names.task;
+		const start = at(day, 10, 0);
+		const end = at(day, 12, 30);
+		const entry = entryOf(page, title);
+		const later = entryOf(page, 'Suite later task');
+		const laterLabel = entryLabelOf('Suite later task', at(day, 14, 0), at(day, 15, 0), 3600);
+		await expect(entry).toHaveAccessibleName(entryLabelOf(title, start, at(day, 12, 0), 7200));
+		await expect(later).toHaveAccessibleName(laterLabel);
+
+		const handle = entry.locator('span.bottom-0[aria-hidden="true"]');
+		await handle.scrollIntoViewIfNeeded();
+		const edge = await handle.boundingBox();
+		if (!edge) throw new Error('The calendar entry has no visible end handle');
+		const geometry = await blockGeometry(page, title, 120);
+		const x = edge.x + edge.width / 2;
+		await dragTo(page, { x, y: edge.y + edge.height / 2 }, { x, y: edge.y + edge.height + geometry.pxPerHour / 2 });
+		const updated = entryLabelOf(title, start, end, 9000);
+		await expect(entry).toHaveAccessibleName(updated);
+		await expect(later).toHaveAccessibleName(laterLabel);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await showWeekOf(page, day);
+		await expect(entry).toHaveAccessibleName(updated);
+		await expect(later).toHaveAccessibleName(laterLabel);
+		expect(api.writes()).toMatchObject([
+			{
+				method: 'PUT',
+				path: `${LOGS_PATH}/${DRAG_MANUAL_ID}`,
+				body: { startedAt: start.toISOString(), stoppedAt: end.toISOString(), employeeId: fixture.ids.employee }
+			}
+		]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
 	test('7 · a move the server refuses: what the page says, and that the entry is back where it was', async ({
 		page,
 		fixture,
@@ -1942,6 +1987,8 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		await openSplitOn(page, title);
 
 		/* the dialog: the entry it was opened on, and the two parts it is about to make */
+		const splitTime = dialogOf(page).getByRole('textbox', { name: CAL.SPLIT.TIME_LABEL, exact: true });
+		await expect(splitTime).toHaveValue(clockOf(middle));
 		const opened = await textOf(dialogOf(page));
 		measure('split dialog', opened);
 		expect(opened).toContain(CAL.SPLIT.TITLE);
@@ -1953,12 +2000,6 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 			`${CAL.SPLIT.FIRST_PART}${rangeTextOf(startedAt, middle)}${durationOf(3600)}${title}`,
 			`${CAL.SPLIT.SECOND_PART}${rangeTextOf(middle, stoppedAt)}${durationOf(3600)}${title}`
 		]);
-		// the field's own value: the middle of the entry, on a whole minute (`defaultSplitTimeOf`, `calendar-split.ts:119-137`)
-		const fieldValues = await page
-			.locator('[role=dialog] input[type=text]')
-			.evaluateAll((nodes: Element[]) => nodes.map((node) => (node as HTMLInputElement).value));
-		measure('split at field', fieldValues);
-		expect(fieldValues).toContain(clockOf(middle));
 
 		/* `use-calendar-menu.ts:87-91` asks the route once, with a body its validation must refuse */
 		const probeCalls = api.callsTo(SPLIT_PATH_OF(DRAG_MANUAL_ID));
