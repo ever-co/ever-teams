@@ -375,10 +375,11 @@ export function useAuthenticationPasscode() {
 		});
 	};
 
+	/** The Join team flow (`JoinTeamModal`, `JoinTeamPage`): its field is an invitation code, so it keeps that wording. */
 	const handleSubmit = (e: any) => {
 		e.preventDefault();
 		setErrors({});
-		const { errors, valid } = validateSignInForm(['email', 'code']);
+		const { errors, valid } = authFormValidate(['email', 'code'], formValues as any);
 
 		if (!valid) {
 			setErrors(errors);

@@ -21,7 +21,7 @@ jest.mock('next/navigation', () => ({
 jest.mock('@/core/lib/auth/navigate-after-sign-in', () => ({
 	navigateAfterSignIn: () => mockNavigateAfterSignIn()
 }));
-const mockTranslate = jest.fn((key: string, _values?: Record<string, unknown>) => key);
+const mockTranslate = jest.fn<string, [string, Record<string, unknown>?]>((key) => key);
 jest.mock('next-intl', () => ({
 	useTranslations: () => (key: string, values?: Record<string, unknown>) => mockTranslate(key, values)
 }));
@@ -148,6 +148,18 @@ describe('useAuthenticationPasscode → a code shorter than the sign-in code', (
 		await flush();
 		expect(result.current.errors).toEqual({ email: 'Please provide a properly formatted email address' });
 		expect(mockTranslate).not.toHaveBeenCalledWith('pages.auth.SIGN_IN_CODE_TOO_SHORT', expect.anything());
+	});
+
+	it('keeps the invitation wording on the Join team form (handleSubmit), whose field is an invitation code', async () => {
+		const { result } = renderHook(() => useAuthenticationPasscode());
+		act(() => result.current.setFormValues({ email: 'a@b.co', code: '12345' }));
+		await act(async () => {
+			result.current.handleSubmit({ preventDefault() {} });
+			await new Promise((r) => setTimeout(r, 0));
+		});
+		expect(result.current.errors).toEqual({ code: 'Your invitation code must contain 8 characters' });
+		expect(mockTranslate).not.toHaveBeenCalledWith('pages.auth.SIGN_IN_CODE_TOO_SHORT', expect.anything());
+		expect(mockInvite).not.toHaveBeenCalled();
 	});
 });
 
