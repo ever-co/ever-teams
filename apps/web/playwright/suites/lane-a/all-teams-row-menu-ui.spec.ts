@@ -1255,6 +1255,66 @@ test('See plans restores invalid hours, normalizes a comma decimal on blur, and 
 	expect(writes).toEqual([]);
 });
 
+test('saves revised hours for tomorrow and reads them back after reload', async ({ page, fixture, mock }) => {
+	const planDate = '2026-03-18';
+	await mock.scenario({ planDate });
+
+	const employeeId = fixture.ids.employee;
+	const listPath = '/api/daily-plan/employee/' + employeeId;
+	const seed = await page.request.get(MOCK_ORIGIN + listPath);
+	expect(seed.ok()).toBe(true);
+	const list = (await seed.json()) as { items: Record<string, unknown>[] };
+	let plan = list.items[0];
+	expect(plan).toMatchObject({ id: fixture.ids.plan, employeeId, date: planDate, workTimePlanned: 8 });
+	const itemPath = '/api/daily-plan/' + fixture.ids.plan;
+	const writes: Record<string, unknown>[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && [listPath, itemPath].includes(url.pathname),
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			const isItem = new URL(request.url()).pathname === itemPath;
+			if (isItem && request.method() === 'PUT') {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				writes.push(body);
+				plan = { ...plan, ...body };
+				return route.fulfill({ headers: CORS_HEADERS, json: plan });
+			}
+			if (request.method() !== 'GET') return route.fallback();
+			return route.fulfill({ headers: CORS_HEADERS, json: isItem ? plan : { items: [plan], total: 1 } });
+		}
+	);
+	await openAllTeams(page, fixture);
+	await page.clock.setFixedTime(new Date('2026-03-17T12:00:00Z'));
+	const editor = page.getByRole('dialog');
+	const openTomorrow = async () => {
+		await openRowMenu(page, TEAM_ALPHA, MANAGER_NAME);
+		await menuItem(page, EN.common.plan.SEE_PLANS).click();
+		await editor.getByRole('tab', { name: 'Tomorrow', exact: true }).click();
+	};
+	await openTomorrow();
+	const hours = editor.getByRole('textbox', { name: 'Planned time', exact: true });
+	await expect(hours).toHaveValue('8');
+	await hours.fill('3:30');
+	await hours.press('Tab');
+	await editor.getByRole('button', { name: EN.common.plan.EDIT_PLAN, exact: true }).click();
+	await expect
+		.poll(() => writes)
+		.toEqual([
+			{
+				employeeId,
+				workTimePlanned: 3.5,
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA
+			}
+		]);
+	await expect(page.getByText('Plan saved', { exact: true })).toBeVisible();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await openTomorrow();
+	await expect(hours).toHaveValue('3:30');
+	expect(writes).toHaveLength(1);
+});
+
 test('promoting a shared member in Beta leaves their Alpha role unchanged after reload', async ({ page, fixture }) => {
 	const { ids, teams, tasks, manager, paused, beta } = await managedTeams(fixture);
 	const [alphaTeam, betaTeam] = teams;
