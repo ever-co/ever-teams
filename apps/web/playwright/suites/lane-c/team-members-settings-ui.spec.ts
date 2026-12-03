@@ -204,7 +204,7 @@ const consoleFindings = (shield: Shield, expected: RegExp[] = []) =>
 
 type Refusal = { status: number; message: string };
 type ServedRole = { id: string; name: string };
-type ServedCall = { method: string; path: string; body: Record<string, unknown> | null };
+type ServedCall = { method: string; path: string; search: string; body: Record<string, unknown> | null };
 
 type ServedUser = {
 	id: string;
@@ -615,13 +615,13 @@ async function serveTeam(page: Page, fixture: BootstrapFixture, script: Script):
 		async (route) => {
 			const request = route.request();
 			const method = request.method();
-			const pathname = new URL(request.url()).pathname;
+			const { pathname, search } = new URL(request.url());
 			if (method === 'OPTIONS') {
 				return answer(route, 204);
 			}
 			const raw = request.postData();
 			const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
-			calls.push({ method, path: pathname, body });
+			calls.push({ method, path: pathname, search, body });
 
 			/* ---- the team reads and the team write ---- */
 			if (pathname === '/api/organization-team' && method === 'GET') {
@@ -1528,7 +1528,7 @@ test('12. removing a member from the team', async ({ page, app, fixture, shield 
 	t.resetCalls();
 	await dialog.getByRole('button', { name: M.REMOVE_CONFIRM, exact: true }).click({ timeout: 15_000 });
 	const unassign = await t.waitForCall('DELETE', `/api/tasks/employee/${first.employeeId}`);
-	report('unassign call', { path: unassign.path });
+	expect(new URLSearchParams(unassign.search).getAll('organizationTeamId')).toEqual([fixture.ids.teamA]);
 	const roster = await t.waitForCall('PUT', teamPath);
 	const rosterBody = roster.body as { memberIds: string[]; managerIds: string[] };
 	report('remove write', { memberIds: rosterBody.memberIds, managerIds: rosterBody.managerIds });
@@ -1541,6 +1541,7 @@ test('12. removing a member from the team', async ({ page, app, fixture, shield 
 	);
 	await expect(page.getByRole('dialog')).toHaveCount(0);
 	await expect(memberRow(page, first.name)).toHaveCount(0);
+	expect(t.calls.filter((call) => call.method === 'DELETE' && call.path === unassign.path)).toHaveLength(1);
 	await expect(membersSection(page).locator('li')).toHaveCount(8);
 	await expect(membersSection(page).locator('p')).toContainText(countText('MEMBERS_COUNT', 8));
 	await expect(toastOf(page, fill('REMOVE_FAILED', { name: first.name }))).toHaveCount(0);
@@ -1552,7 +1553,8 @@ test('12. removing a member from the team', async ({ page, app, fixture, shield 
 	await page.getByRole('menuitem', { name: M.REMOVE, exact: true }).click({ timeout: 15_000 });
 	const secondDialog = confirmDialog(page, fill('REMOVE_TITLE', { name: second.name, team: fixture.names.teamA }));
 	await secondDialog.getByRole('button', { name: M.REMOVE_CONFIRM, exact: true }).click({ timeout: 15_000 });
-	await t.waitForCall('DELETE', `/api/tasks/employee/${second.employeeId}`);
+	const refusedUnassign = await t.waitForCall('DELETE', `/api/tasks/employee/${second.employeeId}`);
+	expect(new URLSearchParams(refusedUnassign.search).getAll('organizationTeamId')).toEqual([fixture.ids.teamA]);
 	const secondRoster = await t.waitForCall('PUT', teamPath);
 	const secondBody = secondRoster.body as { memberIds: string[] };
 	expect(secondBody.memberIds, 'the member is removed even though the unassign failed').not.toContain(
@@ -1562,6 +1564,7 @@ test('12. removing a member from the team', async ({ page, app, fixture, shield 
 	// (`core/components/common/mutation-error-toaster.tsx:50-56`)
 	await expect(toastOf(page, EN.toasts.MUTATION_FAILED)).toBeVisible({ timeout: 20_000 });
 	await expect(memberRow(page, second.name)).toHaveCount(0);
+	expect(t.calls.filter((call) => call.method === 'DELETE' && call.path === refusedUnassign.path)).toHaveLength(1);
 	await expect(membersSection(page).locator('li')).toHaveCount(7);
 	await parkPointer(page);
 	await expect(toastOf(page, EN.toasts.MUTATION_FAILED)).toHaveCount(0, { timeout: 30_000 });
