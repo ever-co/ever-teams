@@ -1910,6 +1910,35 @@ test('22 a list answer that is not a list: the same error state, no page error',
 	}
 });
 
+test('switching saved reports discards an unsaved grouping and restores each report’s period', async ({
+	page,
+	fixture
+}) => {
+	const monthly = reportOf('monthly-totals', 'Monthly totals', { periodRule: 'lastMonth', grouping: 'date' });
+	const projects = reportOf('project-fortnight', 'Project fortnight', {
+		periodRule: 'last14Days',
+		grouping: 'project'
+	});
+	const served = await bootServed(page, fixture, { reports: [monthly, projects] });
+	const { DATE, MEMBER, PROJECT } = EN.dashboard.timeActivity.grouping;
+	const expectView = async (id: string, grouping: string, period: string) => {
+		await expect(page).toHaveURL((url) => url.searchParams.get('report') === id);
+		await expect(groupingTab(page, grouping)).toHaveAttribute('aria-selected', 'true');
+		await expect(periodGroup(page)).toContainText(period);
+	};
+
+	await openReport(page, monthly.name);
+	await expectView(monthly.id, DATE, C.LAST_MONTH);
+	await pickGrouping(page, MEMBER);
+	await expect(groupingTab(page, MEMBER)).toHaveAttribute('aria-selected', 'true');
+
+	await openReport(page, projects.name);
+	await expectView(projects.id, PROJECT, C.LAST_TWO_WEEKS);
+	await openReport(page, monthly.name);
+	await expectView(monthly.id, DATE, C.LAST_MONTH);
+	expect(served.shapes().filter((shape) => !shape.startsWith('GET '))).toEqual([]);
+});
+
 test('23 reopening a saved report restores the updated Member grouping', async ({ page, fixture }) => {
 	const id = 'monthly-hours';
 	const name = 'Monthly hours';
