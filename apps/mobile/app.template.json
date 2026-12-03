@@ -4,7 +4,7 @@
 	"expo": {
 		"name": "$EXPO_PROJECT_NAME",
 		"slug": "$EXPO_PROJECT_SLUG",
-		"version": "0.1.0",
+		"version": "0.2.0",
 		"orientation": "portrait",
 		"userInterfaceStyle": "automatic",
 		"scheme": "$EXPO_PROJECT_SLUG",
@@ -45,7 +45,7 @@
 				{
 					"photosPermission": "Allow $(PRODUCT_NAME) to access your photos.",
 					"savePhotosPermission": "Allow $(PRODUCT_NAME) to save photos.",
-					"isAccessMediaLocationEnabled": true
+					"isAccessMediaLocationEnabled": false
 				}
 			],
 			[
@@ -80,12 +80,15 @@
 				"foregroundImage": "./assets/images/app-icon-android-adaptive-foreground-ever.png",
 				"backgroundImage": "./assets/images/app-icon-android-adaptive-background.png"
 			},
-			"permissions": [
-				"android.permission.READ_EXTERNAL_STORAGE",
-				"android.permission.WRITE_EXTERNAL_STORAGE",
-				"android.permission.ACCESS_MEDIA_LOCATION",
+			"permissions": [],
+			"blockedPermissions": [
 				"android.permission.READ_MEDIA_IMAGES",
-				"android.permission.READ_MEDIA_VIDEO"
+				"android.permission.READ_MEDIA_VIDEO",
+				"android.permission.READ_MEDIA_AUDIO",
+				"android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+				"android.permission.ACCESS_MEDIA_LOCATION",
+				"android.permission.READ_EXTERNAL_STORAGE",
+				"android.permission.WRITE_EXTERNAL_STORAGE"
 			]
 		},
 		"ios": {
@@ -113,7 +116,7 @@
 			"eas": {
 				"projectId": "$EXPO_PROJECT_ID",
 				"sentry": {
-					"release": "$EXPO_PROJECT_NAME@0.1.0"
+					"release": "$EXPO_PROJECT_NAME@0.2.0"
 				}
 			}
 		},

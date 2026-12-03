@@ -21,7 +21,8 @@ import * as FileSystem from 'expo-file-system';
 // re-exported from the root but marked "@deprecated ... will throw in runtime" — the type error
 // that surfaced here was guarding a crash. The /legacy entrypoint keeps the same API unchanged.
 import * as MediaLibrary from 'expo-media-library/legacy';
-import { launchImageLibraryAsync, MediaTypeOptions } from 'expo-image-picker';
+import { launchImageLibraryAsync } from 'expo-image-picker';
+import { canBrowseLibrary, pickPictureOptions } from './picture-source';
 import { BlurView } from 'expo-blur';
 import { useImageAssets } from '../../../../services/hooks/features/use-image-assets';
 import { IImageAssets } from '../../../../services/interfaces/IImageAssets';
@@ -49,7 +50,7 @@ const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; o
 	const [isFetching, setIsFetching] = useState(true);
 	const [recentPictures, setRecentPictures] = useState<MediaLibrary.Asset[]>([]);
 	const [selectedImage, setSelectedImage] = useState<MediaLibrary.Asset>(null);
-	const [permissionResponse, requestPermission] = MediaLibrary.usePermissions();
+	const [permissionResponse, requestPermission] = MediaLibrary.usePermissions({ get: canBrowseLibrary });
 
 	// Pick from recent pictures
 	const updateAvatar = useCallback(async () => {
@@ -72,11 +73,7 @@ const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; o
 
 	// Pick image from Gallery
 	const pickImageFromGalery = async () => {
-		const result = await launchImageLibraryAsync({
-			mediaTypes: MediaTypeOptions.All,
-			allowsEditing: true,
-			quality: 1
-		});
+		const result = await launchImageLibraryAsync(pickPictureOptions);
 
 		if (result.canceled) {
 			onDismiss();
@@ -128,6 +125,7 @@ const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; o
 	};
 
 	useEffect(() => {
+		if (!canBrowseLibrary) return;
 		checkPermission();
 		MediaLibrary.getAssetsAsync({
 			mediaType: 'photo',
@@ -152,6 +150,10 @@ const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; o
 				<View style={{ backgroundColor: dark ? '#1E2025' : '#F6F6F7', ...styles.avatarContainer1 }}>
 					<TouchableOpacity
 						onPress={() => {
+							if (!canBrowseLibrary) {
+								pickImageFromGalery().catch(onDismiss);
+								return;
+							}
 							onExtend();
 							setIsExtending(true);
 						}}
