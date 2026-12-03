@@ -942,11 +942,22 @@ test('a card dropped inside its own lane reorders it with no write, and a stray 
 	const hostFrom = laneIds.indexOf(hostId);
 
 	const dropOnBottomEdge = async (taskId: string, hostTaskId: string) => {
+		const host = cardOf(page, hostTaskId);
+		await host.scrollIntoViewIfNeeded();
 		const from = await cardDragPoint(page, taskId);
-		const hostBox = (await cardDragPoint(page, hostTaskId)).box;
-		// the bottom edge of the card below: a drop inside the dragged card's own slot returns before any move
-		// (`kanban-board.tsx:92-95`), which is what `p2.log` P4 measured
-		await dragByMouse(page, from, { x: hostBox.x + 14, y: hostBox.y + hostBox.height - 6 });
+		await page.mouse.move(from.x, from.y);
+		await page.mouse.down();
+		try {
+			await page.mouse.move(from.x, from.y + 26, { steps: 5 });
+			await expect(cardOf(page, taskId).locator('article')).toHaveClass(/\bopacity-40\b/);
+			// Measure after drag start. The cards can change height as the board finishes loading after reload.
+			const box = await boxOf(host);
+			await page.mouse.move(box.x + 14, box.y + box.height * 0.75, { steps: 12 });
+			const bottomEdge = host.locator(':scope > span[aria-hidden="true"][class*="-bottom-"]');
+			await expect(bottomEdge).toBeVisible();
+		} finally {
+			await page.mouse.up();
+		}
 	};
 
 	await dropOnBottomEdge(movedId, hostId);
@@ -1562,6 +1573,41 @@ test('a team avatar narrows the board to that person and writes the pick into ?e
 		.toEqual(cardIdsShown(script, script.tasks));
 	await expect(anyHiddenBar(page)).toHaveCount(0);
 
+	expect(consoleFindings(shield)).toEqual([]);
+});
+
+test('clearing a task search keeps the selected creation day', async ({ page, fixture, shield }) => {
+	const today = new Date(2026, 0, 1, 0, 1);
+	const dayOffsets = [0, 0, -1, 1, 0, 0];
+	const script = boardScript(fixture, { count: dayOffsets.length, dayOffsets, today });
+	const api = await openBoard(page, fixture, script);
+	await openLaneReady(page);
+	await page.clock.setFixedTime(today);
+
+	const daySwitch = page.getByRole('tablist', { name: K.CREATION_DAY });
+	const todayTab = daySwitch.getByRole('tab', { name: C.TODAY, exact: true });
+	const search = page.getByRole('searchbox', { name: K.SEARCH_TASKS });
+	const yesterdayTask = script.tasks[2];
+	const todayTasks = script.tasks.filter((_, index) => dayOffsets[index] === 0);
+	const visibleIds = () => boardCardIds(page).then(sorted);
+
+	await expect(cardOf(page, yesterdayTask.id)).toBeVisible();
+	await todayTab.click();
+	await expect.poll(visibleIds).toEqual(cardIdsShown(script, todayTasks));
+	await search.fill(yesterdayTask.title);
+	await expect.poll(visibleIds).toEqual([]);
+	await expect(
+		page.getByText(pluralOf(K.TASKS_HIDDEN_BY_FILTERS, script.tasks.length), { exact: true })
+	).toBeVisible();
+
+	await page.getByRole('button', { name: C.CLEAR, exact: true }).click();
+	await expect(search).toHaveValue('');
+	await expect(todayTab).toHaveAttribute('aria-selected', 'true');
+	await expect.poll(visibleIds).toEqual(cardIdsShown(script, todayTasks));
+	await daySwitch.getByRole('tab', { name: C.FILTER_ALL, exact: true }).click();
+	await expect.poll(visibleIds).toEqual(cardIdsShown(script, script.tasks));
+	await expect(cardOf(page, yesterdayTask.id)).toBeVisible();
+	expect(api.writes()).toEqual([]);
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
