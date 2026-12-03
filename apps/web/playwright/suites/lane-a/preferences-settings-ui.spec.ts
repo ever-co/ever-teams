@@ -829,6 +829,47 @@ test.describe('Settings › Personal › Preferences', () => {
 		expect(consoleFindings(shield), 'the theme tiles printed a console error').toEqual([]);
 	});
 
+	test('following system appearance updates the page when the device changes theme', async ({
+		fixture,
+		page,
+		shield
+	}) => {
+		await page.emulateMedia({ colorScheme: 'light' });
+		const served = await servePreferences(page, {
+			profile: profileOf(fixture.ids, fixture.names, { timeZone: await profileZoneFor(page) }),
+			languages: [{ code: 'en', name: 'English' }]
+		});
+		await openPreferences(page, fixture);
+		const tiles = themeGroup(page);
+		await tiles.getByText(EN.common.THEME_LIGHT, { exact: true }).click();
+		await expect.poll(() => htmlTheme(page)).toMatchObject({ theme: 'light', htmlColorScheme: 'light' });
+
+		await page.emulateMedia({ colorScheme: 'dark' });
+		await expect.poll(() => browserZoneOf(page).then((browser) => browser.prefersDark)).toBe(true);
+		await expect.poll(() => htmlTheme(page)).toMatchObject({ theme: 'light', htmlColorScheme: 'light' });
+		await tiles.getByText(T.THEME_SYSTEM, { exact: true }).click();
+		await expect
+			.poll(() => htmlTheme(page))
+			.toMatchObject({
+				theme: 'system',
+				htmlColorScheme: 'dark',
+				htmlClass: expect.stringMatching(/\bdark\b/)
+			});
+
+		await page.emulateMedia({ colorScheme: 'light' });
+		await expect
+			.poll(() => htmlTheme(page))
+			.toMatchObject({
+				theme: 'system',
+				htmlColorScheme: 'light',
+				htmlClass: expect.stringMatching(/\blight\b/)
+			});
+		await expect.poll(() => pickedValues(page, tiles)).toEqual(['system']);
+		expect(served.profileWrites()).toEqual([]);
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	test('3 app switcher tiles: the three placements, where the shell puts the switcher, a reload', async ({
 		fixture,
 		page,
