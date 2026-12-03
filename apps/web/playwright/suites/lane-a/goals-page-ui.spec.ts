@@ -164,6 +164,106 @@ test('raising a weekly goal target keeps the tracked time and mutations the perc
 	expect(shield.externalCalls()).toEqual([]);
 });
 
+test('a delayed edit leaves the next goal draft ready to save', async ({ page, fixture, shield }) => {
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
+	let releaseHeldPut!: () => void;
+	const heldPut = new Promise<void>((resolve) => {
+		releaseHeldPut = resolve;
+	});
+
+	const updateUrl = new URL('/api/time-goals/weekly-training', MOCK_ORIGIN).href;
+	let updateRequested = false;
+	await page.route(
+		(url) => url.href === updateUrl,
+		async (route) => {
+			if (route.request().method() === 'PUT') {
+				updateRequested = true;
+				await heldPut;
+			}
+			return route.fallback();
+		}
+	);
+
+	await signInAndVisit(page, fixture, '/goals');
+	const yourGoals = page.getByRole('region', { name: 'Your goals' });
+	const weeklyRow = yourGoals.getByRole('listitem').filter({ hasText: 'Training week' });
+
+	try {
+		await weeklyRow.getByRole('button', { name: 'Actions for Training week', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Edit goal', exact: true }).click();
+
+		const editDialog = page.getByRole('dialog', { name: 'Edit goal' });
+		await editDialog.getByLabel('Number of hours', { exact: true }).fill('10');
+		const saveChanges = editDialog.getByRole('button', { name: 'Save changes', exact: true });
+		await saveChanges.click();
+		await expect.poll(() => updateRequested).toBe(true);
+
+		await expect(saveChanges).toBeDisabled();
+		await expect(editDialog.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled();
+		await editDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await expect(editDialog).toHaveCount(0);
+
+		const newGoalName = 'Reader feedback';
+		await page.getByRole('button', { name: 'New goal', exact: true }).click();
+		const newDialog = page.getByRole('dialog', { name: 'New goal' });
+		await newDialog.getByLabel('Goal name', { exact: true }).fill(newGoalName);
+		await newDialog.getByLabel('Number of hours', { exact: true }).fill('3');
+
+		releaseHeldPut();
+		// The refreshed row shows that the earlier edit has reached the page behind the new dialog.
+		await expect(page.getByText('8h 0m / 10h', { exact: true })).toBeVisible();
+
+		await expect(newDialog.getByLabel('Goal name', { exact: true })).toHaveValue(newGoalName);
+		await expect(newDialog.getByLabel('Number of hours', { exact: true })).toHaveValue('3');
+
+		await newDialog.getByRole('button', { name: 'Create goal', exact: true }).click();
+		await expect(newDialog).toHaveCount(0);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(weeklyRow.getByText('8h 0m / 10h', { exact: true })).toBeVisible();
+		await expect(
+			yourGoals.getByRole('listitem').filter({ hasText: newGoalName }).getByText('0h 0m / 3h', { exact: true })
+		).toBeVisible();
+
+		expect(mutations).toEqual([
+			{
+				method: 'PUT',
+				path: '/api/time-goals/weekly-training',
+				body: {
+					name: 'Training week',
+					comparison: 'AT_LEAST',
+					targetHours: 10,
+					period: 'WEEK',
+					billableOnly: false,
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA
+				}
+			},
+			{
+				method: 'POST',
+				path: '/api/time-goals',
+				body: {
+					name: newGoalName,
+					scope: 'EMPLOYEE',
+					projectIds: [],
+					organizationContactIds: [],
+					comparison: 'AT_LEAST',
+					targetHours: 3,
+					period: 'WEEK',
+					billableOnly: false,
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA
+				}
+			}
+		]);
+		expect(unexpectedCalls).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+		expect(shield.externalCalls()).toEqual([]);
+	} finally {
+		releaseHeldPut();
+	}
+});
+
 test('switching goal periods shows the selected target and progress', async ({ page, fixture, shield }) => {
 	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
 	await signInAndVisit(page, fixture, '/goals');
