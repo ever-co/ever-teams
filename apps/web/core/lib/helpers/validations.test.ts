@@ -1,10 +1,22 @@
-import { validateForm } from './validations';
+import { authFormValidate, validateForm } from './validations';
 
 jest.mock('@/core/constants/config/constants', () => ({
 	AUTH_CODE_LENGTH: 8,
 	RECAPTCHA_SITE_KEY: undefined,
 	smtpConfiguration: jest.fn()
 }));
+
+describe('authFormValidate code length', () => {
+	// The server routes and services share this validator and cannot translate, so it keeps the invitation wording;
+	// the sign-in step (`use-authentication-passcode.ts`) swaps in its own translated sign-in message.
+	it('refuses a code shorter than 8 characters and accepts one of 8', () => {
+		const short = authFormValidate(['code'], { code: ' 12345 ' } as any);
+		expect(short.valid).toBe(false);
+		expect(short.errors.code).toBe('Your invitation code must contain 8 characters');
+
+		expect(authFormValidate(['code'], { code: '12345678' } as any)).toEqual({ valid: true, errors: {} });
+	});
+});
 
 describe('validateForm', () => {
 	it('accepts an email with surrounding whitespace and stores it trimmed', () => {
