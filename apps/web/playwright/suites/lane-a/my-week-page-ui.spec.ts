@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Locator } from '@playwright/test';
 
 import { expect, test, type Page } from '../../fixtures';
-import { mockReset, mockStateWhen, signInAndVisit, waitForShellReady } from '../../helpers';
+import { mockReset, mockStateWhen, signInAndVisit, waitForShellReady, type BootstrapFixture } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -1312,16 +1312,9 @@ test('a refused goals read: the goals block stays away and the rest of the week 
 test.describe('My Week while traveling', () => {
 	test.use({ timezoneId: 'America/New_York' });
 
-	test('returning to this week groups time on the Tokyo profile day', async ({ page, fixture, shield }) => {
-		const logs = [
-			logOf(fixture, { id: 'travel-before-midnight', date: new Date('2026-11-21T14:30:00Z'), seconds: 12 * 60 }),
-			logOf(fixture, { id: 'travel-after-midnight', date: new Date('2026-11-21T16:30:00Z'), seconds: 6 * 60 }),
-			logOf(fixture, { id: 'travel-sunday-morning', date: new Date('2026-11-22T01:39:00Z'), seconds: 44 * 60 })
-		];
-		const served = await serveMyWeek(page, { logs, profileTimeZone: 'Asia/Tokyo (UTC +09:00)' });
+	async function openTravelWeek(page: Page, fixture: BootstrapFixture, instant: string) {
 		await signInAndVisit(page, fixture, '/');
-		// Enter My Week after the shell is ready. Tokyo is on Sunday while New York is still on Saturday.
-		await page.clock.setFixedTime(new Date('2026-11-22T03:00:00Z'));
+		await page.clock.setFixedTime(new Date(instant));
 		const group = page.getByRole('button', {
 			name: copy('sidebar.TOGGLE_GROUP', { name: copy('sidebar.MY_WORKS') }),
 			exact: true
@@ -1329,18 +1322,92 @@ test.describe('My Week while traveling', () => {
 		await expect(group).toBeVisible();
 		if ((await group.getAttribute('aria-expanded')) === 'false') await group.click();
 		await page.getByRole('link', { name: EN.dashboard.myWeek.TITLE, exact: true }).click();
-		const dayTotal = (label: string) =>
-			dayTableOf(page)
-				.getByRole('row')
-				.filter({
-					has: page.getByRole('rowheader', { name: label, exact: true })
+	}
+
+	const dayTotal = (page: Page, label: string) =>
+		dayTableOf(page)
+			.getByRole('row')
+			.filter({ has: page.getByRole('rowheader', { name: label, exact: true }) })
+			.getByRole('cell');
+
+	test('switching weeks assigns Sunday and Monday entries to the Tokyo workweek', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const sundayTitle = 'Review the schedule';
+		const mondayTitle = 'Plan the next release';
+		const lastWeekLog = logOf(fixture, {
+			id: 'sunday-review',
+			date: new Date('2026-11-22T12:00:00Z'),
+			seconds: 50 * 60,
+			taskId: 'sunday-review-task',
+			taskTitle: sundayTitle
+		});
+		const thisWeekLog = logOf(fixture, {
+			id: 'monday-planning',
+			date: new Date('2026-11-22T16:00:00Z'),
+			seconds: 18 * 60,
+			taskId: 'monday-planning-task',
+			taskTitle: mondayTitle
+		});
+		const served = await serveMyWeek(page, {
+			logs: [lastWeekLog, thisWeekLog],
+			profileTimeZone: 'Asia/Tokyo (UTC +09:00)'
+		});
+		await openTravelWeek(page, fixture, '2026-11-22T20:00:00Z');
+
+		const entry = (title: string) => recentOf(page).getByText(title, { exact: true });
+		const checkThisWeek = async () => {
+			await expect(weekFigureOf(page)).toHaveText(EN.dashboard.myWeek.TRACKED_THIS_WEEK);
+			await expect(summaryOf(page)).toContainText(`${EN.common.TODAY}${durationOf(18 * 60)}`);
+			await expect(dayTotal(page, 'Monday, Nov 23')).toHaveText(durationOf(18 * 60));
+			await expect(entry(mondayTitle)).toBeVisible();
+			await expect(entry(sundayTitle)).toBeHidden();
+		};
+		const checkLastWeek = async () => {
+			await expect(weekFigureOf(page)).toHaveText(EN.dashboard.myWeek.TRACKED_LAST_WEEK);
+			await expect(dayTotal(page, 'Sunday, Nov 22')).toHaveText(durationOf(50 * 60));
+			await expect(entry(sundayTitle)).toBeVisible();
+			await expect(entry(mondayTitle)).toBeHidden();
+		};
+
+		await checkThisWeek();
+		await tabOf(page, EN.common.LAST_WEEK).click();
+		await checkLastWeek();
+		await tabOf(page, EN.common.THIS_WEEK).click();
+		await checkThisWeek();
+
+		const reads = served.weekReads().map((read) => read.params);
+		for (const [startDate, endDate] of [
+			['2026-11-21T15:00:00.000Z', '2026-11-30T14:59:59.999Z'],
+			['2026-11-14T15:00:00.000Z', '2026-11-23T14:59:59.999Z']
+		]) {
+			expect(reads).toContainEqual(
+				expect.objectContaining({
+					timeZone: 'Asia/Tokyo',
+					'employeeIds[0]': fixture.ids.employee,
+					startDate,
+					endDate
 				})
-				.getByRole('cell');
+			);
+		}
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('returning to this week groups time on the Tokyo profile day', async ({ page, fixture, shield }) => {
+		const logs = [
+			logOf(fixture, { id: 'travel-before-midnight', date: new Date('2026-11-21T14:30:00Z'), seconds: 12 * 60 }),
+			logOf(fixture, { id: 'travel-after-midnight', date: new Date('2026-11-21T16:30:00Z'), seconds: 6 * 60 }),
+			logOf(fixture, { id: 'travel-sunday-morning', date: new Date('2026-11-22T01:39:00Z'), seconds: 44 * 60 })
+		];
+		const served = await serveMyWeek(page, { logs, profileTimeZone: 'Asia/Tokyo (UTC +09:00)' });
+		await openTravelWeek(page, fixture, '2026-11-22T03:00:00Z');
 		const checkCurrentWeek = async () => {
 			await expect(weekFigureOf(page)).toHaveText(EN.dashboard.myWeek.TRACKED_THIS_WEEK);
 			await expect(summaryOf(page)).toContainText(`${EN.common.TODAY}${durationOf(50 * 60)}`);
-			await expect(dayTotal('Saturday, Nov 21')).toHaveText(durationOf(12 * 60));
-			await expect(dayTotal('Sunday, Nov 22')).toHaveText(durationOf(50 * 60));
+			await expect(dayTotal(page, 'Saturday, Nov 21')).toHaveText(durationOf(12 * 60));
+			await expect(dayTotal(page, 'Sunday, Nov 22')).toHaveText(durationOf(50 * 60));
 		};
 		await checkCurrentWeek();
 		await tabOf(page, EN.common.LAST_WEEK).click();
