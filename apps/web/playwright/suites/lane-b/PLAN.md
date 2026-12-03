@@ -251,12 +251,11 @@ each of these is a switch request, not a request to delete the handler.
 
 ## 4. Findings from reading the code (labelled, because none is measured yet)
 
-1. **A too-short code is refused silently.** `handleCodeSubmit`
-   (`core/hooks/auth/use-authentication-passcode.ts`) runs `authFormValidate(['email','code'])`, stores the errors
-   and returns — but the hook is already in status `'loading'`, and `codeErrorOf` in `code-step.tsx` renders an
-   error line only while status is `'error'`. So the person who typed 5 of 8 is told nothing: no
-   `#passcode-code-error`, the slots keep what they typed, the button stays enabled. Pinned as the silence in
-   `passcode-journey.spec.ts`; a fix that shows the reason will fail that test, on purpose.
+1. **A too-short code was refused silently (fixed).** `handleCodeSubmit`
+   (`core/hooks/auth/use-authentication-passcode.ts`) ran `authFormValidate(['email','code'])`, stored the errors
+   and returned — but left the hook in status `'loading'`, and `codeErrorOf` in `code-step.tsx` renders an
+   error line only while status is `'error'`. It now sets `'error'`, so `#passcode-code-error` shows the reason
+   and the slots keep what they typed; `passcode-journey.spec.ts` asserts the message.
 2. **The register route dies on the mock's token-less login answer** (predicted, §5 item 1). The chain is
    `registerUserRequest` → the mock echoes → `user.isActive` is not `false`, so the route continues →
    `loginUserRequest` → the mock echoes → `loginRes.token` is `undefined` → … → `setAuthCookies`, which reads
@@ -838,9 +837,8 @@ to 3.1 min against the combined run's 3.5 min.
 
 * `cookiesKeys()` is short of `auth-active-project`; two independent cases measure the leftover (sign-out, and the
   door's refusal). A refused jar still reads as a session on that one cookie.
-* A code shorter than 8 is refused **silently** (`core/hooks/auth/use-authentication-passcode.ts:326` sets `'loading'`,
-  `339-343` only `setErrors(errors); return;`, and `core/components/pages/auth/sign-in/code-step.tsx:29-35` shows a
-  message only on status `'error'`). The case pins the silence on purpose: a fix that tells the person why fails it.
+* A code shorter than 8 was refused **silently** (the hook stayed in status `'loading'` and `code-step.tsx` shows a
+  message only on status `'error'`). Fixed: `handleCodeSubmit` now sets `'error'`, and the case asserts the message.
 * `app/api/auth/register/route.ts:108-109` never checks that the login answer carries a token; the chain runs on and
   `setAuthCookies` writes a cookie session out of the *refresh* answer with `auth-user-id` / `auth-refresh-token`
   empty. Reachable here only because this mock answers 200 with an echo — on the real API the login would not answer

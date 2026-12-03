@@ -351,6 +351,8 @@ export function useAuthenticationPasscode() {
 
 		const { errors, valid } = authFormValidate(['email', 'code'], formValues as any);
 		if (!valid) {
+			// The code step shows its error line only while the status is 'error' (as the Ever ID branch above does)
+			setStatus('error');
 			setErrors(errors);
 			return;
 		}
