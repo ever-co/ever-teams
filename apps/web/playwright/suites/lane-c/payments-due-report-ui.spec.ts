@@ -1795,6 +1795,67 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 		expect(shield.pageErrors(), 'a rejected answer threw a page error').toEqual([]);
 	});
 
+	test('exporting a filtered statement includes only the selected member in both currencies', async ({
+		page,
+		fixture
+	}) => {
+		const teammate = fixture.ids.teammateEmployee;
+		const memberName = fixture.names.teammate;
+		await serveReport(page, {
+			honourIds: true,
+			days: [
+				{
+					offset: 0,
+					entries: [
+						{ employeeId: fixture.ids.employee, seconds: 3600, amount: 50, rate: 50, currency: 'USD' },
+						{ employeeId: teammate, seconds: 3600, amount: 30, rate: 30, currency: 'USD' },
+						{
+							employeeId: teammate,
+							seconds: 3600,
+							amount: 40,
+							rate: 40,
+							currency: 'USD',
+							lineCurrency: 'EUR'
+						}
+					]
+				}
+			]
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await groupingTab(page, P.GROUPING_DAY).click();
+		const day = localDay(0);
+		const card = dayCard(page, day);
+		await expect(card).toContainText(fixture.names.user);
+		await expect(card).toContainText(memberName);
+
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: C.MEMBERS, exact: true }).click();
+		await memberOption(page, memberName).click();
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
+		await expect(removeMemberFilter(page, memberName)).toBeVisible();
+		await expect(card).not.toContainText(fixture.names.user);
+		await expect(card).toContainText(memberName);
+
+		await exportButton(page).click();
+		const [csv] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click()
+		]);
+		const path = await csv.path();
+		if (!path) throw new Error('The filtered statement download did not produce a file');
+		const [, ...rows] = readFileSync(path, 'utf8').trimEnd().split(/\r?\n/);
+		const dayKey = localDayKeyOf(day);
+		expect(rows.sort()).toEqual(
+			[
+				`${memberName},${dayKey},1,30,USD,30`,
+				`${memberName},${C.TOTAL},1,30,USD,30`,
+				`${memberName},${dayKey},1,40,EUR,40`,
+				`${memberName},${C.TOTAL},1,40,EUR,40`
+			].sort()
+		);
+	});
+
 	test('19 · clearing an empty member filter restores the owed statement in By day', async ({ page, fixture }) => {
 		await serveReport(page, {
 			honourIds: true,
