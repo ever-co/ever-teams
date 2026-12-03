@@ -1654,6 +1654,77 @@ test.describe('lane-a · the client sheet a list row opens (use-client-peek.ts, 
 	});
 });
 
+test('opens the next billed client from the invoice schedule list', async ({ page, fixture }) => {
+	const scope = workspaceOf(fixture);
+	const target = clientOf(scope, { id: 'weekly-client', name: 'North Studio' });
+	const later = clientOf(scope, { id: 'monthly-client', name: 'Birch Press' });
+	const paused = clientOf(scope, { id: 'paused-client', name: 'Linden Books' });
+	const scheduleFor = (
+		client: ServedClient,
+		frequency: string,
+		startDay: string,
+		endDay: string,
+		runDay: string,
+		pausedAt: string | null = null
+	) => ({
+		id: `schedule-${client.id}`,
+		organizationContactId: client.id,
+		organizationContact: { id: client.id, name: client.name },
+		frequency,
+		startDay,
+		grouping: 'PROJECT',
+		sendInvoice: false,
+		pausedAt,
+		activeSince: '2026-01-05T09:00:00Z',
+		nextPeriod: { startDay, endDay, runDay }
+	});
+	const schedules = [
+		scheduleFor(later, 'MONTHLY', '2027-03-01', '2027-03-31', '2027-04-01'),
+		scheduleFor(paused, 'MONTHLY', '2026-12-01', '2026-12-31', '2027-01-01', '2026-12-15T12:00:00Z'),
+		scheduleFor(target, 'WEEKLY', '2027-02-01', '2027-02-07', '2027-02-08')
+	];
+	const store = await openClients(page, fixture, {
+		path: '/invoices',
+		permissions: [P_VIEW, 'INVOICES_VIEW'],
+		store: { clients: [target, later, paused], schedules }
+	});
+	const strip = page.getByRole('region', { name: 'Billed on a schedule' });
+	const links = strip.getByRole('link');
+	await expect(links).toHaveCount(3);
+	await expect(links.nth(0)).toContainText(target.name);
+	await expect(links.nth(0).getByText(/^Every week · next on /)).toBeVisible();
+	await expect(links.nth(1)).toContainText(later.name);
+	await expect(links.nth(1).getByText(/^Every month · next on /)).toBeVisible();
+	await expect(links.nth(2)).toContainText(paused.name);
+	await expect(links.nth(2).getByText('Every month · paused', { exact: true })).toBeVisible();
+	const start = store.calls.length;
+	await strip.getByRole('link', { name: /North Studio/ }).click();
+	await expect(page).toHaveURL((url) => url.pathname === '/clients/' + target.id);
+	await expect(page.getByRole('heading', { name: target.name, exact: true })).toBeVisible();
+	const billing = page.getByRole('region', { name: 'Billing schedule' });
+	await expect(billing).toBeVisible();
+	await expect(billing.getByText('Active', { exact: true })).toBeVisible();
+	await expect
+		.poll(() =>
+			store
+				.callsAfter(start)
+				.some(
+					(call) =>
+						call.method === 'GET' &&
+						call.path === SCHEDULES_PATH &&
+						new URLSearchParams(call.query).get('organizationContactId') === target.id
+				)
+		)
+		.toBe(true);
+	await expect
+		.poll(() =>
+			store
+				.callsAfter(start)
+				.some((call) => call.method === 'GET' && call.path === `${SCHEDULES_PATH}/schedule-${target.id}/runs`)
+		)
+		.toBe(true);
+});
+
 /* -------------------------------------------------------------------------------- the client's billing schedule */
 
 test.describe("lane-a · the client's billing schedule (client-billing-schedule-section.tsx, invoice-schedule-dialog.tsx, invoice-schedule.service.ts:34-112)", () => {
