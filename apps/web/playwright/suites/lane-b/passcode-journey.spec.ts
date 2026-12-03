@@ -263,7 +263,7 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 		).toHaveURL(/\/auth\/passcode/);
 	});
 
-	test('a code shorter than the 8 the app asks for never leaves the browser — and the page says nothing about it', async ({
+	test('a code shorter than the 8 the app asks for never leaves the browser — and the page says why', async ({
 		anon
 	}) => {
 		const view = await anon('/auth/passcode');

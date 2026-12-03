@@ -156,6 +156,21 @@ describe('useAuthenticationPasscode → handleCodeSubmit validation', () => {
 		expect(result.current.status).toBe('success');
 		expect(result.current.errors).toEqual({});
 	});
+
+	it('lets the person finish a refused short code: the next submit confirms it and clears the error', async () => {
+		mockConfirm.mockResolvedValue({ data: { user: { id: 'u1' } } });
+		const { result } = renderHook(() => useAuthenticationPasscode());
+		await submitCode(result, 'a@b.co', '12345');
+		expect(result.current.status).toBe('error');
+
+		await submitCode(result, 'a@b.co', '12345678');
+		await flush();
+
+		expect(mockConfirm).toHaveBeenCalledTimes(1);
+		expect(mockConfirm).toHaveBeenCalledWith('a@b.co', '12345678');
+		expect(result.current.status).toBe('success');
+		expect(result.current.errors).toEqual({});
+	});
 });
 
 describe('useAuthenticationPasscode → handleWorkspaceSubmit', () => {

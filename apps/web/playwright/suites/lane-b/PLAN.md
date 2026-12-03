@@ -90,7 +90,8 @@ is asked `/auth/signin.email` once; a malformed address is refused on `#passcode
 `password` key) and the mock was asked `/auth/invite/validate-by-code` too; the e-mail link form
 (`?email=&code=`) fills the 8 slots and confirms by itself and keeps `ever-teams-start-email`; the resend is locked
 (`aria-disabled="true"`, `startLocked`) and clicking it does not add a second ask; "Use another e-mail" keeps the
-address. It also pins, as written, the **silent refusal** of a too-short code (see §4).
+address. A too-short code must show its reason under the code field and keep the slots as typed (the silent
+refusal it used to pin is fixed, see §4).
 
 ### `password-journey.spec.ts` — 6 discovered, 0 run
 `/auth/password`'s refusals: empty fields → `validateForm`'s "Please make sure to fill out this field" on both
