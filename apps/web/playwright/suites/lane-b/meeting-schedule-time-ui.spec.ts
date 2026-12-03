@@ -1,5 +1,5 @@
 import { expect, test } from '../../fixtures';
-import { MOCK_ORIGIN } from '../../test-servers';
+import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
 const missingSpringForwardAlert =
 	'This time does not exist in this time zone: the clocks change then. Pick another time.';
@@ -63,4 +63,85 @@ test('rejects a skipped spring-forward time, keeps the form, then accepts the co
 
 	expect(new Date(scheduledAppointment.startDateTime).toISOString()).toBe('2027-03-28T01:30:00.000Z');
 	expect(new Date(scheduledAppointment.endDateTime).toISOString()).toBe('2027-03-28T02:00:00.000Z');
+});
+
+test('renames a meeting in the later Madrid hour without changing its original instant', async ({
+	app,
+	fixture,
+	page
+}) => {
+	const originalTitle = 'Autumn review';
+	const renamedTitle = 'Autumn review renamed';
+	const startDateTime = '2027-10-31T01:30:27.000Z';
+	const endDateTime = '2027-10-31T02:00:27.000Z';
+
+	const seeded = await page.request.post(`${MOCK_ORIGIN}/api/employee-appointment`, {
+		data: {
+			employeeId: fixture.ids.employee,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			agenda: originalTitle,
+			location: `${APP_ORIGIN}/meet/jitsi?room=${encodeURIComponent(
+				Buffer.from('autumn-room').toString('base64')
+			)}`,
+			startDateTime,
+			endDateTime
+		}
+	});
+
+	expect(seeded.ok()).toBe(true);
+	const { id } = (await seeded.json()) as { id: string };
+	expect(id).toBeTruthy();
+
+	await page.clock.setFixedTime(new Date('2027-10-31T00:00:00Z'));
+
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/user/me',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const user = await response.json();
+			return route.fulfill({ response, json: { ...user, timeZone: 'Europe/Madrid' } });
+		}
+	);
+	const collection = MOCK_ORIGIN + '/api/employee-appointment';
+	const updates: Record<string, unknown>[] = [];
+	page.on('request', (req) => {
+		if (req.method() === 'PUT' && new URL(req.url()).origin + new URL(req.url()).pathname === collection + '/' + id)
+			updates.push(req.postDataJSON());
+	});
+	await app('/meet', { requireShell: false });
+	const cards = page.getByTestId('scheduled-meeting');
+	const card = cards.filter({ hasText: originalTitle });
+	await card.getByRole('button', { name: `Actions for ${originalTitle}`, exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog.getByTestId('meeting-time-zone')).toContainText('Europe/Madrid');
+	await expect(dialog.locator('#meeting-time')).toHaveValue(/^0?2:30(?:\s*AM)?$/i);
+	const title = dialog.locator('#meeting-title');
+	await expect(title).toHaveValue(originalTitle);
+	await title.fill(renamedTitle);
+	await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
+	await expect(dialog).toBeHidden();
+	await expect(cards.filter({ hasText: renamedTitle })).toBeVisible();
+	expect(updates).toEqual([expect.objectContaining({ agenda: renamedTitle, startDateTime, endDateTime })]);
+
+	const reread = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return url.origin + url.pathname === collection && response.request().method() === 'GET';
+	});
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await reread;
+	expect(response.ok()).toBe(true);
+	const stored = (await response.json()) as { items: Array<{ id: string }> };
+	expect(stored.items.filter((item) => item.id === id)).toEqual([
+		expect.objectContaining({
+			agenda: renamedTitle,
+			startDateTime,
+			endDateTime
+		})
+	]);
+	await expect(cards).toHaveCount(1);
+	await expect(cards.getByRole('button', { name: `Actions for ${renamedTitle}`, exact: true })).toBeVisible();
+	expect(updates).toHaveLength(1);
 });
