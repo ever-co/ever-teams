@@ -71,7 +71,7 @@
 		"production": {
 			"android": {
 				"track": "internal",
-				"releaseStatus": "draft",
+				"releaseStatus": "completed",
 				"changesNotSentForReview": false
 			},
 			"ios": {
@@ -84,7 +84,7 @@
 		"internal": {
 			"android": {
 				"track": "internal",
-				"releaseStatus": "draft",
+				"releaseStatus": "completed",
 				"changesNotSentForReview": false
 			},
 			"ios": {

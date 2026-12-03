@@ -4,7 +4,7 @@
 	"expo": {
 		"name": "$EXPO_PROJECT_NAME",
 		"slug": "$EXPO_PROJECT_SLUG",
-		"version": "0.1.0",
+		"version": "0.2.0",
 		"orientation": "portrait",
 		"userInterfaceStyle": "automatic",
 		"scheme": "$EXPO_PROJECT_SLUG",
@@ -68,7 +68,9 @@
 						"enableProguardInReleaseBuilds": true,
 						"extraProguardRules": "-keep public class com.horcrux.svg.** {*;}",
 						"allowBackup": false,
-						"minSdkVersion": 24
+						"minSdkVersion": 24,
+						"compileSdkVersion": 36,
+						"targetSdkVersion": 36
 					}
 				}
 			]
@@ -113,7 +115,7 @@
 			"eas": {
 				"projectId": "$EXPO_PROJECT_ID",
 				"sentry": {
-					"release": "$EXPO_PROJECT_NAME@0.1.0"
+					"release": "$EXPO_PROJECT_NAME@0.2.0"
 				}
 			}
 		},
