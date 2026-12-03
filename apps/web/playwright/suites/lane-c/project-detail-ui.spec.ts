@@ -1620,6 +1620,84 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 
 	// ------------- 10. the Docs tab: the linked pages, detaching one, attaching one, and New page
 
+	test('searching descriptions finds a project document beyond the first fifty pages', async ({ page, fixture }) => {
+		const { ids, names } = fixture;
+		const updatedAt = dayIso(-1);
+		const targetName = 'Team launch plan';
+		const searchQuery = 'handoff budget';
+		const targetId = uuidOf('000000000051');
+		const docsPages = [
+			...Array.from({ length: 50 }, (_, i) => ({
+				id: uuidOf(`0000000000${String(i + 1).padStart(2, '0')}`),
+				kind: 'PAGE',
+				name: `Reference ${String(i + 1).padStart(2, '0')}`,
+				description: i % 2 === 0 ? 'Budget reference' : 'Handoff checklist',
+				index: i + 1,
+				visibility: 'ORGANIZATION',
+				updatedAt
+			})),
+			{
+				id: targetId,
+				kind: 'PAGE',
+				name: targetName,
+				description: 'Budget review and handoff checklist',
+				index: 51,
+				visibility: 'ORGANIZATION',
+				updatedAt
+			}
+		];
+		const harness = await serveProject(page, ids, names, { docsPages, links: [] });
+		await signInAndVisit(page, fixture, `${PROJECTS_PATHNAME(ids.project)}?tab=docs`);
+		await settle(page);
+		test.skip(!(await docsShown(page)), 'The Docs tab requires E2E_DOCS=1');
+
+		await page.getByRole('button', { name: DOCS.ATTACH_PAGE, exact: true }).click({ timeout: 15_000 });
+		const picker = dialogOf(page);
+		const candidates = picker.getByRole('list', { name: DOCS.ATTACH_PAGE, exact: true }).getByRole('button');
+		await expect(candidates).toHaveCount(50);
+		await expect(picker.getByRole('button', { name: targetName, exact: true })).toHaveCount(0);
+
+		const beforeSearch = harness.calls.length;
+		await picker.getByLabel(DOCS.SEARCH_PAGES, { exact: true }).fill(searchQuery);
+		await expect(candidates).toHaveCount(1);
+		await expect(picker.getByRole('button', { name: targetName, exact: true })).toBeVisible();
+		expect(
+			harness.calls.slice(beforeSearch).filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))
+		).toEqual([]);
+
+		const beforeAttach = harness.calls.length;
+		await picker.getByRole('button', { name: targetName, exact: true }).click({ timeout: 15_000 });
+		await expect
+			.poll(() => innerTexts(pageRows(page)), { timeout: 20_000 })
+			.toEqual([`${targetName} ${mediumDate(updatedAt)}`]);
+		await expect(pageRows(page)).toHaveCount(1);
+		const attachCalls = harness.calls
+			.slice(beforeAttach)
+			.filter((call) => call.method === 'POST' && call.path === DOCS_LINKS_ROUTE);
+		expect(attachCalls).toHaveLength(1);
+		expect(jsonBody(attachCalls[0])).toEqual({
+			documentId: targetId,
+			entity: 'OrganizationProject',
+			entityId: ids.project,
+			organizationId: ids.organizationA,
+			tenantId: ids.tenantA
+		});
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await settle(page);
+		await expect(page.locator(`${CONTENT} a[href="/docs/${targetId}"]`)).toBeVisible({ timeout: 20_000 });
+
+		await page.getByRole('button', { name: DOCS.ATTACH_PAGE, exact: true }).click({ timeout: 15_000 });
+		await expect(candidates).toHaveCount(50);
+		await picker.getByLabel(DOCS.SEARCH_PAGES, { exact: true }).fill(searchQuery);
+		await expect(picker.getByText(DOCS.NO_MATCHES, { exact: true })).toBeVisible({ timeout: 20_000 });
+		expect(
+			harness.calls
+				.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))
+				.map(({ method, path }) => [method, path])
+		).toEqual([['POST', DOCS_LINKS_ROUTE]]);
+	});
+
 	test('10 · the Docs tab prints each linked page, detaches and attaches with a body, and New page posts then goes there', async ({
 		page,
 		fixture
