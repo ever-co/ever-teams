@@ -1,3 +1,4 @@
+import { reloadAndReadTimerStatus } from '../../timer-status';
 import { expect, test } from '../../fixtures';
 import { MOCK_ORIGIN } from '../../test-servers';
 
@@ -34,16 +35,6 @@ test('cancel keeps an accidental run and confirm discards the selected run', asy
 		await mock.scenario({ timerRunning: false });
 		return route.fulfill({ json: { success: true } });
 	});
-	const statusRead = () =>
-		page.waitForResponse((r) => {
-			const url = new URL(r.url());
-			return (
-				url.origin === MOCK_ORIGIN &&
-				url.pathname === timerPath + 'status' &&
-				r.request().method() === 'GET' &&
-				r.ok()
-			);
-		});
 
 	await app('/');
 	const timer = page.locator('[data-timer-surface]:visible');
@@ -57,9 +48,7 @@ test('cancel keeps an accidental run and confirm discards the selected run', asy
 	await openConfirmation();
 	await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 	await expect(dialog).toBeHidden();
-	const kept = statusRead();
-	await page.reload({ waitUntil: 'domcontentloaded' });
-	expect(await (await kept).json()).toMatchObject({ running: true, lastLog: { id: runId } });
+	expect(await reloadAndReadTimerStatus(page)).toMatchObject({ running: true, lastLog: { id: runId } });
 	await expect(timer.getByRole('button', { name: 'Stop timer', exact: true })).toBeVisible();
 	expect(discards).toEqual([]);
 
@@ -69,9 +58,7 @@ test('cancel keeps an accidental run and confirm discards the selected run', asy
 	await expect(page.getByText('Run discarded', { exact: true })).toBeVisible();
 	const start = timer.getByRole('button', { name: 'Start timer', exact: true });
 	await expect(start).toHaveAttribute('aria-disabled', 'false');
-	const stopped = statusRead();
-	await page.reload({ waitUntil: 'domcontentloaded' });
-	expect(await (await stopped).json()).toMatchObject({ running: false });
+	expect(await reloadAndReadTimerStatus(page)).toMatchObject({ running: false });
 	await expect(start).toBeVisible();
 	await expect(start).toBeEnabled();
 	await expect(more).toHaveCount(0);

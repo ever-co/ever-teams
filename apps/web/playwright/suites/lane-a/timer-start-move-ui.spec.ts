@@ -1,3 +1,4 @@
+import { reloadAndReadTimerStatus } from '../../timer-status';
 import { expect, test } from '../../fixtures';
 import { MOCK_ORIGIN } from '../../test-servers';
 
@@ -49,14 +50,7 @@ test('moves the start of an overnight run to a time after midnight', async ({ ap
 	expect(moves).toEqual([{ ...scope, startedAt: moved }]);
 	const corrected = /Started at (?:12:15\s*AM|00:15)\. Change the start/i;
 	await expect(clock).toHaveAccessibleName(corrected);
-	const reread = page.waitForResponse(
-		(r) =>
-			r.request().method() === 'GET' &&
-			new URL(r.url()).origin + new URL(r.url()).pathname === base + 'status' &&
-			r.ok()
-	);
-	await page.reload({ waitUntil: 'domcontentloaded' });
-	expect(await (await reread).json()).toMatchObject({ running: true, lastLog: { startedAt: moved } });
+	expect(await reloadAndReadTimerStatus(page)).toMatchObject({ running: true, lastLog: { startedAt: moved } });
 	await expect(clock).toHaveAccessibleName(corrected);
 	await expect(timer.getByRole('button', { name: 'Stop timer', exact: true })).toBeVisible();
 	expect(moves).toHaveLength(1);
