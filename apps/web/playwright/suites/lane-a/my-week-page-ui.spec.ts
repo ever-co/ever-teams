@@ -51,10 +51,8 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *
  * ## Time zones
  *
- * My Week counts days in the profile's time zone or falls back to the browser. For these browser-local cases,
- * this spec replaces the mock user's UTC zone with null on GET /api/user/me. Test 10 checks the API zone against
- * the browser's zone. Chrome inherits the machine's zone, so the served instants and expected labels share a clock.
- * The ranges use calendar arithmetic (`setDate`) across daylight-saving changes.
+ * The browser-local cases replace the mock user's UTC zone with null on GET /api/user/me and use Chrome's
+ * inherited time zone. The travel case gives the profile a Tokyo zone and runs Chrome in New York.
  *
  * ## Where the numbers came from
  *
@@ -366,6 +364,7 @@ const ratesFor = (fixture: Fixture) => ({
 
 type Script = {
 	logs: ServedLog[];
+	profileTimeZone?: string;
 	/** The billed (kept-rates) read's answer; the lane's mock has nothing to answer here. */
 	billable?: ServedLog[];
 	/** project id → the `projectRatesSchema` answer (`core/types/schemas/organization/rates.schema.ts:13-20`). */
@@ -394,7 +393,7 @@ async function serveMyWeek(page: Page, script: Script) {
 			if (route.request().method() !== 'GET') return route.fallback();
 			const response = await route.fetch();
 			const profile = await response.json();
-			return route.fulfill({ response, json: { ...profile, timeZone: null } });
+			return route.fulfill({ response, json: { ...profile, timeZone: script.profileTimeZone ?? null } });
 		}
 	);
 
@@ -1308,6 +1307,63 @@ test('a refused goals read: the goals block stays away and the rest of the week 
 		consoleFindings(shield, [armedHttpError('GET', '/time-goals', 500)]),
 		'only the armed goals refusal'
 	).toEqual([]);
+});
+
+test.describe('My Week while traveling', () => {
+	test.use({ timezoneId: 'America/New_York' });
+
+	test('returning to this week groups time on the Tokyo profile day', async ({ page, fixture, shield }) => {
+		const logs = [
+			logOf(fixture, { id: 'travel-before-midnight', date: new Date('2026-11-21T14:30:00Z'), seconds: 12 * 60 }),
+			logOf(fixture, { id: 'travel-after-midnight', date: new Date('2026-11-21T16:30:00Z'), seconds: 6 * 60 }),
+			logOf(fixture, { id: 'travel-sunday-morning', date: new Date('2026-11-22T01:39:00Z'), seconds: 44 * 60 })
+		];
+		const served = await serveMyWeek(page, { logs, profileTimeZone: 'Asia/Tokyo (UTC +09:00)' });
+		await signInAndVisit(page, fixture, '/');
+		// Enter My Week after the shell is ready. Tokyo is on Sunday while New York is still on Saturday.
+		await page.clock.setFixedTime(new Date('2026-11-22T03:00:00Z'));
+		const group = page.getByRole('button', {
+			name: copy('sidebar.TOGGLE_GROUP', { name: copy('sidebar.MY_WORKS') }),
+			exact: true
+		});
+		await expect(group).toBeVisible();
+		if ((await group.getAttribute('aria-expanded')) === 'false') await group.click();
+		await page.getByRole('link', { name: EN.dashboard.myWeek.TITLE, exact: true }).click();
+		const dayTotal = (label: string) =>
+			dayTableOf(page)
+				.getByRole('row')
+				.filter({
+					has: page.getByRole('rowheader', { name: label, exact: true })
+				})
+				.getByRole('cell');
+		const checkCurrentWeek = async () => {
+			await expect(weekFigureOf(page)).toHaveText(EN.dashboard.myWeek.TRACKED_THIS_WEEK);
+			await expect(summaryOf(page)).toContainText(`${EN.common.TODAY}${durationOf(50 * 60)}`);
+			await expect(dayTotal('Saturday, Nov 21')).toHaveText(durationOf(12 * 60));
+			await expect(dayTotal('Sunday, Nov 22')).toHaveText(durationOf(50 * 60));
+		};
+		await checkCurrentWeek();
+		await tabOf(page, EN.common.LAST_WEEK).click();
+		await expect(page.getByText(EN.dashboard.myWeek.EMPTY_LAST_WEEK, { exact: true })).toBeVisible();
+		await tabOf(page, EN.common.THIS_WEEK).click();
+		await checkCurrentWeek();
+
+		const reads = served.weekReads().map((read) => read.params);
+		for (const [startDate, endDate] of [
+			['2026-11-14T15:00:00.000Z', '2026-11-23T14:59:59.999Z'],
+			['2026-11-07T15:00:00.000Z', '2026-11-16T14:59:59.999Z']
+		]) {
+			expect(reads).toContainEqual(
+				expect.objectContaining({
+					timeZone: 'Asia/Tokyo',
+					'employeeIds[0]': fixture.ids.employee,
+					startDate,
+					endDate
+				})
+			);
+		}
+		expect(consoleFindings(shield)).toEqual([]);
+	});
 });
 
 test('an entry that crosses midnight stays on the day it started on, in the zone the page counts its days in', async ({
