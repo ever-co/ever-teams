@@ -242,6 +242,14 @@
 				],
 				"parserOptions": {
 					"project": null
+				},
+				"rules": {
+					"no-redeclare": [
+						"error",
+						{
+							"builtinGlobals": false
+						}
+					]
 				}
 			}
 		],
@@ -321,6 +329,132 @@
 			"no-eval": "error",
 			"no-implied-eval": "error",
 			"no-useless-return": "error",
+			"accessor-pairs": [
+				"error",
+				{
+					"setWithoutGet": true,
+					"enforceForClassMembers": true
+				}
+			],
+			"array-callback-return": [
+				"error",
+				{
+					"allowImplicit": false,
+					"checkForEach": false
+				}
+			],
+			"camelcase": [
+				"error",
+				{
+					"allow": [
+						"^UNSAFE_"
+					],
+					"properties": "never",
+					"ignoreGlobals": true
+				}
+			],
+			"default-case-last": "error",
+			"dot-notation": [
+				"error",
+				{
+					"allowKeywords": true
+				}
+			],
+			"new-cap": [
+				"error",
+				{
+					"newIsCap": true,
+					"capIsNew": false,
+					"properties": true
+				}
+			],
+			"no-caller": "error",
+			"no-constant-condition": [
+				"error",
+				{
+					"checkLoops": false
+				}
+			],
+			"no-empty": [
+				"error",
+				{
+					"allowEmptyCatch": true
+				}
+			],
+			"no-extend-native": "error",
+			"no-extra-bind": "error",
+			"no-iterator": "error",
+			"no-labels": [
+				"error",
+				{
+					"allowLoop": false,
+					"allowSwitch": false
+				}
+			],
+			"no-lone-blocks": "error",
+			"no-multi-str": "error",
+			"no-new": "error",
+			"no-new-func": "error",
+			"no-object-constructor": "error",
+			"no-octal-escape": "error",
+			"no-proto": "error",
+			"no-self-assign": [
+				"error",
+				{
+					"props": true
+				}
+			],
+			"no-template-curly-in-string": "error",
+			"no-undef-init": "error",
+			"no-unmodified-loop-condition": "error",
+			"no-unneeded-ternary": [
+				"error",
+				{
+					"defaultAssignment": false
+				}
+			],
+			"no-unreachable-loop": "error",
+			"no-useless-call": "error",
+			"no-useless-computed-key": "error",
+			"no-useless-constructor": 0,
+			"@typescript-eslint/no-useless-constructor": "error",
+			"no-useless-rename": "error",
+			"no-void": "error",
+			"object-shorthand": [
+				"warn",
+				"properties"
+			],
+			"one-var": [
+				"error",
+				{
+					"initialized": "never"
+				}
+			],
+			"prefer-promise-reject-errors": "error",
+			"prefer-regex-literals": [
+				"error",
+				{
+					"disallowRedundantWrapping": true
+				}
+			],
+			"symbol-description": "error",
+			"use-isnan": [
+				"error",
+				{
+					"enforceForSwitchCase": true,
+					"enforceForIndexOf": true
+				}
+			],
+			"valid-typeof": [
+				"error",
+				{
+					"requireStringLiterals": true
+				}
+			],
+			"yoda": [
+				"error",
+				"never"
+			],
 			"@typescript-eslint/no-unused-vars": [
 				"error",
 				{
