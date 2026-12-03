@@ -136,3 +136,67 @@ test('archives selected active projects from search', async ({ page, fixture }) 
 	await expect(main.getByRole('link', { name: /Launch design|Launch rollout/ })).toHaveCount(0);
 	expect(api.putRequests).toHaveLength(2);
 });
+
+test('keeps the project grid and descending name order when returning to the list', async ({ page, fixture }) => {
+	await installProjectApi(page, fixture);
+	await signInAndVisit(page, fixture, '/projects');
+
+	const main = page.locator('main');
+	const display = page.getByRole('button', { name: 'Display' });
+	const viewTabs = page.getByRole('tablist', { name: 'View' });
+	const listTab = viewTabs.getByRole('tab', { name: 'List' });
+	const gridTab = viewTabs.getByRole('tab', { name: 'Grid' });
+
+	const reversedProjects = [
+		{ href: `/projects/${IDs.office}`, name: 'Office support' },
+		{ href: `/projects/${IDs.rollout}`, name: 'Launch rollout' },
+		{ href: `/projects/${IDs.design}`, name: 'Launch design' }
+	];
+
+	const expectCardOrder = async () => {
+		const cards = main.locator('article');
+		await expect(cards).toHaveCount(reversedProjects.length);
+
+		for (let i = 0; i < reversedProjects.length; i += 1) {
+			const link = cards
+				.nth(i)
+				.locator('header')
+				.getByRole('link', { name: reversedProjects[i].name, exact: true });
+			await expect(link).toHaveText(reversedProjects[i].name);
+			await expect(link).toHaveAttribute('href', reversedProjects[i].href);
+		}
+	};
+
+	await display.click();
+	await gridTab.click();
+
+	await expect(gridTab).toHaveAttribute('aria-selected', 'true');
+	await expect(listTab).toHaveAttribute('aria-selected', 'false');
+
+	await page.getByRole('button', { name: 'Ascending', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Descending', exact: true })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expectCardOrder();
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expectCardOrder();
+	await display.click();
+	await expect(gridTab).toHaveAttribute('aria-selected', 'true');
+	await expect(page.getByRole('button', { name: 'Descending', exact: true })).toBeVisible();
+
+	await listTab.click();
+
+	await expect(listTab).toHaveAttribute('aria-selected', 'true');
+	await expect(gridTab).toHaveAttribute('aria-selected', 'false');
+
+	await page.keyboard.press('Escape');
+	await expect(main.getByRole('checkbox', { name: 'Select all projects' })).toBeVisible();
+	const listLinks = main.getByRole('link', { name: /Launch design|Launch rollout|Office support/ });
+	await expect(listLinks).toHaveCount(reversedProjects.length);
+
+	for (let i = 0; i < reversedProjects.length; i += 1) {
+		const link = listLinks.nth(i);
+		await expect(link).toHaveAttribute('href', reversedProjects[i].href);
+		await expect(link).toContainText(reversedProjects[i].name);
+	}
+});
