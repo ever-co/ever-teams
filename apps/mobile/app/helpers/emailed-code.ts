@@ -3,7 +3,7 @@
  * ever-co/ever-gauzy#9506; a self-hosted server older than that still sends 6.
  */
 export const EMAILED_CODE_LENGTH = 8;
-const EARLIER_EMAILED_CODE_LENGTH = 6;
+export const EARLIER_EMAILED_CODE_LENGTH = 6;
 
 /** A code of either length can be sent: the server answers whether it is the right one. */
 export function isCompleteEmailedCode(code: string | null | undefined): boolean {

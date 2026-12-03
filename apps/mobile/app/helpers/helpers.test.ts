@@ -106,7 +106,7 @@ describe('authFormValidate', () => {
 
 	it('words a too-short code as a sign-in code, not an invitation code', () => {
 		const { errors } = authFormValidate(['code'], { ...base, code: '12345' });
-		expect(errors.code).toBe('Your sign-in code must contain 8 characters');
+		expect(errors.code).toBe('Your sign-in code must contain 6 or 8 characters');
 		expect(errors.code).not.toMatch(/invitation/i);
 	});
 
@@ -114,7 +114,7 @@ describe('authFormValidate', () => {
 		setAppLocale('fr');
 		try {
 			expect(authFormValidate(['code'], { ...base, code: '12345' }).errors.code).toBe(
-				'Votre code de connexion doit contenir 8 caractères'
+				'Votre code de connexion doit contenir 6 ou 8 caractères'
 			);
 		} finally {
 			setAppLocale('en');

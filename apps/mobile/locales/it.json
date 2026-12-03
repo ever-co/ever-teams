@@ -193,7 +193,7 @@
 		"codeSentTo": "Abbiamo inviato un codice a:",
 		"errors": {
 			"invalidCode": "Codice di autenticazione o indirizzo email non valido",
-			"signInCodeTooShort": "Il codice di accesso deve contenere {length} caratteri",
+			"signInCodeTooShort": "Il codice di accesso deve contenere {earlier} o {current} caratteri",
 			"existingAccountSignInFirst": "Questa email ha già un account. Accedi a quell'account, poi accetta l'invito nell'app.",
 			"notSetUp": "Il tuo account non è ancora completamente configurato",
 			"workspaceNotLoaded": "Impossibile caricare il tuo spazio di lavoro. Riprova.",

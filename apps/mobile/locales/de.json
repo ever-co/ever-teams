@@ -193,7 +193,7 @@
 		"codeSentTo": "Wir haben einen Code gesendet an:",
 		"errors": {
 			"invalidCode": "Authentifizierungscode oder E-Mail-Adresse ungültig",
-			"signInCodeTooShort": "Ihr Anmeldecode muss {length} Zeichen enthalten",
+			"signInCodeTooShort": "Ihr Anmeldecode muss {earlier} oder {current} Zeichen enthalten",
 			"existingAccountSignInFirst": "Für diese E-Mail-Adresse gibt es bereits ein Konto. Melde dich dort an und nimm die Einladung dann in der App an.",
 			"notSetUp": "Ihr Konto ist noch nicht vollständig eingerichtet",
 			"workspaceNotLoaded": "Ihr Arbeitsbereich konnte nicht geladen werden. Bitte versuchen Sie es erneut.",

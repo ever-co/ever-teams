@@ -193,7 +193,7 @@
 		"codeSentTo": "שלחנו קוד אל:",
 		"errors": {
 			"invalidCode": "קוד האימות או כתובת האימייל אינם תקינים",
-			"signInCodeTooShort": "קוד הכניסה שלך חייב להכיל {length} תווים",
+			"signInCodeTooShort": "קוד הכניסה שלך חייב להכיל {earlier} או {current} תווים",
 			"existingAccountSignInFirst": "לכתובת האימייל הזו כבר יש חשבון. יש להתחבר אליו ולאחר מכן לאשר את ההזמנה באפליקציה.",
 			"notSetUp": "החשבון עדיין לא הוגדר במלואו",
 			"workspaceNotLoaded": "לא ניתן לטעון את סביבת העבודה. נסו שוב.",

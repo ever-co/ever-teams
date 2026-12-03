@@ -33,7 +33,7 @@ describe('login with a code that is too short', () => {
 		const result = await login({ email: 'a@b.co', code: '12345' } as any);
 
 		expect((result as any).response.status).toBe(400);
-		expect((result as any).response.errors.email).toBe('Your sign-in code must contain 8 characters');
+		expect((result as any).response.errors.email).toBe('Your sign-in code must contain 6 or 8 characters');
 	});
 
 	it('asks the server nothing', async () => {
