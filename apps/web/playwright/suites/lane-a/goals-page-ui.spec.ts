@@ -10,25 +10,27 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 	const goals = [
 		{ id: 'daily-focus', name: 'Focus day', period: 'DAY', targetHours: 4 },
 		{ id: 'weekly-training', name: 'Training week', period: 'WEEK', targetHours: 8 }
-	].map((goal) => ({ ...goal, scope: 'EMPLOYEE', comparison: 'AT_LEAST', employeeId }));
+	].map((goal) => ({ ...goal, scope: 'EMPLOYEE', comparison: 'AT_LEAST', employeeId, isArchived: false }));
 
 	const currentProgress = () =>
-		goals.map((goal) => {
-			const weekly = goal.period === 'WEEK';
-			const trackedHours = trackedHoursById[goal.id] ?? 0;
-			return {
-				goal,
-				goalId: goal.id,
-				employeeId,
-				period: goal.period,
-				timeZone: 'UTC',
-				startDate: weekly ? '2026-11-30' : '2026-12-03',
-				endDate: weekly ? '2026-12-06' : '2026-12-03',
-				targetSeconds: goal.targetHours * 3600,
-				trackedSeconds: trackedHours * 3600,
-				state: trackedHours >= goal.targetHours ? 'ACHIEVED' : 'IN_PROGRESS'
-			};
-		});
+		goals
+			.filter((goal) => !goal.isArchived)
+			.map((goal) => {
+				const weekly = goal.period === 'WEEK';
+				const trackedHours = trackedHoursById[goal.id] ?? 0;
+				return {
+					goal,
+					goalId: goal.id,
+					employeeId,
+					period: goal.period,
+					timeZone: 'UTC',
+					startDate: weekly ? '2026-11-30' : '2026-12-03',
+					endDate: weekly ? '2026-12-06' : '2026-12-03',
+					targetSeconds: goal.targetHours * 3600,
+					trackedSeconds: trackedHours * 3600,
+					state: trackedHours >= goal.targetHours ? 'ACHIEVED' : 'IN_PROGRESS'
+				};
+			});
 	const headers = {
 		'access-control-allow-origin': APP_ORIGIN,
 		'access-control-allow-credentials': 'true',
@@ -67,21 +69,19 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 			if (method === 'POST' || method === 'PUT') {
 				const body = request.postDataJSON() as Record<string, unknown>;
 				mutations.push({ method, path: url.pathname, body });
-				if (
-					body.organizationId === ids.organizationA &&
-					body.tenantId === ids.tenantA &&
-					typeof body.targetHours === 'number'
-				) {
+				if (body.organizationId === ids.organizationA && body.tenantId === ids.tenantA) {
 					if (
 						method === 'POST' &&
 						url.pathname === listPath &&
 						body.scope === 'EMPLOYEE' &&
+						typeof body.targetHours === 'number' &&
 						typeof body.name === 'string' &&
 						typeof body.period === 'string' &&
 						typeof body.comparison === 'string'
 					) {
 						const createdGoal = {
 							id: `personal-${goals.length + 1}`,
+							isArchived: false,
 							employeeId,
 							name: body.name,
 							period: body.period,
@@ -92,10 +92,18 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 						goals.push(createdGoal);
 						return route.fulfill({ status: 201, headers, json: createdGoal });
 					}
-					const goal = goals.find((item) => url.pathname === `${listPath}/${item.id}`);
-					if (method === 'PUT' && goal) {
-						goal.targetHours = body.targetHours;
-						return route.fulfill({ headers, json: goal });
+					if (method === 'PUT') {
+						const [goalId, ...segments] = url.pathname.slice(listPath.length + 1).split('/');
+						const goal = goals.find((item) => item.id === goalId);
+						const action = segments.join('/');
+						if (goal && (action === 'archive' || action === 'restore')) {
+							goal.isArchived = action === 'archive';
+							return route.fulfill({ headers, json: goal });
+						}
+						if (goal && !action && typeof body.targetHours === 'number') {
+							goal.targetHours = body.targetHours;
+							return route.fulfill({ headers, json: goal });
+						}
 					}
 				}
 			}
@@ -264,6 +272,62 @@ test('creating a weekly goal after correcting its target keeps the fractional ho
 				tenantId: fixture.ids.tenantA
 			}
 		}
+	]);
+	expect(unexpectedCalls).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+	expect(shield.externalCalls()).toEqual([]);
+});
+
+test('restoring an archived weekly goal brings its tracked hours back after reload', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
+
+	await signInAndVisit(page, fixture, '/goals');
+
+	const yourGoals = page.getByRole('region', { name: 'Your goals' });
+	const weeklyRow = yourGoals.getByRole('listitem').filter({ hasText: 'Training week' });
+
+	await expect(weeklyRow.getByText('8h 0m / 8h', { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(weeklyRow.getByText(/^100\s*%$/)).toBeVisible();
+
+	await weeklyRow.getByRole('button', { name: 'Actions for Training week', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Archive goal', exact: true }).click();
+
+	await expect(weeklyRow).toHaveCount(0);
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	const archivedGoals = page.getByRole('region', { name: 'Archived goals' });
+	await expect(archivedGoals).toBeVisible();
+
+	const todayTab = page.getByRole('tab', { name: /^Today/ });
+	await expect(todayTab).toHaveAttribute('aria-selected', 'true');
+	await expect(yourGoals.getByRole('listitem').filter({ hasText: 'Focus day' })).toBeVisible();
+
+	await expect(archivedGoals.getByRole('button', { name: 'Show', exact: true })).toBeVisible();
+	await archivedGoals.getByRole('button', { name: 'Show', exact: true }).click();
+
+	const archivedWeeklyRow = archivedGoals.getByRole('listitem').filter({ hasText: 'Training week' });
+	await expect(archivedWeeklyRow).toBeVisible();
+
+	await archivedWeeklyRow.getByRole('button', { name: 'Restore', exact: true }).click();
+	await expect(archivedGoals).toHaveCount(0);
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	await expect(weeklyRow.getByText('8h 0m / 8h', { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(weeklyRow.getByText(/^100\s*%$/)).toBeVisible();
+
+	await todayTab.click();
+	await expect(yourGoals.getByRole('listitem').filter({ hasText: 'Focus day' })).toBeVisible();
+
+	const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+	expect(mutations).toEqual([
+		{ method: 'PUT', path: '/api/time-goals/weekly-training/archive', body: scope },
+		{ method: 'PUT', path: '/api/time-goals/weekly-training/restore', body: scope }
 	]);
 	expect(unexpectedCalls).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
