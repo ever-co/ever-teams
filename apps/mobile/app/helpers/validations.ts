@@ -1,4 +1,6 @@
 import { IRegisterDataAPI } from '../services/interfaces/IAuthentication';
+import { translate } from '../i18n/translate';
+import { EARLIER_EMAILED_CODE_LENGTH, EMAILED_CODE_LENGTH } from './emailed-code';
 import { EMAIL_REGEX, PHONE_REGEX, URL_REGEX } from './regex';
 
 type Err = { [x in keyof IRegisterDataAPI]: string | undefined };
@@ -31,7 +33,12 @@ export const authFormValidate = (keys: (keyof IRegisterDataAPI)[], values: IRegi
 				break;
 			case 'code':
 				if (values.code.trim().length < 6) {
-					err.code = 'Your invitation code must contain 6 digits';
+					// Shown on the sign-in step (the e-mailed code); the app has no join-team form that validates a code here.
+					// Emailed codes have 8 characters, and 6 on an earlier server: the message names both lengths.
+					err.code = translate('loginScreen.errors.signInCodeTooShort', {
+						earlier: EARLIER_EMAILED_CODE_LENGTH,
+						current: EMAILED_CODE_LENGTH
+					});
 				}
 				break;
 		}
