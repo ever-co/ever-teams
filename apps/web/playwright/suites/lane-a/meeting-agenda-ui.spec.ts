@@ -89,3 +89,54 @@ test('distinguishes hosted meetings from invitations on the same agenda', async 
 	await expect(guestCard).toHaveCount(1);
 	expect(writes).toEqual([]);
 });
+
+test('retrying failed invitations keeps the hosted meeting on the agenda', async ({ page, fixture }) => {
+	await page.clock.setFixedTime(new Date('2027-01-15T10:00:00Z'));
+	const root = '/api/employee-appointment';
+	const invited = root + '/invited';
+	const host = await page.request.post(MOCK_ORIGIN + root, {
+		data: {
+			...ownMeeting,
+			employeeId: fixture.ids.employee,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		}
+	});
+	expect(host.ok()).toBe(true);
+	const calls: Array<{ method: string; path: string }> = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (url.origin === MOCK_ORIGIN && [root, invited].includes(url.pathname) && req.method() !== 'OPTIONS')
+			calls.push({ method: req.method(), path: url.pathname });
+	});
+	let available = false;
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === invited,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			return route.fulfill({
+				response,
+				status: available ? 200 : 500,
+				json: available ? [guestMeeting] : { statusCode: 500, message: 'Invitations unavailable' }
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, '/meet', { requireShell: false });
+	const agenda = page.getByTestId('meetings-agenda-day');
+	const hostCard = agenda.getByTestId('scheduled-meeting').filter({ hasText: OWN_TITLE });
+	const guestCard = agenda.getByTestId('scheduled-meeting').filter({ hasText: GUEST_TITLE });
+	const error = page.getByText('This part of the report could not load', { exact: true });
+	await expect(error).toBeVisible({ timeout: 30_000 });
+	await expect(hostCard).toBeVisible();
+	await expect(guestCard).toHaveCount(0);
+	const beforeRetry = calls.length;
+	available = true;
+	await page.getByRole('button', { name: 'Try again', exact: true }).click();
+	await expect(error).toBeHidden();
+	await expect(hostCard).toBeVisible();
+	await expect(guestCard.getByText('Invited', { exact: true })).toBeVisible();
+	await expect(guestCard.getByText('Host: ' + GUEST_HOST, { exact: true })).toBeVisible();
+	expect(calls.slice(beforeRetry)).toEqual([{ method: 'GET', path: invited }]);
+	expect(calls.filter((call) => call.method !== 'GET')).toEqual([]);
+});
