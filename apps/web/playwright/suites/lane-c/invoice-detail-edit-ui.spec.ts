@@ -1769,6 +1769,35 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		expect(consoleFindings(shield), 'the locked screen logged an app error').toEqual([]);
 	});
 
+	test('canceling a draft invoice save keeps the note editable until reload', async ({ page, fixture, shield }) => {
+		const store = await serveInvoices(page, { invoice: servedInvoice({ status: 'DRAFT' }) });
+		const editPath = `${INVOICES_PATH}/${INVOICE_ID}/edit`;
+
+		await signInAndVisit(page, fixture, editPath, { scenario: FULL_SET });
+
+		const noteField = fieldInput(page, NEW.terms.NOTE);
+		await expect(noteField).toHaveValue(SERVED_NOTE, { timeout: 30_000 });
+		await noteField.fill(EDITED_NOTE);
+
+		await primaryButton(page, T.edit.SAVE).first().click({ timeout: 15_000 });
+		const dialog = openDialog(page);
+		await expect(dialog).toBeVisible({ timeout: 15_000 });
+		await expect(dialog).toContainText(filled(T.edit.confirm.TITLE, { number: String(SERVED_NUMBER) }), {
+			timeout: 15_000
+		});
+		await expect(dialog).toContainText(T.edit.confirm.NOTE, { timeout: 15_000 });
+
+		await dialog.getByRole('button', { name: EN.common.CANCEL, exact: true }).click({ timeout: 15_000 });
+		await expect(openDialog(page)).toHaveCount(0, { timeout: 15_000 });
+		await expect(noteField).toHaveValue(EDITED_NOTE, { timeout: 15_000 });
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(fieldInput(page, NEW.terms.NOTE)).toHaveValue(SERVED_NOTE, { timeout: 30_000 });
+
+		expect(store.writesOf()).toEqual([]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
 	test('20 · reopening an edited invoice shows the saved line and note on its detail page', async ({
 		page,
 		fixture,
