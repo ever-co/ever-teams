@@ -1062,6 +1062,56 @@ test.describe('favorites page UI (lane-c)', () => {
 		expect(shield.pageErrors()).toEqual([]);
 	});
 
+	test('removing the last starred chat stays empty after reload', async ({ page, fixture, shield }) => {
+		await setFavoriteFeatures(page, { docs: false, chat: true });
+		const served = await serveFavorites(page, {
+			favorites: [],
+			projects: [],
+			pages: [],
+			otherTasks: [],
+			conversations: [chatRow(CHAT_A, NAME_CHAT_A)],
+			states: [chatState(CHAT_A, true)]
+		});
+		await signInAndVisit(page, fixture, '/favorites');
+		const chat = section(page, T.kinds.CHAT);
+		const remove = chat.getByRole('button', { name: removeNamed(NAME_CHAT_A), exact: true });
+		await expect(remove).toBeVisible({ timeout: 30_000 });
+
+		const statePath = `/api/chat/conversations/${CHAT_A}/state`;
+		const [patched] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'PATCH' && response.url().split('?')[0] === MOCK_ORIGIN + statePath
+			),
+			remove.click()
+		]);
+		expect(patched.status()).toBe(200);
+		expect(patched.request().postDataJSON()).toMatchObject({ isFavorite: false });
+		const empty = page.getByRole('heading', { name: T.EMPTY_TITLE, exact: true });
+		await expect(empty).toBeVisible();
+
+		const statesAfterNavigation = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForResponse(
+					(response) =>
+						response.request().method() === 'GET' &&
+						response.url().split('?')[0] === MOCK_ORIGIN + '/api/chat/states'
+				)
+			);
+		const [states] = await Promise.all([statesAfterNavigation, page.reload({ waitUntil: 'domcontentloaded' })]);
+		expect(states.status()).toBe(200);
+		expect((await states.json()).states).toEqual([
+			expect.objectContaining({ conversationId: CHAT_A, isFavorite: false })
+		]);
+		await expect(empty).toBeVisible({ timeout: 30_000 });
+		await expect(chat).toHaveCount(0);
+		expect(served.callsOf('PATCH', statePath)).toHaveLength(1);
+		expect(served.deleteRequested()).toEqual([]);
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	test('no favourites at all: the empty state, and only the reads a shell needs', async ({
 		page,
 		fixture,

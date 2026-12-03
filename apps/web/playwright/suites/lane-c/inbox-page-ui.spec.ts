@@ -1375,6 +1375,55 @@ test.describe('lane-c inbox', () => {
 		await expect(consoleFindings(shield, [])).toEqual([]);
 	});
 
+	test('the Done keyboard shortcut persists after reload and the row action restores the assignment', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const id = 'probe-assignment';
+		const harness = await serveInbox(page, { items: servedItems() });
+		await openInbox(page, fixture);
+		const row = rowButton(page, id);
+		await expect(row).toBeVisible({ timeout: 30_000 });
+		await row.press('d');
+		await expect(toastWith(page, 'Marked as done')).toBeVisible();
+		await expect(row).toHaveCount(0);
+
+		await barButton(page, T.FILTERS.MORE).click();
+		await page.getByRole('menuitem', { name: T.FILTERS.DONE, exact: true }).click();
+		await expect(page).toHaveURL((url) => url.searchParams.get('tab') === 'done');
+		await expect(row).toBeVisible();
+		const doneListAfterNavigation = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForResponse((response) => {
+					const url = new URL(response.url());
+					return (
+						response.request().method() === 'GET' &&
+						url.origin === MOCK_ORIGIN &&
+						url.pathname === `${INBOX_API}/items` &&
+						url.searchParams.get('tab') === 'done'
+					);
+				})
+			);
+		const [doneList] = await Promise.all([doneListAfterNavigation, page.reload({ waitUntil: 'domcontentloaded' })]);
+		expect(doneList.status()).toBe(200);
+		expect((await doneList.json()).items).toContainEqual(
+			expect.objectContaining({ id, recipient: expect.objectContaining({ isDone: true }) })
+		);
+		await expect(row).toBeVisible();
+		await rowAction(page, id, T.ACTIONS.NOT_DONE);
+		await expect(row).toHaveCount(0);
+		await page.getByRole('tab', { name: 'All', exact: true }).click();
+		await expect(row).toBeVisible();
+		expect(harness.writes().map((call) => [call.method, call.path, parseBody(call).isDone])).toEqual([
+			['PATCH', `${INBOX_API}/items/${id}/state`, true],
+			['PATCH', `${INBOX_API}/items/${id}/state`, false]
+		]);
+		expect(consoleFindings(shield, [])).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	test('the keyboard layer: J/K move, U reads, X selects, E archives — and typing in the search sends none of that', async ({
 		page,
 		fixture,
