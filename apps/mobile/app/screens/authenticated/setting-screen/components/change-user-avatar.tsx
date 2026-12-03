@@ -21,7 +21,8 @@ import * as FileSystem from 'expo-file-system';
 // re-exported from the root but marked "@deprecated ... will throw in runtime" — the type error
 // that surfaced here was guarding a crash. The /legacy entrypoint keeps the same API unchanged.
 import * as MediaLibrary from 'expo-media-library/legacy';
-import { launchImageLibraryAsync, MediaTypeOptions } from 'expo-image-picker';
+import { launchImageLibraryAsync } from 'expo-image-picker';
+import { canBrowseLibrary, pickPictureOptions } from './picture-source';
 import { BlurView } from 'expo-blur';
 import { useImageAssets } from '../../../../services/hooks/features/use-image-assets';
 import { IImageAssets } from '../../../../services/interfaces/IImageAssets';
@@ -39,12 +40,6 @@ interface IFileInfo {
 	uri: string;
 	isDirectory: boolean;
 }
-
-// Google Play's photo and video permissions policy: an app that only needs a picture now and then
-// must use the system photo picker, not READ_MEDIA_IMAGES / READ_MEDIA_VIDEO. So on Android the
-// app never reads the media library (app.template.json blocks those permissions) and "Recent
-// pictures" opens the system photo picker, which lists the recent pictures itself. iOS keeps the grid.
-const canBrowseLibrary = Platform.OS !== 'android';
 
 const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; onExtend: () => unknown }) => {
 	const { colors, dark } = useAppTheme();
@@ -78,11 +73,7 @@ const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; o
 
 	// Pick image from Gallery
 	const pickImageFromGalery = async () => {
-		const result = await launchImageLibraryAsync({
-			mediaTypes: MediaTypeOptions.All,
-			allowsEditing: true,
-			quality: 1
-		});
+		const result = await launchImageLibraryAsync(pickPictureOptions);
 
 		if (result.canceled) {
 			onDismiss();
@@ -160,7 +151,7 @@ const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; o
 					<TouchableOpacity
 						onPress={() => {
 							if (!canBrowseLibrary) {
-								pickImageFromGalery();
+								pickImageFromGalery().catch(onDismiss);
 								return;
 							}
 							onExtend();
