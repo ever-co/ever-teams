@@ -1067,6 +1067,58 @@ test.describe('personal notification settings, the whole page', () => {
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
 
+	test('turning off quiet hours keeps the daily digest hour after reload', async ({ page, fixture, shield }) => {
+		const ids = fixture.ids;
+		const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+		const digestHour = 17;
+		const server = await serveSettings(page, {
+			row: {
+				id: 'served-existing-row',
+				preferences: {
+					dnd: { start: '23:15', end: '07:00', timeZone: 'UTC' },
+					digestHour
+				}
+			}
+		});
+
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		const from = quietSection(page).getByLabel(C.QUIET_FROM);
+		const to = quietSection(page).getByLabel(C.QUIET_TO);
+		const digest = quietSection(page).locator('[role=combobox]').first();
+		const digestText = await printedHour(page, digestHour);
+
+		await expect(quietSwitch(page)).toBeVisible({ timeout: 30_000 });
+		await expect(quietSwitch(page)).toHaveAttribute('aria-checked', 'true');
+		await expect(from).toBeVisible();
+		await expect(to).toBeVisible();
+		await expect(digest).toHaveText(digestText);
+
+		await quietSwitch(page).click();
+		await expect(quietSwitch(page)).toHaveAttribute('aria-checked', 'false');
+		await expect(from).toHaveCount(0);
+		await expect(to).toHaveCount(0);
+		await expect.poll(() => server.row()?.preferences).toEqual({ dnd: null, digestHour });
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(digest).toBeVisible({ timeout: 30_000 });
+		await expect(digest).toHaveText(digestText);
+		await expect(quietSwitch(page)).toHaveAttribute('aria-checked', 'false');
+		await expect(from).toHaveCount(0);
+		await expect(to).toHaveCount(0);
+
+		expect(server.callsTo(ROW_ROUTE).filter((call) => call.method !== 'GET')).toEqual([
+			{
+				method: 'PUT',
+				path: `${ROW_ROUTE}/served-existing-row`,
+				search: '',
+				body: { preferences: { dnd: null, digestHour }, ...scope }
+			}
+		]);
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	test("7 due dates and meetings: each control's choices and what one change sends", async ({
 		page,
 		fixture,
