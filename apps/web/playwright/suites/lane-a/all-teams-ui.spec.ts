@@ -936,6 +936,33 @@ test('6. the links the page offers: a member opens their profile, and there is n
 	report('6 opened profile', { url: page.url() });
 });
 
+test('switching teams from All Teams opens the selected dashboard and lets the manager switch back', async ({
+	page,
+	fixture
+}) => {
+	const { ids, teams } = await managedTeams(fixture);
+	const harness = await openAllTeams(page, fixture, teams);
+	const trigger = (name: string) =>
+		page
+			.getByRole('button')
+			.filter({ has: page.getByText(name, { exact: true }) })
+			.and(page.locator('[aria-haspopup="menu"]'));
+	const teamInMenu = (name: string) => page.getByRole('menu').getByRole('menuitem').getByText(name, { exact: true });
+
+	await expect(page.getByRole('heading', { name: EN.common.ALL_TEAMS, exact: true })).toBeVisible();
+	await trigger(EN.common.ALL_TEAMS).click();
+	await teamInMenu(TEAM_BETA).click();
+	await expect(page).toHaveURL(new URL('/', APP_ORIGIN).href, { timeout: 30_000 });
+	await expect(trigger(TEAM_BETA)).toBeVisible();
+	await expect.poll(() => harness.teamReads()).toContain(readLine(teamsDetailRoute(ids.teamB)));
+
+	await trigger(TEAM_BETA).click();
+	await teamInMenu(TEAM_ALPHA).click();
+	await expect(trigger(TEAM_ALPHA)).toBeVisible();
+	await expect(trigger(TEAM_BETA)).toHaveCount(0);
+	await expect(page).toHaveURL(new URL('/', APP_ORIGIN).href);
+});
+
 test('7. managing only one of the served teams goes to `/` instead of the page', async ({ page, fixture }) => {
 	const { ids, teams } = await managedTeams(fixture);
 	// the same scenario with Beta dropped: `userManagedTeams.length === 1`
