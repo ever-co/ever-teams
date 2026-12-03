@@ -1,3 +1,4 @@
+import { reloadAndReadTimerStatus } from '../../timer-status';
 import { expect, test, type Page } from '../../fixtures';
 import { MOCK_ORIGIN } from '../../test-servers';
 import { hardVisit, mockStateWhen, receivedTokens, stubNextAuthSession } from '../../helpers';
@@ -222,6 +223,72 @@ test.describe('a timer run from start to stop', () => {
 		await mockStateWhen<TimerMockState>((current) => current.mutationProof.startedTimer, { tries: 60 });
 		const mockStarts = await mock.calls(MOCK_START);
 		expect(mockStarts.length, 'the start the browser sent reached the mock').toBeGreaterThanOrEqual(1);
+	});
+
+	test('back to work resumes the paused task when another task is selected', async ({ app, fixture, mock, page }) => {
+		const pausedId = 'b0000000-0000-4000-8000-00000000000a';
+		const pausedTitle = 'Prepare the client review';
+		const breakId = 'c0000000-0000-4000-8000-00000000000b';
+		const startedAt = new Date(Date.now() - 120_000).toISOString();
+		await mock.scenario({ manager: false, timerRunning: false, hasPlan: false, requirePlanToTrack: false });
+		const writes = recordWrites(page);
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && ['/api/tasks', '/api/tasks/team'].includes(url.pathname),
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const list = await response.json();
+				const selected = list.items.find((task: { id: string }) => task.id === fixture.ids.task);
+				const paused = { ...selected, id: pausedId, title: pausedTitle, number: 2 };
+				return route.fulfill({
+					response,
+					json: { ...list, items: [...list.items, paused], total: list.total + 1 }
+				});
+			}
+		);
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === MOCK_STATUS,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const status = await response.json();
+				const start = browserWritesTo(writes, MOCK_START).at(-1);
+				// The start changes the shared mock's running flag. Its single-task status needs
+				// the log's task from that actual request, or the pre-existing break before it.
+				const log = start
+					? {
+							id: 'd0000000-0000-4000-8000-00000000000c',
+							taskId: start.body.taskId,
+							logType: start.body.logType,
+							isRunning: status.running
+						}
+					: { id: breakId, taskId: pausedId, logType: 'BREAK', isRunning: true, startedAt };
+				return route.fulfill({ response, json: { ...status, lastLog: { ...status.lastLog, ...log } } });
+			}
+		);
+
+		await app('/');
+		const timer = page.locator('[data-timer-surface]:visible');
+		await expect(page.getByRole('textbox', { name: 'What are you working on?' })).toHaveValue(fixture.names.task);
+		await timer.getByRole('button', { name: 'Back to work', exact: true }).click();
+		await expect(timer.getByRole('button', { name: 'Stop timer', exact: true })).toBeVisible();
+		const starts = () => browserWritesTo(writes, MOCK_START).map((w) => w.body);
+		expect(starts()).toEqual([
+			expect.objectContaining({
+				taskId: pausedId,
+				organizationTeamId: fixture.ids.teamA,
+				source: 'TEAMS',
+				logType: 'TRACKED'
+			})
+		]);
+		expect(await reloadAndReadTimerStatus(page)).toMatchObject({
+			running: true,
+			lastLog: { taskId: pausedId, logType: 'TRACKED' }
+		});
+		await expect(timer.getByRole('button', { name: 'Stop timer', exact: true })).toBeVisible();
+		await expect(timer.getByRole('button', { name: 'Back to work', exact: true })).toHaveCount(0);
+		expect(starts()).toHaveLength(1);
+		expect(browserWritesTo(writes, MOCK_STOP)).toEqual([]);
 	});
 
 	test('the stop ends the run the mock holds, and the status is read again after it', async ({ app, mock }) => {
