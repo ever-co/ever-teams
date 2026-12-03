@@ -6,6 +6,7 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 	const employeeId = ids.employee;
 	const listPath = '/api/time-goals';
 	const progressPath = `${listPath}/progress`;
+	const trackedHoursById: Record<string, number> = { 'daily-focus': 2, 'weekly-training': 8 };
 	const goals = [
 		{ id: 'daily-focus', name: 'Focus day', period: 'DAY', targetHours: 4 },
 		{ id: 'weekly-training', name: 'Training week', period: 'WEEK', targetHours: 8 }
@@ -14,7 +15,7 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 	const currentProgress = () =>
 		goals.map((goal) => {
 			const weekly = goal.period === 'WEEK';
-			const trackedHours = weekly ? 8 : 2;
+			const trackedHours = trackedHoursById[goal.id] ?? 0;
 			return {
 				goal,
 				goalId: goal.id,
@@ -32,11 +33,11 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 		'access-control-allow-origin': APP_ORIGIN,
 		'access-control-allow-credentials': 'true',
 		'access-control-allow-headers': 'authorization, content-type, tenant-id, organization-id, organization-team-id',
-		'access-control-allow-methods': 'GET, PUT, OPTIONS',
+		'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
 		'cache-control': 'no-store'
 	};
 	const unexpectedCalls: string[] = [];
-	const updates: { path: string; body: Record<string, unknown> }[] = [];
+	const mutations: { method: string; path: string; body: Record<string, unknown> }[] = [];
 	await page.route(
 		(url) =>
 			url.origin === new URL(MOCK_ORIGIN).origin &&
@@ -63,33 +64,54 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 						json: url.searchParams.has('organizationTeamId') ? [] : currentProgress()
 					});
 			}
-			if (method === 'PUT') {
-				const goal = goals.find((item) => url.pathname === `${listPath}/${item.id}`);
+			if (method === 'POST' || method === 'PUT') {
 				const body = request.postDataJSON() as Record<string, unknown>;
+				mutations.push({ method, path: url.pathname, body });
 				if (
-					goal &&
 					body.organizationId === ids.organizationA &&
 					body.tenantId === ids.tenantA &&
 					typeof body.targetHours === 'number'
 				) {
-					goal.targetHours = body.targetHours;
-					updates.push({ path: url.pathname, body });
-					return route.fulfill({ headers, json: goal });
+					if (
+						method === 'POST' &&
+						url.pathname === listPath &&
+						body.scope === 'EMPLOYEE' &&
+						typeof body.name === 'string' &&
+						typeof body.period === 'string' &&
+						typeof body.comparison === 'string'
+					) {
+						const createdGoal = {
+							id: `personal-${goals.length + 1}`,
+							employeeId,
+							name: body.name,
+							period: body.period,
+							comparison: body.comparison,
+							scope: body.scope,
+							targetHours: body.targetHours
+						};
+						goals.push(createdGoal);
+						return route.fulfill({ status: 201, headers, json: createdGoal });
+					}
+					const goal = goals.find((item) => url.pathname === `${listPath}/${item.id}`);
+					if (method === 'PUT' && goal) {
+						goal.targetHours = body.targetHours;
+						return route.fulfill({ headers, json: goal });
+					}
 				}
 			}
 			unexpectedCalls.push(`${method} ${url.pathname}${url.search}`);
 			return route.fulfill({ status: 400, headers, json: { message: 'Unexpected time goal request' } });
 		}
 	);
-	return { updates, unexpectedCalls };
+	return { mutations, unexpectedCalls };
 }
 
-test('raising a weekly goal target keeps the tracked time and updates the percentage', async ({
+test('raising a weekly goal target keeps the tracked time and mutations the percentage', async ({
 	page,
 	fixture,
 	shield
 }) => {
-	const { updates, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
 
 	await signInAndVisit(page, fixture, '/goals');
 
@@ -114,8 +136,9 @@ test('raising a weekly goal target keeps the tracked time and updates the percen
 	await expect(weeklyRow.getByText('8h 0m / 10h', { exact: true })).toBeVisible();
 	await expect(weeklyRow.getByText(/^80\s*%$/)).toBeVisible();
 
-	expect(updates).toEqual([
+	expect(mutations).toEqual([
 		{
+			method: 'PUT',
 			path: '/api/time-goals/weekly-training',
 			body: {
 				name: 'Training week',
@@ -134,7 +157,7 @@ test('raising a weekly goal target keeps the tracked time and updates the percen
 });
 
 test('switching goal periods shows the selected target and progress', async ({ page, fixture, shield }) => {
-	const { updates, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
 	await signInAndVisit(page, fixture, '/goals');
 
 	const yourGoals = page.getByRole('region', { name: 'Your goals' });
@@ -173,7 +196,75 @@ test('switching goal periods shows the selected target and progress', async ({ p
 	await expect(weeklyRow).toBeVisible();
 	await expect(weeklyRow.getByText(/^100\s*%$/)).toBeVisible();
 	await expect(dailyRow).not.toBeVisible();
-	expect(updates).toEqual([]);
+	expect(mutations).toEqual([]);
+	expect(unexpectedCalls).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+	expect(shield.externalCalls()).toEqual([]);
+});
+
+test('creating a weekly goal after correcting its target keeps the fractional hours after reload', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
+
+	await signInAndVisit(page, fixture, '/goals');
+
+	const yourGoals = page.getByRole('region', { name: 'Your goals' });
+	const weeklyRow = yourGoals.getByRole('listitem').filter({ hasText: 'Training week' });
+
+	await expect(weeklyRow.getByText('8h 0m / 8h', { exact: true })).toBeVisible({ timeout: 30_000 });
+
+	const newGoalName = 'Personal weekly goal';
+
+	await page.getByRole('button', { name: 'New goal', exact: true }).click();
+
+	const dialog = page.getByRole('dialog', { name: 'New goal' });
+	await dialog.getByLabel('Goal name', { exact: true }).fill(newGoalName);
+
+	const hoursInput = dialog.getByLabel('Number of hours', { exact: true });
+	await hoursInput.fill('999');
+	await dialog.getByRole('button', { name: 'Create goal', exact: true }).click();
+
+	await expect(dialog.getByText('The period does not hold that many hours.', { exact: true })).toBeVisible();
+	await expect(hoursInput).toHaveAttribute('aria-invalid', 'true');
+
+	expect(mutations).toEqual([]);
+	expect(unexpectedCalls).toEqual([]);
+
+	await hoursInput.fill('6.5');
+	await dialog.getByRole('button', { name: 'Create goal', exact: true }).click();
+
+	await expect(yourGoals.getByText(newGoalName, { exact: true })).toBeVisible();
+	await expect(dialog).toHaveCount(0);
+	expect(unexpectedCalls).toEqual([]);
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	const createdRow = yourGoals.getByRole('listitem').filter({ hasText: newGoalName });
+
+	await expect(createdRow.getByText('0h 0m / 6h 30m', { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(weeklyRow.getByText('8h 0m / 8h', { exact: true })).toBeVisible();
+
+	expect(mutations).toEqual([
+		{
+			method: 'POST',
+			path: '/api/time-goals',
+			body: {
+				name: newGoalName,
+				comparison: 'AT_LEAST',
+				targetHours: 6.5,
+				period: 'WEEK',
+				scope: 'EMPLOYEE',
+				billableOnly: false,
+				projectIds: [],
+				organizationContactIds: [],
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA
+			}
+		}
+	]);
 	expect(unexpectedCalls).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
 	expect(shield.externalCalls()).toEqual([]);
