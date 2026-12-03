@@ -1843,6 +1843,75 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 
 	// ------------------------------------------------ 7 · saving a draft: the write, the landing, the list
 
+	test('switching clients in an open invoice saves only the new client’s billable time', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const store = await serveNewInvoice(page, { ...baseScript(), logs: [...logsOf(), GAMMA_LOG] });
+		await signInAndVisit(page, fixture, `${NEW_PATH}?client=${CLIENT_A}`, { scenario: FULL_SET });
+		await saveButton(page).click();
+		const confirmation = dialog(page);
+		await expect(fieldInput(page, T.send.RECIPIENT)).toHaveValue(CLIENT_A_EMAIL);
+		await expect(
+			confirmation.getByText(
+				messageOf(NEW.confirm.LINES, {
+					count: 3,
+					hours: hoursText(HOURS_TOTAL),
+					total: money(SUBTOTAL)
+				}),
+				{ exact: true }
+			)
+		).toBeVisible();
+		await confirmation.getByRole('button', { name: EN.common.CANCEL, exact: true }).click();
+		await expect(confirmation).toHaveCount(0);
+
+		await pickClient(page, CLIENT_C_NAME);
+		await expect(sheetSection(page)).toContainText('Gamma Project');
+		await expect(sheetSection(page)).not.toContainText(PROJECT_A_NAME);
+		const issueDay = await issueDayKeyOf(page);
+		const dueDay = await dayAfterInBrowser(page, issueDay, DEFAULT_TERM_DAYS);
+		const total = 2 * RATE_GAMMA;
+		await saveButton(page).click();
+		await expect(
+			confirmation.getByText(
+				messageOf(NEW.confirm.LINES, {
+					count: 1,
+					hours: hoursText(2),
+					total: money(total)
+				}),
+				{ exact: true }
+			)
+		).toBeVisible();
+		await expect(
+			confirmation.getByText(
+				messageOf(NEW.confirm.DATES, {
+					issueDate: dayText(issueDay),
+					dueDate: dayText(dueDay)
+				}),
+				{ exact: true }
+			)
+		).toBeVisible();
+		await expect(fieldInput(page, T.send.RECIPIENT)).toHaveCount(0);
+		await confirmation.getByRole('button', { name: NEW.SAVE, exact: true }).click();
+
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href, { timeout: 30_000 });
+		const invoice = page.getByRole('listitem').filter({ hasText: filled(T.NUMBER, { number: NUMBER }) });
+		await expect(invoice).toContainText(CLIENT_C_NAME);
+		await expect(invoice).toContainText(money(total));
+		expect(store.writesOf().map(({ method, path }) => [method, path])).toEqual([['POST', '/invoices']]);
+		expect(store.created()).toMatchObject([
+			{
+				status: 'DRAFT',
+				toContactId: CLIENT_C,
+				organizationContactId: CLIENT_C,
+				totalValue: total,
+				invoiceItems: [{ projectId: PROJECT_C, timeLogIds: [GAMMA_LOG.id], quantity: 2, price: RATE_GAMMA }]
+			}
+		]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
 	test('7 · saving a draft: one write carrying its lines and their time, then the list shows the invoice', async ({
 		page,
 		fixture,
