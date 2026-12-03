@@ -583,7 +583,9 @@ const ALL_HEADS = [
 
 /** The settled page: the other team's task and its gone twin have arrived (note 2). */
 const waitUntilSettled = async (page: Page) => {
-	await expect(page.getByText(unavailableCopy('task'), { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText(unavailableCopy('task'), { exact: true }).filter({ visible: true })).toHaveCount(1, {
+		timeout: 30_000
+	});
 	await expect(section(page, T.kinds.CHAT).getByRole('link', { name: NAME_CHAT_A })).toBeVisible({ timeout: 30_000 });
 };
 
@@ -823,6 +825,95 @@ test.describe('favorites page UI (lane-c)', () => {
 				'Mutation failed: ApiError: Synthetic favorites refusal'
 			])
 		).toEqual([]);
+	});
+
+	test('a failed removal restores only its project while the other task stays removed', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		await setFavoriteFeatures(page, { docs: true, chat: true });
+		const served = await serveEverything(page, fixture);
+		await signInAndVisit(page, fixture, '/favorites');
+		await waitUntilSettled(page);
+		const projects = section(page, T.kinds.PROJECT);
+		const tasks = section(page, T.kinds.TASK);
+		const nav = sidebar(page);
+		const alphaLinks = [projects, nav].map((area) => area.getByRole('link', { name: NAME_PROJECT_A }));
+		const taskLinks = [tasks, nav].map((area) => area.getByRole('link', { name: NAME_TASK_OTHER }));
+		for (const link of [...alphaLinks, ...taskLinks]) await expect(link).toBeVisible();
+
+		const origin = new URL(MOCK_ORIGIN).origin;
+		const alphaPath = `/api/favorite/${FAV_ALPHA}`;
+		const listPath = '/api/favorite/employee';
+		const refusalMessage = 'Synthetic project favorite refusal';
+		let releaseDelete!: () => void;
+		const pendingDelete = new Promise<void>((resolve) => {
+			releaseDelete = resolve;
+		});
+		let releaseList!: () => void;
+		const pendingList = new Promise<void>((resolve) => {
+			releaseList = resolve;
+		});
+		let blockedReads = 0;
+		const deletes: string[] = [];
+		page.on('request', (request) => {
+			const url = new URL(request.url());
+			if (url.origin === origin && request.method() === 'DELETE') deletes.push(url.pathname);
+		});
+		await page.route(
+			(url) => url.origin === origin && url.pathname === alphaPath,
+			async (route) => {
+				if (route.request().method() !== 'DELETE') return route.fallback();
+				await pendingDelete;
+				return route.fulfill({
+					status: 500,
+					headers: CORS_HEADERS,
+					json: { statusCode: 500, message: refusalMessage }
+				});
+			}
+		);
+		await page.route(
+			(url) => url.origin === origin && url.pathname === listPath,
+			async (route) => {
+				if (route.request().method() === 'GET') {
+					blockedReads++;
+					await pendingList;
+				}
+				return route.fallback();
+			}
+		);
+		const expectMixedResult = async () => {
+			for (const link of alphaLinks) await expect(link).toBeVisible();
+			for (const link of taskLinks) await expect(link).toHaveCount(0);
+		};
+		try {
+			await projects.getByRole('button', { name: removeNamed(NAME_PROJECT_A) }).click();
+			for (const link of alphaLinks) await expect(link).toHaveCount(0);
+			await tasks.getByRole('button', { name: removeNamed(NAME_TASK_OTHER) }).click();
+			await expect.poll(() => served.deleteAnswered()).toEqual([FAV_TASK_OTHER]);
+			for (const link of taskLinks) await expect(link).toHaveCount(0);
+			expect(blockedReads).toBe(0);
+			releaseDelete();
+			await expect.poll(() => blockedReads).toBe(1);
+			// The list read is still held, so only the failed mutation can have restored the project.
+			await expectMixedResult();
+			releaseList();
+			await expect(page.getByText(T.UPDATE_FAILED, { exact: true })).toBeVisible();
+			await page.reload({ waitUntil: 'domcontentloaded' });
+			await waitUntilSettled(page);
+			await expectMixedResult();
+			expect(deletes).toEqual([alphaPath, `/api/favorite/${FAV_TASK_OTHER}`]);
+			expect(
+				consoleFindings(shield, [
+					`[ERROR] [HttpClient] HTTP Error: DELETE /favorite/${FAV_ALPHA} 500`,
+					`Mutation failed: ApiError: ${refusalMessage}`
+				])
+			).toEqual([]);
+		} finally {
+			releaseDelete();
+			releaseList();
+		}
 	});
 
 	test('two removes at once: both go out, the favourites are read again once', async ({ page, fixture, shield }) => {
