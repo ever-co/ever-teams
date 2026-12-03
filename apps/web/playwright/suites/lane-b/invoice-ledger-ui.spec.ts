@@ -154,6 +154,38 @@ test('finds an overdue invoice beyond the first ledger page and keeps the filter
 	await expect(rowOf(paidInvoices[0].id)).toBeVisible();
 });
 
+test('shows the monthly billed totals once the last January invoice loads', async ({ page, fixture }) => {
+	const paid = paidInvoices.slice(0, 48).map((invoice) => ({ ...invoice, totalValue: 10, alreadyPaid: 10 }));
+	const draft = { ...paidInvoices[48], status: 'DRAFT', totalValue: 900, alreadyPaid: 0, amountDue: 900 };
+	const voided = { ...paidInvoices[49], status: 'VOID', totalValue: 800, alreadyPaid: 0, amountDue: 0 };
+	const older = {
+		...paidInvoices[0],
+		id: 'older-euro-invoice',
+		invoiceNumber: 900,
+		invoiceDate: '2025-01-01T12:00:00.000Z',
+		currency: 'EUR',
+		totalValue: 20,
+		alreadyPaid: 20
+	};
+	const calls = await serveInvoices(page, fixture, [...paid, draft, voided, older]);
+
+	await signInAndVisit(page, fixture, '/invoices', { scenario: { extraPermissions: ['INVOICES_VIEW'] } });
+	const january = page.getByRole('region', { name: 'January 2025', exact: true });
+	const heading = january.getByRole('heading', { level: 2 });
+	const totals = january.locator('h2 + span');
+	const rows = january.getByRole('listitem');
+	await expect(rows).toHaveCount(50);
+	await expect(heading).toHaveText('January 2025');
+	await expect(totals).toHaveCount(0);
+
+	await page.getByRole('button', { name: 'Show more invoices' }).click();
+	await expect(rows).toHaveCount(51);
+	expect(calls.filter((call) => call.page === 2)).toEqual([{ page: 2, take: PAGE_SIZE, status: null }]);
+	await expect(heading.getByText('51 invoices', { exact: true })).toBeVisible();
+	await expect(totals).toHaveText('$480.00 · €20.00');
+	await expect(january.locator('a[href="/invoices/older-euro-invoice"]')).toBeVisible();
+});
+
 test('loads an older void invoice and retains the first page when showing all invoices', async ({ page, fixture }) => {
 	const invoices = [
 		...paidInvoices.slice(0, 49),
