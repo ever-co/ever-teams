@@ -39,8 +39,10 @@
 		"ios": "yarn config:mobile && yarn react-native run-ios",
 		"android": "yarn config:mobile && yarn react-native run-android --active-arch-only",
 		"build": "yarn compile",
+		"tsc": "node bin/tsc.js",
 		"compile": "yarn tsc --noEmit -p . --pretty",
 		"format": "yarn prettier --write \"{app,src}/**/*.{js,jsx,json,md,ts,tsx}\"",
+		"lint:check": "node bin/eslint-legacy.js index.js App.js app src test --ext .js,.ts,.tsx",
 		"lint": "node bin/eslint-legacy.js index.js App.js app src test --fix --ext .js,.ts,.tsx && npm run format",
 		"patch": "yarn patch-package",
 		"test": "yarn jest",
@@ -227,11 +229,29 @@
 		"root": true,
 		"parser": "@typescript-eslint/parser",
 		"extends": [
+			"eslint:recommended",
 			"plugin:@typescript-eslint/recommended",
 			"plugin:react/recommended",
 			"plugin:react-native/all",
-			"standard",
 			"prettier"
+		],
+		"overrides": [
+			{
+				"files": [
+					"*.js"
+				],
+				"parserOptions": {
+					"project": null
+				},
+				"rules": {
+					"no-redeclare": [
+						"error",
+						{
+							"builtinGlobals": false
+						}
+					]
+				}
+			}
 		],
 		"plugins": [
 			"@typescript-eslint",
@@ -275,6 +295,166 @@
 			"@typescript-eslint/no-explicit-any": 0,
 			"@typescript-eslint/no-object-literal-type-assertion": 0,
 			"@typescript-eslint/no-var-requires": 0,
+			"@typescript-eslint/no-unused-expressions": 0,
+			"no-unused-expressions": [
+				"error",
+				{
+					"allowShortCircuit": true,
+					"allowTernary": true,
+					"allowTaggedTemplates": true
+				}
+			],
+			"eqeqeq": [
+				"error",
+				"always",
+				{
+					"null": "ignore"
+				}
+			],
+			"no-var": "warn",
+			"prefer-const": [
+				"error",
+				{
+					"destructuring": "all"
+				}
+			],
+			"no-throw-literal": "error",
+			"no-self-compare": "error",
+			"no-sequences": "error",
+			"no-return-assign": [
+				"error",
+				"except-parens"
+			],
+			"no-new-wrappers": "error",
+			"no-eval": "error",
+			"no-implied-eval": "error",
+			"no-useless-return": "error",
+			"accessor-pairs": [
+				"error",
+				{
+					"setWithoutGet": true,
+					"enforceForClassMembers": true
+				}
+			],
+			"array-callback-return": [
+				"error",
+				{
+					"allowImplicit": false,
+					"checkForEach": false
+				}
+			],
+			"camelcase": [
+				"error",
+				{
+					"allow": [
+						"^UNSAFE_"
+					],
+					"properties": "never",
+					"ignoreGlobals": true
+				}
+			],
+			"default-case-last": "error",
+			"dot-notation": [
+				"error",
+				{
+					"allowKeywords": true
+				}
+			],
+			"new-cap": [
+				"error",
+				{
+					"newIsCap": true,
+					"capIsNew": false,
+					"properties": true
+				}
+			],
+			"no-caller": "error",
+			"no-constant-condition": [
+				"error",
+				{
+					"checkLoops": false
+				}
+			],
+			"no-empty": [
+				"error",
+				{
+					"allowEmptyCatch": true
+				}
+			],
+			"no-extend-native": "error",
+			"no-extra-bind": "error",
+			"no-iterator": "error",
+			"no-labels": [
+				"error",
+				{
+					"allowLoop": false,
+					"allowSwitch": false
+				}
+			],
+			"no-lone-blocks": "error",
+			"no-multi-str": "error",
+			"no-new": "error",
+			"no-new-func": "error",
+			"no-object-constructor": "error",
+			"no-octal-escape": "error",
+			"no-proto": "error",
+			"no-self-assign": [
+				"error",
+				{
+					"props": true
+				}
+			],
+			"no-template-curly-in-string": "error",
+			"no-undef-init": "error",
+			"no-unmodified-loop-condition": "error",
+			"no-unneeded-ternary": [
+				"error",
+				{
+					"defaultAssignment": false
+				}
+			],
+			"no-unreachable-loop": "error",
+			"no-useless-call": "error",
+			"no-useless-computed-key": "error",
+			"no-useless-constructor": 0,
+			"@typescript-eslint/no-useless-constructor": "error",
+			"no-useless-rename": "error",
+			"no-void": "error",
+			"object-shorthand": [
+				"warn",
+				"properties"
+			],
+			"one-var": [
+				"error",
+				{
+					"initialized": "never"
+				}
+			],
+			"prefer-promise-reject-errors": "error",
+			"prefer-regex-literals": [
+				"error",
+				{
+					"disallowRedundantWrapping": true
+				}
+			],
+			"symbol-description": "error",
+			"use-isnan": [
+				"error",
+				{
+					"enforceForSwitchCase": true,
+					"enforceForIndexOf": true
+				}
+			],
+			"valid-typeof": [
+				"error",
+				{
+					"requireStringLiterals": true
+				}
+			],
+			"yoda": [
+				"error",
+				"never"
+			],
 			"@typescript-eslint/no-unused-vars": [
 				"error",
 				{
