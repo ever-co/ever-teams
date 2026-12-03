@@ -39,8 +39,10 @@
 		"ios": "yarn config:mobile && yarn react-native run-ios",
 		"android": "yarn config:mobile && yarn react-native run-android --active-arch-only",
 		"build": "yarn compile",
+		"tsc": "node bin/tsc.js",
 		"compile": "yarn tsc --noEmit -p . --pretty",
 		"format": "yarn prettier --write \"{app,src}/**/*.{js,jsx,json,md,ts,tsx}\"",
+		"lint:check": "node bin/eslint-legacy.js index.js App.js app src test --ext .js,.ts,.tsx",
 		"lint": "node bin/eslint-legacy.js index.js App.js app src test --fix --ext .js,.ts,.tsx && npm run format",
 		"patch": "yarn patch-package",
 		"test": "yarn jest",
@@ -227,11 +229,21 @@
 		"root": true,
 		"parser": "@typescript-eslint/parser",
 		"extends": [
+			"eslint:recommended",
 			"plugin:@typescript-eslint/recommended",
 			"plugin:react/recommended",
 			"plugin:react-native/all",
-			"standard",
 			"prettier"
+		],
+		"overrides": [
+			{
+				"files": [
+					"*.js"
+				],
+				"parserOptions": {
+					"project": null
+				}
+			}
 		],
 		"plugins": [
 			"@typescript-eslint",
@@ -275,6 +287,40 @@
 			"@typescript-eslint/no-explicit-any": 0,
 			"@typescript-eslint/no-object-literal-type-assertion": 0,
 			"@typescript-eslint/no-var-requires": 0,
+			"@typescript-eslint/no-unused-expressions": 0,
+			"no-unused-expressions": [
+				"error",
+				{
+					"allowShortCircuit": true,
+					"allowTernary": true,
+					"allowTaggedTemplates": true
+				}
+			],
+			"eqeqeq": [
+				"error",
+				"always",
+				{
+					"null": "ignore"
+				}
+			],
+			"no-var": "warn",
+			"prefer-const": [
+				"error",
+				{
+					"destructuring": "all"
+				}
+			],
+			"no-throw-literal": "error",
+			"no-self-compare": "error",
+			"no-sequences": "error",
+			"no-return-assign": [
+				"error",
+				"except-parens"
+			],
+			"no-new-wrappers": "error",
+			"no-eval": "error",
+			"no-implied-eval": "error",
+			"no-useless-return": "error",
 			"@typescript-eslint/no-unused-vars": [
 				"error",
 				{

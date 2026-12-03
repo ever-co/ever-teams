@@ -5,6 +5,16 @@ Ever Teams Mobile Apps (iOS / Android) are built with ReactNative / Expo using [
 - Google Android App available at: <https://play.google.com/store/apps/details?id=ever.team>
 - Apple iOS App available at: ...
 
+## Lint, type check and tests
+
+Run these from `apps/mobile`:
+
+- `yarn lint:check` reports ESLint findings without changing files (ESLint 8 with the eslintrc config in `package.json`, started by `bin/eslint-legacy.js`). `yarn lint` is the same with `--fix`, followed by Prettier.
+- `yarn tsc --noEmit -p .` (or `yarn compile`) type-checks the app. `bin/tsc.js` runs the app's own `typescript`, the compiler ts-jest uses, not the older one hoisted to the repository root for the other packages. `tsconfig.json` sets `"strict": false` explicitly, because TypeScript 6 turns strict mode on by default.
+- `yarn jest <path>` runs one spec, for example `yarn jest <path-to-spec>`.
+
+Findings that predate these commands are not fixed yet, so `yarn lint:check` can report existing errors.
+
 ## License and Trademark Notice
 
 The mobile application's source code is licensed under the [GNU General Public License (GPL) v3.0](https://www.gnu.org/licenses/gpl-3.0.txt).

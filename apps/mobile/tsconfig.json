@@ -6,6 +6,7 @@
 		"jsx": "react-native",
 		"module": "es2015",
 		"moduleResolution": "bundler",
+		"strict": false,
 		"noImplicitAny": false,
 		"noImplicitReturns": false,
 		"noImplicitThis": true,
