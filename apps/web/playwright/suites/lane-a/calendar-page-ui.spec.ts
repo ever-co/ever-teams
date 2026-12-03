@@ -2573,4 +2573,51 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		]);
 		expect(consoleFindingsWithout(shield, LOGGED_SPLIT_OF(DRAG_MANUAL_ID), 400)).toEqual([]);
 	});
+
+	test('canceling a custom Calendar split restores the original entry and midpoint', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const day = dragDayOffset();
+		const start = at(day, 10, 0);
+		const end = at(day, 12, 0);
+		const midpoint = at(day, 11, 0);
+		const draft = at(day, 10, 30);
+		const title = fixture.names.task;
+		const api = await serveCalendarApi(page, splitServedFor(fixture));
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await showWeekOf(page, day);
+		await openSplitOn(page, title);
+		const field = dialogOf(page).getByRole('textbox', { name: CAL.SPLIT.TIME_LABEL, exact: true });
+		await expect(field).toHaveValue(clockOf(midpoint));
+		await field.fill(clockOf(draft));
+		await field.press('Tab');
+		await expect
+			.poll(() => splitPartsOf(page))
+			.toEqual([
+				`${CAL.SPLIT.FIRST_PART}${rangeTextOf(start, draft)}${durationOf(1800)}${title}`,
+				`${CAL.SPLIT.SECOND_PART}${rangeTextOf(draft, end)}${durationOf(5400)}${title}`
+			]);
+		await clickDialogButton(page, C.CANCEL);
+		await expect(dialogOf(page)).toHaveCount(0);
+		await expect
+			.poll(() => labelsOf(entryBlocksOf(page).filter({ hasText: title })))
+			.toEqual([entryLabelOf(title, start, end, 7200)]);
+		await openSplitOn(page, title);
+		await expect(field).toHaveValue(clockOf(midpoint));
+		await expect
+			.poll(() => splitPartsOf(page))
+			.toEqual([
+				`${CAL.SPLIT.FIRST_PART}${rangeTextOf(start, midpoint)}${durationOf(3600)}${title}`,
+				`${CAL.SPLIT.SECOND_PART}${rangeTextOf(midpoint, end)}${durationOf(3600)}${title}`
+			]);
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		expect(api.writes().map(({ method, path, body }) => [method, path, body])).toEqual([
+			['POST', SPLIT_PATH_OF(DRAG_MANUAL_ID), scope]
+		]);
+		expect(consoleFindingsWithout(shield, LOGGED_SPLIT_OF(DRAG_MANUAL_ID), 400)).toEqual([]);
+	});
 });

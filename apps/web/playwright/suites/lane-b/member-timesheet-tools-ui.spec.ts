@@ -1897,6 +1897,53 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		await expect(rowByTotal(page, 3_600)).toHaveCount(1);
 	});
 
+	test('removing a second time period saves only the first entry', async ({ page, fixture }) => {
+		const api = await serveTimesheetApi(page, newStore(fixture, servedWeeks()));
+		await dialogFooterViewport(page);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openListView(page);
+		await page.clock.setFixedTime(atOn(zoneTodayKeyOf(LANE_TIME_ZONE), 17));
+
+		await addTimeButtons(page).first().click();
+		const dialog = await openAddTimeDialog(page);
+		const pickers = dialog.locator('[data-slot=select-trigger][role=combobox]');
+		await pickOption(page, pickers.nth(0), fixture.names.task);
+		await pickOption(page, pickers.nth(1), fixture.names.user);
+
+		const periods = dialog.locator('[data-slot=accordion-trigger]');
+		const durations = dialog.getByPlaceholder(ADD_TIME_DURATION_PLACEHOLDER, { exact: true });
+		await periods.first().click();
+		await durations.first().fill('1:15');
+		await durations.first().press('Enter');
+		await expect(durations.first()).toHaveValue(durationOf(4_500));
+		await dialog.getByRole('button', { name: C.ADD_ANOTHER_PERIOD, exact: true }).click();
+		await expect(periods).toHaveCount(2);
+		await periods.nth(1).click();
+		await expect(durations).toHaveCount(2);
+		await durations.nth(1).fill('0:30');
+		await durations.nth(1).press('Enter');
+		await expect(durations.nth(1)).toHaveValue(durationOf(1_800));
+
+		await periods.nth(1).getByText(C.REMOVE_PERIOD, { exact: true }).click();
+		await expect(periods).toHaveCount(1);
+		await expect(durations).toHaveCount(1);
+		await expect(durations).toHaveValue(durationOf(4_500));
+		await clickDialogButton(dialog.getByRole('button', { name: C.SAVE, exact: true }));
+		await expect(dialog).toBeHidden({ timeout: 30_000 });
+		await expect(rowByTotal(page, 4_500)).toContainText(fixture.names.task, { timeout: 30_000 });
+
+		const writes = api.writes();
+		expect(writes).toHaveLength(1);
+		expect(writes[0]).toMatchObject({
+			method: 'POST',
+			path: LOGS_PATH,
+			body: { taskId: fixture.ids.task, employeeId: fixture.ids.employee }
+		});
+		const start = new Date(String(writes[0].body?.['startedAt']));
+		const end = new Date(String(writes[0].body?.['stoppedAt']));
+		expect(end.getTime() - start.getTime()).toBe(4_500_000);
+	});
+
 	// --------------------------------- 6. `Copy last week`, and the sheet row tools it pairs with
 
 	test('6 · Copy last week: rows without time, rows with time, and Remove row on a draft row', async ({
