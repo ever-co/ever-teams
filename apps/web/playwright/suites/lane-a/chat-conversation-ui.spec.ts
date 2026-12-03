@@ -1167,9 +1167,9 @@ test.describe('lane-a chat conversation', () => {
 		await expect(composerOf(page, 'random')).toHaveValue('');
 		await expect(sendButton(page)).toBeDisabled();
 
-		// The reads this one opening sent: five for the page, one page of messages, one page of files — nothing else. They
-		// go out concurrently, so their order is a race (lead runs saw `states` first and fifth): compare them sorted.
-		expect([...openedCalls].sort()).toEqual(
+		// A slow opening can include the five-second timeline poll after the newest served message.
+		const newerPoll = `GET /api/chat/conversations/${ID_RANDOM}/messages?after=${MSG_NEWEST}&limit=50`;
+		expect(openedCalls.filter((call) => call !== newerPoll).sort()).toEqual(
 			[
 				'GET /api/chat/people',
 				'GET /api/chat/conversations',
@@ -1545,6 +1545,42 @@ test.describe('lane-a chat conversation', () => {
 
 		// This view never reads the pin list (`chat.service.ts:222-226`).
 		expect(served.countOf('GET', `/api/chat/conversations/${ID_RANDOM}/pins`)).toBe(0);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('sending a thread reply keeps the conversation draft across reloads', async ({ page, fixture, shield }) => {
+		const served = await serveChat(page, servedStore(fixture));
+		await openChat(page, fixture, `/chat/${ID_RANDOM}?thread=${MSG_REACTION}`);
+
+		const pane = threadPane(page);
+		const mainField = composerOf(page, 'random');
+		const replyField = pane.getByRole('textbox', { name: T.REPLY_PLACEHOLDER });
+		const mainDraft = 'Notes for the whole team';
+		const replyDraft = 'Reply for this thread only';
+
+		await mainField.fill(mainDraft);
+		await replyField.fill(replyDraft);
+		await page.reload();
+		await expect(mainField).toHaveValue(mainDraft);
+		await expect(replyField).toHaveValue(replyDraft);
+
+		await pane.getByRole('button', { name: T.SEND }).click();
+		const sentReply = pane.locator('[data-message-id="srv-1"]').getByText(replyDraft, { exact: true });
+		await expect(sentReply).toBeVisible();
+		await expect(replyField).toHaveValue('');
+		await page.reload();
+		await expect(sentReply).toBeVisible();
+		await expect(mainField).toHaveValue(mainDraft);
+		await expect(replyField).toHaveValue('');
+
+		const sends = served.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/messages'));
+		expect(sends).toHaveLength(1);
+		expect(sends[0].path).toBe(`/api/chat/conversations/${ID_RANDOM}/messages`);
+		expect(JSON.parse(String(sends[0].body))).toMatchObject({
+			body: replyDraft,
+			threadRootId: MSG_REACTION,
+			alsoInConversation: false
+		});
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
