@@ -40,6 +40,12 @@ interface IFileInfo {
 	isDirectory: boolean;
 }
 
+// Google Play's photo and video permissions policy: an app that only needs a picture now and then
+// must use the system photo picker, not READ_MEDIA_IMAGES / READ_MEDIA_VIDEO. So on Android the
+// app never reads the media library (app.template.json blocks those permissions) and "Recent
+// pictures" opens the system photo picker, which lists the recent pictures itself. iOS keeps the grid.
+const canBrowseLibrary = Platform.OS !== 'android';
+
 const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; onExtend: () => unknown }) => {
 	const { colors, dark } = useAppTheme();
 	const { createImageAssets, loading } = useImageAssets();
@@ -49,7 +55,7 @@ const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; o
 	const [isFetching, setIsFetching] = useState(true);
 	const [recentPictures, setRecentPictures] = useState<MediaLibrary.Asset[]>([]);
 	const [selectedImage, setSelectedImage] = useState<MediaLibrary.Asset>(null);
-	const [permissionResponse, requestPermission] = MediaLibrary.usePermissions();
+	const [permissionResponse, requestPermission] = MediaLibrary.usePermissions({ get: canBrowseLibrary });
 
 	// Pick from recent pictures
 	const updateAvatar = useCallback(async () => {
@@ -128,6 +134,7 @@ const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; o
 	};
 
 	useEffect(() => {
+		if (!canBrowseLibrary) return;
 		checkPermission();
 		MediaLibrary.getAssetsAsync({
 			mediaType: 'photo',
@@ -152,6 +159,10 @@ const ChangeUserAvatar = ({ onDismiss, onExtend }: { onDismiss: () => unknown; o
 				<View style={{ backgroundColor: dark ? '#1E2025' : '#F6F6F7', ...styles.avatarContainer1 }}>
 					<TouchableOpacity
 						onPress={() => {
+							if (!canBrowseLibrary) {
+								pickImageFromGalery();
+								return;
+							}
 							onExtend();
 							setIsExtending(true);
 						}}
