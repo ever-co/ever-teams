@@ -1561,6 +1561,44 @@ test('the catalog adds its picks in one bulk request', async ({ page, fixture, s
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('clearing one catalog category preserves existing labels and the pick from another category', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { api, labels } = await openLabelsPage(page, fixture);
+	await browseButtonOf(page).click();
+	const catalog = catalogOf(page);
+	const type = catalog.getByTestId('label-category-type');
+	const bug = catalogCheckboxOf(page, 'Bug');
+	const enhancement = catalogCheckboxOf(page, 'Enhancement');
+	const frontend = catalogCheckboxOf(page, 'Frontend');
+	await expect(bug).toBeChecked();
+	await expect(bug).toBeDisabled();
+
+	await frontend.click();
+	await type.getByRole('button', { name: `${CATALOG.SELECT_ALL}: ${CATALOG.categories.TYPE}`, exact: true }).click();
+	await expect(enhancement).toBeChecked();
+	await expect(frontend).toBeChecked();
+
+	await type.getByRole('button', { name: `${CATALOG.CLEAR}: ${CATALOG.categories.TYPE}`, exact: true }).click();
+	await expect(bug).toBeChecked();
+	await expect(bug).toBeDisabled();
+	await expect(enhancement).not.toBeChecked();
+	await expect(frontend).toBeChecked();
+	await expect(catalogPickedLineOf(page, 1)).toBeVisible();
+
+	await catalogAddButtonOf(page, 1).click();
+	await expect(catalog).toHaveCount(0, { timeout: 30_000 });
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => rowLabelsOf(page), { timeout: 30_000 }).toEqual([...printedNames(labels), 'Frontend']);
+
+	expect(api.writes().map(({ method, path }) => [method, path])).toEqual([['POST', TAGS_BULK_ROUTE]]);
+	const bulk = api.writesOf('POST', TAGS_BULK_ROUTE)[0];
+	expect(bodyOf(bulk).items).toEqual([catalogItemBody('Frontend', catalogColorOf('Frontend'), fixture)]);
+	expect(consoleFindings(shield)).toEqual([]);
+});
+
 test('a hidden catalog selection survives an empty search and both saved labels reopen as added', async ({
 	page,
 	fixture,
