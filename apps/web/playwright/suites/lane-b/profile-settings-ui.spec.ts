@@ -1026,6 +1026,37 @@ test('the first name: saved, left unchanged, refused empty, refused 400, refused
 	expect(String(harness.user().firstName)).toBe('Refactored');
 });
 
+test('clearing an optional last name persists after reload and keeps the first name', async ({
+	app,
+	fixture,
+	shield
+}) => {
+	const user = { ...(await mockUser()), firstName: 'Alex', lastName: 'Rivera' };
+	const page = await app(PAGE_PATH);
+	const harness = await serve(page, fixture, { user });
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	const editLastName = page.getByRole('button', { name: editFieldLabel('settings.profile.LAST_NAME'), exact: true });
+	const lastName = page.getByLabel(message('settings.profile.LAST_NAME'), { exact: true });
+	await editLastName.click();
+	await expect(lastName).toHaveValue(user.lastName);
+	await lastName.fill('');
+	await page.getByRole('button', { name: message('common.SAVE'), exact: true }).click();
+	await expect(editLastName).toBeVisible();
+
+	const userId = String(harness.user().id);
+	const path = `/api/user/${userId}`;
+	await expect.poll(() => harness.writes()).toEqual([`PUT ${path}`]);
+	expect(harness.bodyOf('PUT', path)).toMatchObject({ id: userId, lastName: '' });
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(section(page, 'general').getByText(user.firstName, { exact: true })).toBeVisible();
+	await editLastName.click();
+	await expect(lastName).toHaveValue('');
+	expect(harness.writes()).toEqual([`PUT ${path}`]);
+	expectOnlyArmedErrors(shield.consoleErrors(), []);
+});
+
 /**
  * 4. The photo row's own guards: a file of the wrong type and a file one byte over the limit are refused in the
  *    browser, before the app asks for anything.
