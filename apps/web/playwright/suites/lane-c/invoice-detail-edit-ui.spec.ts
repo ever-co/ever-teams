@@ -1790,6 +1790,9 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		await dialog.getByRole('button', { name: EN.common.CANCEL, exact: true }).click({ timeout: 15_000 });
 		await expect(openDialog(page)).toHaveCount(0, { timeout: 15_000 });
 		await expect(noteField).toHaveValue(EDITED_NOTE, { timeout: 15_000 });
+		const revisedNote = `${EDITED_NOTE} Please review the hours.`;
+		await noteField.fill(revisedNote);
+		await expect(noteField).toHaveValue(revisedNote);
 
 		await page.reload({ waitUntil: 'domcontentloaded' });
 		await expect(fieldInput(page, NEW.terms.NOTE)).toHaveValue(SERVED_NOTE, { timeout: 30_000 });

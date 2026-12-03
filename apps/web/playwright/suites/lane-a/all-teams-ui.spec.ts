@@ -954,11 +954,15 @@ test('switching teams from All Teams opens the selected dashboard and lets the m
 	await teamInMenu(TEAM_BETA).click();
 	await expect(page).toHaveURL(new URL('/', APP_ORIGIN).href, { timeout: 30_000 });
 	await expect(trigger(TEAM_BETA)).toBeVisible();
+	const dashboard = page.getByRole('main');
+	await expect(dashboard.getByRole('heading', { level: 1, name: TEAM_BETA, exact: true })).toBeVisible();
 	await expect.poll(() => harness.teamReads()).toContain(readLine(teamsDetailRoute(ids.teamB)));
 
 	await trigger(TEAM_BETA).click();
 	await teamInMenu(TEAM_ALPHA).click();
 	await expect(trigger(TEAM_ALPHA)).toBeVisible();
+	await expect(dashboard.getByRole('heading', { level: 1, name: TEAM_ALPHA, exact: true })).toBeVisible();
+	await expect(dashboard.getByText(PAUSED_NAME, { exact: true }).first()).toBeVisible();
 	await expect(trigger(TEAM_BETA)).toHaveCount(0);
 	await expect(page).toHaveURL(new URL('/', APP_ORIGIN).href);
 });
