@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { Locator } from '@playwright/test';
+import type { Frame, Locator } from '@playwright/test';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { APP_ORIGIN, mockReset, signInAndVisit } from '../../helpers';
@@ -1420,6 +1420,83 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 				{ timeout: 20_000 }
 			)
 			.toEqual([PROJECTS_ROUTE, PROJECT_PATH(ids.project)].sort());
+	});
+
+	test('a refused project description stays editable and the corrected text reopens after saving', async ({
+		page,
+		fixture
+	}) => {
+		const { ids } = fixture;
+		const harness = await serveProject(page, ids, fixture.names, {});
+		await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+		await settle(page);
+		const target = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === PROJECT_PATH(ids.project);
+		const attempts: unknown[] = [];
+		await page.route(target, async (route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			attempts.push(route.request().postDataJSON());
+			if (attempts.length === 1)
+				return route.fulfill({ status: 422, headers: CORS_HEADERS, json: { message: 'Refused description.' } });
+			return route.fallback();
+		});
+		const put = () =>
+			page.waitForResponse(
+				(response) => response.request().method() === 'PUT' && target(new URL(response.url()))
+			);
+		const section = descriptionSection(page);
+		const editor = section.locator('[contenteditable="true"]');
+		const firstText = 'First description edit';
+		const revisedText = 'Revised project description';
+		const initial = harness.project().description;
+		await expect(section).toContainText('Probe description');
+		await section.getByRole('button', { name: RICH.EDIT, exact: true }).click();
+		await expect(editor).toHaveText('Probe description');
+		const replaceText = async (value: string) => {
+			await editor.click();
+			await page.keyboard.press('Control+a');
+			await page.keyboard.insertText(value);
+			await expect(editor).toHaveText(value);
+		};
+		await replaceText(firstText);
+		const [refused] = await Promise.all([put(), editor.press('Control+Enter')]);
+		expect(refused.status()).toBe(422);
+		await expect(editor).toBeEditable();
+		await expect(editor).toHaveText(firstText);
+		expect(harness.project().description).toBe(initial);
+		await replaceText(revisedText);
+		const [saved] = await Promise.all([put(), section.getByRole('button', { name: C.SAVE, exact: true }).click()]);
+		expect(saved.ok()).toBe(true);
+		await expect(editor).toHaveCount(0);
+		await expect(section).toContainText(revisedText);
+		let reloaded = false;
+		const markReload = (frame: Frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		};
+		page.on('framenavigated', markReload);
+		const [request] = await Promise.all([
+			page.waitForRequest(
+				(request) =>
+					reloaded &&
+					request.method() === 'GET' &&
+					request.frame() === page.mainFrame() &&
+					target(new URL(request.url()))
+			),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]).finally(() => page.off('framenavigated', markReload));
+		const read = await request.response();
+		expect(read?.status()).toBe(200);
+		expect(await read!.json()).toMatchObject({
+			id: ids.project,
+			description: expect.stringContaining(revisedText)
+		});
+		await expect(section).toContainText(revisedText);
+		expect(attempts).toEqual(
+			[firstText, revisedText].map((text) => ({
+				description: expect.stringContaining(text),
+				tenantId: ids.tenantA,
+				organizationId: ids.organizationA
+			}))
+		);
 	});
 
 	// ------------- 6. the description editor: what its save carries, and what a reload reads back
