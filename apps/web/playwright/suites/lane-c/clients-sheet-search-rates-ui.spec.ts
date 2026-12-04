@@ -1227,6 +1227,112 @@ test.describe('lane-c · the client payment terms, the number /clients does hold
 		expect(consoleFindings(shield), 'nothing was refused in this arm').toEqual([]);
 	});
 
+	test('correcting payment terms after a refused save persists only the revised term', async ({ page, fixture }) => {
+		const seed = seedOf('cs-cedar');
+		const servedTerms = seed.paymentTermsDays as number;
+		const firstTerms = 61;
+		const finalTerms = 30;
+		const putPath = `${WRITE_PATH}/${seed.id}`;
+		const putUrl = `${MOCK_API_ORIGIN}${putPath}`;
+
+		const store = await openClients(page, fixture, {
+			permissions: [P_VIEW, P_EDIT],
+			store: { ids: ['cs-cedar', 'cs-alpha'] }
+		});
+
+		await expect(rowLink(page, seed.name), 'the client list settles before routing PUTs').toBeVisible({
+			timeout: 40_000
+		});
+
+		const otherClient = seedOf('cs-alpha');
+		const otherTermsBefore = otherClient.paymentTermsDays;
+
+		let firstPutSeen = false;
+		let firstPutBody: Record<string, unknown> | null = null;
+
+		await page.route(putUrl, async (route) => {
+			const request = route.request();
+
+			if (request.method() !== 'PUT' || firstPutSeen) {
+				await route.fallback();
+				return;
+			}
+
+			firstPutSeen = true;
+			firstPutBody = request.postDataJSON() as Record<string, unknown>;
+
+			await route.fulfill({
+				status: 400,
+				contentType: 'application/json',
+				headers: CORS_HEADERS,
+				body: JSON.stringify({ error: TEXT.reasonInvalid })
+			});
+		});
+
+		await openSheet(page, seed.id);
+		await openTermsForm(page, seed.id);
+
+		expect(servedTerms, 'Cedar is served with 45 payment-terms days').toBe(45);
+		await expect(daysField(page), 'the form prefills the served terms').toHaveValue(String(servedTerms));
+
+		await daysField(page).fill(String(firstTerms));
+		await saveButton(page).click({ timeout: 15_000 });
+
+		await expect
+			.poll(() => firstPutBody, {
+				message: 'the refused PUT body is collected before the 400 is returned',
+				timeout: 30_000
+			})
+			.not.toBeNull();
+		expect(firstPutBody).toMatchObject({ paymentTermsDays: firstTerms });
+
+		await expect(alerts(page).first(), 'the footer reports the refused save').toHaveText(TEXT.saveFailed);
+		await expect(daysField(page), 'the form keeps the rejected value').toHaveValue(String(firstTerms));
+		await expect(saveButton(page), 'the save is offered again after the refusal').toBeEnabled();
+
+		await daysField(page).fill(String(finalTerms));
+		const [accepted] = await Promise.all([
+			page.waitForResponse((response) => response.request().method() === 'PUT' && response.url() === putUrl),
+			saveButton(page).click()
+		]);
+		expect(accepted.status()).toBe(200);
+		expect(accepted.request().postDataJSON()).toMatchObject({ paymentTermsDays: finalTerms });
+		await expect(editForm(page), 'a successful save closes the terms form').toHaveCount(0, {
+			timeout: 30_000
+		});
+
+		await expect(sheetOf(page, seed.id)).toContainText(TEXT.termsNetDays(finalTerms));
+		const listRequest = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.method() === 'GET' &&
+						request.frame() === page.mainFrame() &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === READ_PATH
+					);
+				})
+			);
+		const [request] = await Promise.all([listRequest, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const list = await request.response();
+		if (!list) throw new Error('The reloaded client list did not answer');
+		expect(list.status()).toBe(200);
+		expect(store.countOf('PUT', putPath)).toBe(1);
+		expect((await list.json()).items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: seed.id, paymentTermsDays: finalTerms }),
+				expect.objectContaining({ id: otherClient.id, paymentTermsDays: otherTermsBefore })
+			])
+		);
+
+		await openSheet(page, seed.id);
+		await expect(sheetOf(page, seed.id), 'the reopened sheet shows the persisted revised terms').toContainText(
+			TEXT.termsNetDays(finalTerms)
+		);
+	});
+
 	test('R2 · a refused save, 400 then 500: the words, the kept form, the unchanged value', async ({
 		page,
 		fixture,
