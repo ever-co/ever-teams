@@ -1131,6 +1131,92 @@ test('1 · a fully served task: the band, the title, the byline, every property,
 
 // --------------------------------------------------------------------------- 2. the description
 
+test('editing one member estimate preserves the other member after reload', async ({ page, fixture }) => {
+	const ids = fixture.ids;
+	await page.setViewportSize({ width: 1280, height: 900 });
+	const scope = { taskId: ids.task, tenantId: ids.tenantA, organizationId: ids.organizationA };
+	const manager = { ...scope, id: uuid('000000000ec1'), employeeId: ids.employee, estimate: 4500 };
+	const teammate = { ...scope, id: uuid('000000000ec2'), employeeId: ids.teammateEmployee, estimate: 9000 };
+	const estimations = [manager, teammate];
+	await serveTaskDetail(page, ids, { servesTeam: true, task: { estimations } });
+	const path = '/api/task-estimation';
+	const writes: Array<{ method: string; path: string; body: unknown }> = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && (url.pathname === path || url.pathname.startsWith(path + '/')),
+		async (route) => {
+			const request = route.request();
+			const target = new URL(request.url()).pathname;
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() === 'GET') return route.fallback();
+			const body = request.postData() ? request.postDataJSON() : null;
+			writes.push({ method: request.method(), path: target, body });
+			const index = estimations.findIndex((row) => target === path + '/' + row.id);
+			if (request.method() !== 'PUT' || index < 0 || typeof body?.estimate !== 'number')
+				return route.fulfill({ status: 400, headers: CORS_HEADERS, json: {} });
+			estimations[index] = { ...estimations[index], estimate: body.estimate };
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: estimations[index] });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const rail = page.getByRole('complementary', { name: C.DETAILS });
+	const openMembers = async () => {
+		const time = rail.getByRole('button', { name: TD.sections.TIME, exact: true });
+		await expect(time).toBeVisible();
+		if ((await time.getAttribute('aria-expanded')) === 'false') await time.click();
+		await rail.getByRole('button', { name: '2 estimates per member', exact: true }).click();
+	};
+	const fields = (name: string) =>
+		rail
+			.getByRole('listitem')
+			.filter({ has: page.getByText(name, { exact: true }) })
+			.getByRole('textbox');
+	const mine = fields('Fixture Manager');
+	const other = fields('Fixture Teammate');
+	await openMembers();
+	await expect(mine.nth(0)).toHaveValue('1');
+	await expect(mine.nth(1)).toHaveValue('15');
+	await expect(other.nth(0)).toHaveValue('2');
+	await expect(other.nth(1)).toHaveValue('30');
+	const updated = { ...manager, estimate: 6300 };
+	const saved = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + path + '/' + manager.id
+	);
+	// Entering edit mode focuses hours when the existing estimate has a nonzero hour.
+	await mine.nth(0).click();
+	await expect(mine.nth(0)).toBeFocused();
+	await mine.nth(1).fill('45');
+	await expect(mine.nth(0)).toHaveValue('1');
+	await expect(mine.nth(1)).toHaveValue('45');
+	await mine.nth(1).press('Enter');
+	const response = await saved;
+	expect(response.ok()).toBe(true);
+	expect(await response.json()).toEqual(updated);
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === '/api/tasks/' + ids.task
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const task = await (await read).response();
+	expect(task?.ok()).toBe(true);
+	expect((await task!.json()).estimations).toEqual([updated, teammate]);
+	await openMembers();
+	await expect(mine.nth(0)).toHaveValue('1');
+	await expect(mine.nth(1)).toHaveValue('45');
+	await expect(other.nth(0)).toHaveValue('2');
+	await expect(other.nth(1)).toHaveValue('30');
+	expect(writes).toEqual([{ method: 'PUT', path: path + '/' + manager.id, body: expect.objectContaining(updated) }]);
+});
+
 test('correcting an overlong task title saves the trimmed title at the limit', async ({ page, fixture, shield }) => {
 	const ids = fixture.ids;
 	const served = await serveTaskDetail(page, ids, {});
@@ -1646,8 +1732,9 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 		teamTasks: [probeTask(SECOND_TASK_ID, ids, 'in-progress', SECOND_TITLE, SECOND_NUMBER)]
 	});
 
-	const previous = () => page.getByRole('button', { name: fill(TD.header.PREVIOUS, { key: 'K' }), exact: true });
-	const next = () => page.getByRole('button', { name: fill(TD.header.NEXT, { key: 'J' }), exact: true });
+	const band = page.locator('div.h-11').filter({ has: page.getByRole('button', { name: C.BACK, exact: true }) });
+	const previous = () => band.getByRole('button', { name: fill(TD.header.PREVIOUS, { key: 'K' }), exact: true });
+	const next = () => band.getByRole('button', { name: fill(TD.header.NEXT, { key: 'J' }), exact: true });
 	const openFullPage = async () => {
 		await page.getByRole('link', { name: TASK_TITLE }).first().click();
 		await page.getByRole('link', { name: EN.taskDrawer.OPEN_FULL_PAGE }).click();
@@ -1658,6 +1745,7 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await signInAndLoad(page, fixture, taskPage(ids.task));
 	await expect(page.locator('h1')).toHaveText(TASK_TITLE);
+	await expect(band).toBeVisible();
 	await expect(previous()).toHaveCount(0);
 	await expect(next()).toHaveCount(0);
 	report('pager on a direct visit', { url: page.url(), previous: 0, next: 0 });
@@ -1665,7 +1753,6 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 	// the way a person reaches it: Teams › Tasks, the row, then the drawer's `Open full page`
 	await signInAndLoad(page, fixture, '/team/tasks');
 	await openFullPage();
-	const band = page.locator('div.h-11').first();
 	await expect(band).toContainText(`${TASK_NUMBER}`);
 	await expect(band).toContainText('1 / 2');
 	await expect(previous()).toBeVisible();
@@ -1676,7 +1763,7 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 	// the width cut (`task-detail-page-band.tsx:129-137` `max-sm:hidden`, measured offered at 660…600 and not at 570…500)
 	for (const width of [600, 570, 500] as const) {
 		await page.setViewportSize({ width, height: 900 });
-		const copyLink = page.getByRole('button', { name: C.COPY_ISSUE_LINK, exact: true });
+		const copyLink = band.getByRole('button', { name: C.COPY_ISSUE_LINK, exact: true });
 		if (width >= 600) {
 			await expect(next(), `the pager at ${width} px`).toBeVisible();
 			await expect(previous(), `the pager at ${width} px`).toBeVisible();
@@ -1688,7 +1775,7 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 		}
 		report(`pager at ${width} px`, {
 			band: await band.innerText().then(flat),
-			pagerButtonsInDom: await page.locator('div.h-11 button[aria-label*="task ("]').count()
+			pagerButtonsInDom: await band.locator('button[aria-label*="task ("]').count()
 		});
 	}
 	await page.setViewportSize({ width: 1280, height: 900 });
@@ -1716,14 +1803,14 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 	report('pager back to position 1', { url: page.url() });
 
 	// Back is a history back (`useGoBack`), not "go to the list": after two pager moves it lands on the page opened before
-	await page.getByRole('button', { name: C.BACK, exact: true }).click();
+	await band.getByRole('button', { name: C.BACK, exact: true }).click();
 	await expect.poll(() => page.url(), { timeout: 20_000 }).toContain(taskPage(SECOND_TASK_ID));
 	report('back after two pager moves', { url: page.url(), h1: await page.locator('h1').innerText() });
 
 	// arriving straight from the list, the same button lands on the list
 	await signInAndLoad(page, fixture, '/team/tasks');
 	await openFullPage();
-	await page.getByRole('button', { name: C.BACK, exact: true }).click();
+	await band.getByRole('button', { name: C.BACK, exact: true }).click();
 	await expect.poll(() => page.url(), { timeout: 20_000 }).toContain('/team/tasks');
 	await expect(page.getByRole('link', { name: TASK_TITLE }).first(), 'the list page loaded again').toBeVisible();
 	report('back to the list', { url: page.url() });
