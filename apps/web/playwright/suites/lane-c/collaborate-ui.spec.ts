@@ -68,3 +68,68 @@ test('copying a meeting link from the phone account menu includes the selected t
 	expect(roomName(copied)).toBe(team + '-' + firstName + '-' + before.slice(-10));
 	await expect(page).toHaveURL((url) => url.pathname === '/team/tasks');
 });
+
+test('clearing the meeting participants opens a personal board in the same phone tab', async ({
+	app,
+	page,
+	context,
+	fixture
+}) => {
+	await app('/team/tasks', { scenario: { manager: false } });
+
+	let popupCount = 0;
+	let invitationWriteCount = 0;
+
+	context.on('page', () => {
+		popupCount += 1;
+	});
+
+	context.on('request', (request) => {
+		if (
+			request.method() === 'POST' &&
+			new URL(request.url()).pathname.endsWith('/api/employee-notification/board-invitation')
+		) {
+			invitationWriteCount += 1;
+		}
+	});
+
+	await page.getByRole('button', { name: 'Account menu', exact: true }).tap();
+	await page.getByRole('button', { name: 'Collaborate', exact: true }).tap();
+
+	const dialog = page.getByRole('dialog').filter({
+		has: page.getByRole('heading', { name: 'Collaborate', exact: true })
+	});
+
+	const teammate = dialog
+		.getByRole('checkbox')
+		.filter({ has: page.getByText(fixture.names.teammate, { exact: true }) });
+	await teammate.tap();
+	await expect(teammate).toBeChecked();
+
+	await expect(dialog.getByText('You and 1 teammate', { exact: true })).toBeVisible();
+
+	await dialog
+		.getByRole('tablist', { name: 'Session type', exact: true })
+		.getByRole('tab', { name: 'Whiteboard', exact: true })
+		.tap();
+
+	await dialog.getByRole('button', { name: 'Clear', exact: true }).tap();
+	await expect(teammate).not.toBeChecked();
+	await expect(dialog.getByText('Just you', { exact: true })).toBeVisible();
+
+	await dialog.getByRole('button', { name: 'Open whiteboard', exact: true }).tap();
+
+	await page.waitForURL(APP_ORIGIN + '/board', { timeout: 60_000 });
+	expect(context.pages()).toHaveLength(1);
+
+	await expect(page.locator('.excalidraw__canvas.static')).toBeVisible({ timeout: 30_000 });
+
+	await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Rectangle"]').tap();
+
+	await expect(
+		page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Rectangle"] input[type="radio"]')
+	).toBeChecked();
+
+	expect(popupCount).toBe(0);
+	expect(invitationWriteCount).toBe(0);
+});
