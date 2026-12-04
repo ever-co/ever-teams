@@ -403,6 +403,115 @@ async function openAutosavedDocument(page: Page, fixture: BootstrapFixture) {
 	return { documentUrl, contentUrl, initialPage, editor, saves };
 }
 
+test('restoring a previewed document version replaces the current content after reload', async ({ page, fixture }) => {
+	const documentPath = DOCS_BASE + '/' + PAGE_ID;
+	const versionsPath = documentPath + '/versions';
+	const older = {
+		id: 'revision-one',
+		documentId: PAGE_ID,
+		name: 'First outline',
+		lastSavedAt: '2026-01-03T11:00:00Z',
+		contentHtml: '<p>Publish the first outline.</p>',
+		contentJson: {
+			type: 'doc',
+			content: [
+				{
+					type: 'paragraph',
+					attrs: { blockId: BLOCK_PARAGRAPH },
+					content: [{ type: 'text', text: 'Publish the first outline.' }]
+				}
+			]
+		}
+	};
+	const newer = {
+		id: 'revision-two',
+		documentId: PAGE_ID,
+		name: 'Second outline',
+		lastSavedAt: '2026-01-04T11:00:00Z'
+	};
+	const previewPath = versionsPath + '/' + older.id;
+	const restorePath = previewPath + '/restore';
+	const writes = docsWritesSent(page);
+	await openDocsPage(page, fixture, { canWrite: true });
+	const editor = editableEditor(page);
+	await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	let stored = stubPageOf(fixture, { canWrite: true });
+	await page.route(
+		(url) =>
+			url.origin === MOCK_API_ORIGIN && (url.pathname === documentPath || url.pathname.startsWith(versionsPath)),
+		async (route) => {
+			const method = route.request().method();
+			const path = new URL(route.request().url()).pathname;
+			const reply = (json: unknown) => route.fulfill({ status: 200, headers: CORS_HEADERS, json });
+			if (method === 'GET' && path === documentPath) return reply(stored);
+			if (method === 'GET' && path === versionsPath) return reply({ items: [newer, older], total: 2 });
+			if (method === 'GET' && path === previewPath) return reply(older);
+			if (method === 'POST' && path === restorePath) {
+				stored = {
+					...stored,
+					name: older.name,
+					contentHtml: older.contentHtml,
+					contentJson: older.contentJson,
+					version: 2,
+					updatedAt: '2026-01-06T09:00:00Z'
+				};
+				return reply(stored);
+			}
+			return route.fallback();
+		}
+	);
+	await page.getByRole('button', { name: EN_DOCS.VERSION_HISTORY, exact: true }).click();
+	const history = page.getByRole('complementary', { name: EN_DOCS.VERSION_HISTORY });
+	await expect(history.getByRole('button', { name: new RegExp(newer.name) })).toBeVisible();
+	await history.getByRole('button', { name: new RegExp(older.name) }).click();
+	await expect(history.getByRole('heading', { name: older.name })).toBeVisible();
+	await expect(history.getByText('Publish the first outline.', { exact: true })).toBeVisible();
+	await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	const restore = history.getByRole('button', { name: EN_DOCS.RESTORE_VERSION, exact: true });
+	await restore.click();
+	const confirm = page.getByRole('alertdialog');
+	await confirm.getByRole('button', { name: EN_DOCS.CANCEL, exact: true }).click();
+	await expect(confirm).toHaveCount(0);
+	expect(writes).toEqual([]);
+	await restore.click();
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_API_ORIGIN + restorePath
+		),
+		confirm.getByRole('button', { name: EN_DOCS.RESTORE, exact: true }).click()
+	]);
+	expect(saved.ok()).toBe(true);
+	expect(saved.request().postDataJSON()).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+	await expect(editor).toHaveText('Publish the first outline.');
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === documentPath
+				);
+			})
+		);
+	const [read] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+	const response = await read.response();
+	expect(response?.ok()).toBe(true);
+	expect(await response!.json()).toMatchObject({
+		id: PAGE_ID,
+		version: 2,
+		contentHtml: older.contentHtml,
+		contentJson: older.contentJson
+	});
+	await expect(editor).toHaveText('Publish the first outline.');
+	expect(writes).toEqual([{ method: 'POST', path: restorePath }]);
+});
+
 test.describe('Docs on a touch screen', () => {
 	test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 
