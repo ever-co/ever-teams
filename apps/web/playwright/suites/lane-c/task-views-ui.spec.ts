@@ -217,6 +217,7 @@ const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 
 			NEW_TASK: string;
 			SHOW_ALL_TASKS: string;
 			SCOPE_ACTIVE: string;
+			SCOPE_LABEL: string;
 			SCOPE_ALL: string;
 			SCOPE_DONE: string;
 			ACTIVE_EMPTY_TITLE: string;
@@ -402,7 +403,15 @@ async function serveTaskViews(page: Page, initial: ServedScript): Promise<TaskVi
 			}
 			if (method === 'PUT') {
 				if (initial.updateRefusal) return answerRefusal(initial.updateRefusal);
-				const saved = { ...found, ...bodyOf(), version: (found?.version ?? 0) + 1 } as ServedView;
+				const { expectedVersion, ...changes } = bodyOf();
+				if (found && expectedVersion !== undefined && expectedVersion !== found.version) {
+					return answer(409, {
+						code: 'TASK_VIEW_VERSION_CONFLICT',
+						message: 'View version changed',
+						view: found
+					});
+				}
+				const saved = { ...found, ...changes, version: (found?.version ?? 0) + 1 } as ServedView;
 				store.views = store.views.map((view) => (view.id === id ? saved : view));
 				return answer(200, saved);
 			}
@@ -2106,6 +2115,104 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 			consoleFindings(shield, armed),
 			'besides the HTTP error lines this file armed, the page logged a console error'
 		).toEqual([]);
+	});
+
+	test('reloading a shared view conflict keeps the other member’s board on the next save', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const id = 'bbbb0000-0000-4000-8000-0000000000e6';
+		const view = viewOf(fixture, id, 'Daily tasks', { visibility: 'shared', version: 3 });
+		const served = await serveTaskViews(page, { views: [view] });
+		const detail = served.pathOf(id);
+		const endpoint = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === detail;
+		const scope = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+		await signInAndVisit(page, fixture, '/views/' + id);
+		const layout = page.getByRole('tablist', { name: EN.pages.teamTasks.LAYOUT, exact: true });
+		const list = layout.getByRole('tab', { name: LAYOUT_LIST, exact: true });
+		const board = layout.getByRole('tab', { name: EN.common.KANBAN, exact: true });
+		const all = page
+			.getByRole('tablist', { name: EN.pages.teamTasks.SCOPE_LABEL, exact: true })
+			.getByRole('tab', { name: EN.pages.teamTasks.SCOPE_ALL });
+		const dirty = sentence(page, T.UNSAVED);
+		const save = page.getByRole('button', { name: T.SAVE, exact: true });
+		await expect(list).toHaveAttribute('aria-selected', 'true');
+		await all.click();
+		await expect(dirty).toBeVisible();
+		const remote = {
+			...view,
+			name: 'Team board',
+			version: 4,
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, layout: 'board' }
+		};
+		served.items[0] = remote;
+		const saveFromPage = () =>
+			Promise.all([
+				page.waitForResponse((res) => res.request().method() === 'PUT' && endpoint(new URL(res.url()))),
+				save.click()
+			]);
+		const [conflict] = await saveFromPage();
+		expect(conflict.status()).toBe(409);
+		expect(await conflict.json()).toMatchObject({ code: 'TASK_VIEW_VERSION_CONFLICT', view: remote });
+		const reload = appToasts(page)
+			.filter({ hasText: T.CONFLICT })
+			.getByRole('button', { name: T.RELOAD, exact: true });
+		await expect(reload).toBeVisible();
+		await expect(list).toHaveAttribute('aria-selected', 'true');
+		await expect(all).toHaveAttribute('aria-selected', 'true');
+		await reload.click();
+		await expect(page.getByRole('heading', { name: remote.name, level: 1, exact: true })).toBeVisible();
+		await expect(board).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByRole('article', { name: 'Fixture active task', exact: true })).toBeVisible();
+		await expect(all).toHaveAttribute('aria-selected', 'false');
+		await expect(dirty).toHaveCount(0);
+		await expect(save).toHaveCount(0);
+		await all.click();
+		const [saved] = await saveFromPage();
+		const queryParams = { scope: 'all', search: '' };
+		const versionFive = { id, name: remote.name, version: 5, displayOptions: remote.displayOptions, queryParams };
+		expect(saved.status()).toBe(200);
+		expect(await saved.json()).toMatchObject(versionFive);
+		await expect(dirty).toHaveCount(0);
+		const fresh = page
+			.waitForEvent('framenavigated', (f) => f === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						endpoint(url) &&
+						url.searchParams.get('where[organizationId]') === scope.organizationId &&
+						url.searchParams.get('where[tenantId]') === scope.tenantId
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.ok()).toBe(true);
+		expect(await response!.json()).toMatchObject(versionFive);
+		await expect(board).toHaveAttribute('aria-selected', 'true');
+		await expect(all).toHaveAttribute('aria-selected', 'true');
+		await expect(dirty).toHaveCount(0);
+		const definition = { ...scope, filterOptions: {}, queryParams };
+		expect(
+			served.calls
+				.filter((call) => call.method !== 'GET')
+				.map((call) => ({ method: call.method, path: call.path, body: JSON.parse(call.body!) }))
+		).toEqual([
+			{
+				method: 'PUT',
+				path: detail,
+				body: { ...definition, displayOptions: DEFAULT_DISPLAY_OPTIONS, expectedVersion: 3 }
+			},
+			{
+				method: 'PUT',
+				path: detail,
+				body: { ...definition, displayOptions: remote.displayOptions, expectedVersion: 4 }
+			}
+		]);
 	});
 
 	test('17 · reopening a saved Kanban view discards an unsaved switch to List', async ({ page, fixture, shield }) => {
