@@ -979,10 +979,13 @@ const hoverRow = async (page: Page, id: string) => {
 };
 
 /** The menu entries currently open (Base UI opens them in a document-level portal). */
-const openMenuItems = (page: Page) =>
-	page
-		.getByRole('menuitem')
-		.evaluateAll((items) => items.map((item) => (item.textContent ?? '').replace(/\s+/g, ' ').trim()));
+const openMenuItems = async (page: Page) => {
+	const items = page.getByRole('menuitem');
+	await expect(items.first()).toBeVisible();
+	return items.evaluateAll((entries) =>
+		entries.map((entry) => (entry.textContent ?? '').replace(/\s+/g, ' ').trim())
+	);
+};
 const openRadioItems = (page: Page) =>
 	page.getByRole('menuitemradio').evaluateAll((items) =>
 		items.map((item) => ({
@@ -1264,6 +1267,83 @@ test.describe('lane-a chat conversation', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('undoing bold in a chat draft sends the original message', async ({ page, fixture }) => {
+		const served = await serveChat(page, servedStore(fixture));
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const field = composerOf(page, 'random');
+		const text = 'Check hours today';
+		const word = 'hours';
+		const path = `/api/chat/conversations/${ID_RANDOM}/messages`;
+		const sends = () =>
+			served.calls.filter(
+				(call) => call.method === 'POST' && /^\/api\/chat\/conversations\/[^/]+\/messages$/.test(call.path)
+			);
+		await field.pressSequentially(text);
+		for (let i = 0; i < ' today'.length; i++) await field.press('ArrowLeft');
+		for (let i = 0; i < word.length; i++) await field.press('Shift+ArrowLeft');
+		const selection = () =>
+			field.evaluate((element: HTMLTextAreaElement) =>
+				element.value.slice(element.selectionStart, element.selectionEnd)
+			);
+		expect(await selection()).toBe(word);
+		await field.press('ControlOrMeta+b');
+		await expect(field).toHaveValue('Check **hours** today');
+		await expect.poll(selection).toBe(word);
+		await field.press('ControlOrMeta+z');
+		await expect(field).toHaveValue(text);
+		expect(sends()).toHaveLength(0);
+
+		const [posted] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + path
+			),
+			sendButton(page).click()
+		]);
+		expect(posted.status()).toBe(201);
+		const body = posted.request().postDataJSON();
+		expect(body).toEqual({
+			body: text,
+			mentionEmployeeIds: [],
+			nonce: expect.stringMatching(/^[0-9a-f-]{30,40}$/)
+		});
+		const { message } = await posted.json();
+		expect(message).toMatchObject({
+			id: expect.any(String),
+			conversationId: ID_RANDOM,
+			body: text,
+			nonce: body.nonce
+		});
+		const savedRow = rowOf(page, message.id).getByText(text, { exact: true });
+		await expect(savedRow).toBeVisible();
+		await expect(field).toHaveValue('');
+
+		const [read] = await Promise.all([
+			page
+				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+				.then(() =>
+					page.waitForRequest((request) => {
+						const url = new URL(request.url());
+						return (
+							request.frame() === page.mainFrame() &&
+							request.method() === 'GET' &&
+							url.origin === MOCK_API_ORIGIN &&
+							url.pathname === path &&
+							!url.searchParams.has('after')
+						);
+					})
+				),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		const response = await read.response();
+		if (!response?.ok()) throw new Error('The reloaded conversation could not read its messages');
+		expect((await response.json()).messages).toEqual(
+			expect.arrayContaining([expect.objectContaining({ id: message.id, body: text, nonce: body.nonce })])
+		);
+		await expect(savedRow).toBeVisible();
+		await expect(field).toHaveValue('');
+		expect(sends()).toHaveLength(1);
+	});
+
 	test('discarding one failed message lets the other be retried and delivered', async ({ page, fixture, shield }) => {
 		const served = await serveChat(page, { ...servedStore(fixture), refuse: { send: 500 } });
 		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
@@ -1509,13 +1589,13 @@ test.describe('lane-a chat conversation', () => {
 			.click();
 		await expect.poll(() => served.writesFrom(indexAdd).length, { timeout: 15_000 }).toBeGreaterThan(0);
 		const addCall = served.writesFrom(indexAdd)[0];
+		await expect(chipOf(page, MSG_OLD)).toHaveAttribute('aria-pressed', 'true');
 		const withMine = await rowSnapshot(page, MSG_OLD);
 		report('after adding', { addCall, withMine });
 		expect(addCall).toBe(`POST /api/chat/messages/${MSG_OLD}/reactions/${encodeURIComponent('👍')} {}`);
 		// The chip is the emoji and its count with no space between them (`message-item.tsx:256-270`).
 		expect(withMine.text).toContain('👍1');
 		expect(withMine.buttons.find((button) => button.name === '👍1')?.pressed).toBe('true');
-		await expect(chipOf(page, MSG_OLD)).toHaveAttribute('aria-pressed', 'true');
 
 		// The same chip takes the reaction back: a `DELETE` of the same address (`chat.service.ts:288-295`).
 		await hoverRow(page, MSG_OLD);
@@ -1523,6 +1603,7 @@ test.describe('lane-a chat conversation', () => {
 		await chipOf(page, MSG_OLD).click();
 		await expect.poll(() => served.writesFrom(indexRemove).length, { timeout: 15_000 }).toBeGreaterThan(0);
 		const removeCall = served.writesFrom(indexRemove)[0];
+		await expect(chipOf(page, MSG_OLD)).toHaveCount(0);
 		const backAgain = await rowSnapshot(page, MSG_OLD);
 		report('after removing', { removeCall, backAgain });
 		expect(removeCall).toBe(`DELETE /api/chat/messages/${MSG_OLD}/reactions/${encodeURIComponent('👍')}`);
@@ -1537,6 +1618,7 @@ test.describe('lane-a chat conversation', () => {
 			.getByRole('button', { name: T.REACT_WITH.replace('{emoji}', '✅') })
 			.click();
 		await expect.poll(() => served.writesFrom(indexMine).length, { timeout: 15_000 }).toBeGreaterThan(0);
+		await expect(rowOf(page, MSG_REACTION).locator('button[aria-pressed="true"]')).toHaveText('✅1');
 		const mineRow = await rowSnapshot(page, MSG_REACTION);
 		report('mine on top of someone else', {
 			write: served.writesFrom(indexMine)[0],
