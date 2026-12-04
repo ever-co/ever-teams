@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from '../../fixtures';
-import { signInAndVisit, type BootstrapFixture } from '../../helpers';
+import { overrideRuntimeEnv, signInAndVisit, type BootstrapFixture } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 async function serveTeamTasks(
@@ -208,4 +208,100 @@ test('groups team tasks by due date and keeps the grouping after reload', async 
 	await page.reload({ waitUntil: 'domcontentloaded' });
 	for (const header of [overdue, tomorrow, undated]) await expect(header).toBeVisible();
 	for (const row of rows) await expect(row).toBeVisible();
+});
+
+test('shifting a task range and shortening its end from the timeline saves both dates', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const day = (date: string) => date + 'T00:00:00.000Z';
+	const initialStart = day('2027-03-08');
+	const initialEnd = day('2027-03-10');
+	const movedStart = day('2027-03-09');
+	const movedEnd = day('2027-03-11');
+	const target = { id: ids.task, title: 'Review launch dates', startDate: initialStart, dueDate: initialEnd };
+	const control = {
+		id: '19191919-1111-4111-8111-111111111114',
+		title: 'Publish summary',
+		startDate: null,
+		dueDate: initialEnd
+	};
+	const tasks = [target, control];
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await page.clock.setFixedTime(new Date('2027-03-09T12:00:00Z'));
+	await serveTeamTasks(page, fixture, tasks);
+	const writes: Array<{ id: string; startDate: string; dueDate: string; tenantId: string; organizationId: string }> =
+		[];
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && tasks.some((task) => url.pathname === '/api/tasks/' + task.id),
+		async (route) => {
+			const req = route.request();
+			if (req.method() !== 'PUT') return route.fallback();
+			const id = new URL(req.url()).pathname.split('/').pop()!;
+			const body = req.postDataJSON();
+			writes.push({
+				id,
+				startDate: body.startDate,
+				dueDate: body.dueDate,
+				tenantId: body.tenantId,
+				organizationId: body.organizationId
+			});
+			const response = await route.fetch();
+			if (response.ok())
+				Object.assign(tasks.find((task) => task.id === id)!, {
+					startDate: body.startDate,
+					dueDate: body.dueDate
+				});
+			return route.fulfill({ response });
+		}
+	);
+	await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+	await page.getByRole('tab', { name: 'Timeline', exact: true }).click();
+	const bar = page.getByTestId('timeline-bar-' + target.id);
+	const other = page.getByTestId('timeline-bar-' + control.id);
+	const controlLabel = control.title + ' · Mar 10 · due date only';
+	await expect(bar).toHaveAccessibleName(target.title + ' · Mar 8 – Mar 10');
+	await expect(other).toHaveAccessibleName(controlLabel);
+	const edit = async (key: string, startDate: string, dueDate: string, label: string) => {
+		const reply = page.waitForResponse(
+			(resp) => resp.request().method() === 'PUT' && resp.url() === MOCK_ORIGIN + '/api/tasks/' + target.id
+		);
+		await bar.press(key);
+		expect((await reply).status()).toBe(200);
+		expect(writes.at(-1)).toEqual({
+			id: target.id,
+			startDate,
+			dueDate,
+			organizationId: ids.organizationA,
+			tenantId: ids.tenantA
+		});
+		await expect(bar).toHaveAccessibleName(target.title + ' · ' + label);
+	};
+	await edit('Alt+ArrowRight', movedStart, movedEnd, 'Mar 9 – Mar 11');
+	await edit('Alt+Shift+ArrowLeft', movedStart, initialEnd, 'Mar 9 – Mar 10');
+	const listRead = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === MOCK_ORIGIN &&
+					url.pathname === '/api/tasks/team' &&
+					url.searchParams.get('where[teams][0]') === ids.teamA
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await listRead).response();
+	expect(response?.status()).toBe(200);
+	const { items } = await response!.json();
+	expect(items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: target.id, startDate: movedStart, dueDate: initialEnd }),
+			expect.objectContaining({ id: control.id, startDate: null, dueDate: initialEnd })
+		])
+	);
+	await expect(bar).toHaveAccessibleName(target.title + ' · Mar 9 – Mar 10');
+	await expect(other).toHaveAccessibleName(controlLabel);
+	expect(writes).toHaveLength(2);
 });
