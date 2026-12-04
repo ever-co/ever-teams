@@ -637,6 +637,68 @@ function consoleFindings(shield: Shield, armed: ArmedRefusal[] = []): string[] {
 
 /* ---------------------------------------------------------------------------------------- the list's search box */
 
+test.describe('Client project counts on a phone', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+	test('tapping a client card project count shows just that client’s projects', async ({ page, fixture }) => {
+		const alpha = SEED[0];
+		const beta = SEED[1];
+		const projectIds = [fixture.ids.project, '897a42c4-766d-452b-b94f-010720a6c494'];
+		const projectNames = ['Consulting review', 'Logistics delivery'];
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/organization-projects',
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const body = (await response.json()) as { items: Record<string, unknown>[] };
+				const base = body.items.find((item) => item.id === fixture.ids.project);
+				if (!base) throw new Error('Missing fixture project');
+				const items = [alpha, beta].map((client, index) => ({
+					...base,
+					id: projectIds[index],
+					status: 'open',
+					billing: null,
+					billingFlat: false,
+					budget: 0,
+					budgetType: 'hours',
+					projectUrl: null,
+					isArchived: false,
+					isActive: true,
+					name: projectNames[index],
+					organizationContactId: client.id,
+					organizationContact: { id: client.id, name: client.name }
+				}));
+				return route.fulfill({ response, json: { ...body, items, total: items.length } });
+			}
+		);
+		const store = await openClients(page, fixture, {
+			permissions: [P_VIEW, P_EDIT],
+			store: { ids: [alpha.id, beta.id] }
+		});
+		const cards = page.getByRole('tablist', { name: 'View' }).getByRole('tab', { name: 'Cards', exact: true });
+		await cards.tap();
+		const cardFor = (name: string) => page.getByRole('listitem').filter({ has: rowLink(page, name) });
+		const countFor = (name: string) => cardFor(name).getByRole('link', { name: '1 project', exact: true });
+		await expect(countFor(beta.name)).toHaveAttribute('href', '/projects?clients=' + beta.id);
+		const alphaCount = countFor(alpha.name);
+		await expect(alphaCount).toHaveAttribute('href', '/projects?clients=' + alpha.id);
+		await alphaCount.tap();
+		await expect(page).toHaveURL(
+			(url) => url.pathname === '/projects' && url.searchParams.get('clients') === alpha.id
+		);
+		const main = page.getByRole('main');
+		const visibleProject = main.locator(`a[href="/projects/${projectIds[0]}"]`);
+		await expect(visibleProject).toBeVisible();
+		await expect(visibleProject).toContainText(projectNames[0]);
+		await expect(visibleProject).toContainText(alpha.name);
+		await expect(main.locator('a[href="/projects/' + projectIds[1] + '"]')).toHaveCount(0);
+		await page.goBack();
+		await expect(page).toHaveURL((url) => url.pathname === '/clients');
+		await expect(cards).toHaveAttribute('aria-selected', 'true');
+		await expect(alphaCount).toBeVisible();
+		expect(store.calls.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))).toEqual([]);
+	});
+});
+
 test.describe('lane-c · the clients list search box (clients-toolbar.tsx, use-clients-list-state.ts:21, clients.ts:88-97)', () => {
 	test('C1 · a term narrows the list and asks the server nothing', async ({ page, fixture, shield }) => {
 		const ids = SEED.map((client) => client.id);
