@@ -907,6 +907,78 @@ test.describe('lane-a · the way to the task trash, and the drawer the Restore t
 
 	// ------------------------------------------------ 7. a restore the platform is still deciding
 
+	test('returning to trash after opening a restored task keeps only the untouched row', async ({ page, fixture }) => {
+		await turnTrashOn(page);
+
+		const restoredTask = taskOf(1, {
+			id: fixture.ids.task,
+			title: fixture.names.task,
+			deletedByUser: { name: 'probe-user' }
+		});
+		const untouchedTask = taskOf(2);
+
+		const served = await serveTaskTrash(page, { items: [restoredTask, untouchedTask] });
+		await signInAndVisit(page, fixture, TRASH_PAGE);
+		await expect(rows(page)).toHaveCount(2, { timeout: 20_000 });
+
+		await rows(page)
+			.filter({ hasText: fixture.names.task })
+			.getByRole('button', { name: T.RESTORE, exact: true })
+			.first()
+			.click();
+
+		const restoredToast = toastWith(page, filled('RESTORED', { title: fixture.names.task }));
+		await expect(restoredToast.getByRole('button', { name: T.OPEN, exact: true })).toHaveCount(1, {
+			timeout: 15_000
+		});
+
+		await restoredToast.getByRole('button', { name: T.OPEN, exact: true }).first().click();
+
+		const drawer = drawerOf(page);
+		await expect(drawer.getByText(fixture.names.task, { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+
+		const fullPage = drawer.getByRole('link', { name: EN.taskDrawer.OPEN_FULL_PAGE, exact: true });
+		await expect(fullPage).toHaveAttribute('href', `/task/${fixture.ids.task}`);
+		await fullPage.click({ timeout: 15_000 });
+		await expect(page).toHaveURL(new RegExp(`/task/${fixture.ids.task}$`), { timeout: 25_000 });
+
+		await expect(drawer, 'the drawer closed on leaving the trash page').toHaveCount(0, { timeout: 15_000 });
+
+		await page.goBack();
+		await expect(page).toHaveURL((url) => url.pathname === TRASH_PAGE);
+		await expect(rows(page)).toHaveCount(1);
+		await expect(rows(page)).toContainText(untouchedTask.title);
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const [read] = await Promise.all([
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					reloaded &&
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === TRASH_ROUTE
+				);
+			}),
+			page.reload()
+		]);
+		const response = await read.response();
+		if (!response) throw new Error('The reloaded trash list received no response');
+		expect(response.status()).toBe(200);
+		expect((await response.json()).items.map((item: ServedTask) => item.id)).toEqual([untouchedTask.id]);
+
+		await expect(rows(page)).toHaveCount(1, { timeout: 20_000 });
+		await expect
+			.poll(() => rowTexts(page), { timeout: 20_000 })
+			.toEqual([plainRow(untouchedTask.title, untouchedTask.deletedAt)]);
+
+		expect(served.countOf('PUT', writePath(restoredTask.id, 'recover'))).toBe(1);
+		expect(served.countOf('PUT', writePath(untouchedTask.id, 'recover'))).toBe(0);
+	});
+
 	test('7 · a restore held open: the row is busy while the write is recorded and unanswered, and only the row', async ({
 		page,
 		fixture,
