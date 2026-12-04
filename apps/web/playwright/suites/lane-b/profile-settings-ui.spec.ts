@@ -1026,6 +1026,79 @@ test('the first name: saved, left unchanged, refused empty, refused 400, refused
 	expect(String(harness.user().firstName)).toBe('Refactored');
 });
 
+test.describe('phone settings index first-name change', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+	test('a member can change a profile name through the phone settings index', async ({ app, fixture }) => {
+		const page = await app('/settings');
+		const harness = await serve(page, fixture, {});
+		await page.reload({ waitUntil: 'domcontentloaded' });
+
+		const savedFirstName = 'Mobile Saved';
+
+		const accountNav = page.getByRole('navigation', { name: message('settings.groups.account'), exact: true });
+		const profileLink = accountNav.locator('a[href="/settings/personal"]');
+
+		await expect(accountNav).toBeVisible();
+		await expect(profileLink).toHaveAttribute('href', '/settings/personal', { timeout: 15_000 });
+
+		await profileLink.tap({ timeout: 15_000 });
+
+		const editFirstName = page.getByRole('button', {
+			name: editFieldLabel('settings.profile.FIRST_NAME'),
+			exact: true
+		});
+		const firstName = page.getByLabel(message('settings.profile.FIRST_NAME'), { exact: true });
+
+		await expect(editFirstName).toBeVisible({ timeout: 20_000 });
+		await editFirstName.tap({ timeout: 15_000 });
+		await expect(firstName).toBeVisible();
+
+		await firstName.fill(savedFirstName);
+		await page.getByRole('button', { name: message('common.SAVE'), exact: true }).tap({ timeout: 15_000 });
+
+		const userId = String(harness.user().id);
+		const userPath = `/api/user/${userId}`;
+
+		await expect.poll(() => harness.writes().length, { timeout: 20_000 }).toBe(1);
+		expect(harness.writes()).toEqual([`PUT ${userPath}`]);
+		expect(harness.bodyOf('PUT', userPath)).toMatchObject({
+			id: userId,
+			firstName: savedFirstName
+		});
+
+		await expect(editFirstName).toBeVisible({ timeout: 20_000 });
+
+		await page.goBack();
+		await expect(accountNav).toBeVisible({ timeout: 20_000 });
+		await expect(profileLink).toHaveAttribute('href', '/settings/personal');
+
+		await profileLink.tap({ timeout: 15_000 });
+
+		const general = section(page, 'general');
+		await expect(general.getByText(savedFirstName, { exact: true })).toBeVisible({ timeout: 20_000 });
+
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const freshRead = page.waitForRequest(
+			(request) =>
+				reloaded &&
+				request.frame() === page.mainFrame() &&
+				request.method() === 'GET' &&
+				request.url().split('?')[0] === MOCK_ORIGIN + '/api/user/me'
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const answer = await (await freshRead).response();
+		expect(answer?.status()).toBe(200);
+		expect(await answer?.json()).toMatchObject({ id: userId, firstName: savedFirstName });
+
+		await expect(general.getByText(savedFirstName, { exact: true })).toBeVisible({ timeout: 20_000 });
+		expect(harness.writes()).toEqual([`PUT ${userPath}`]);
+	});
+});
+
 test('clearing an optional last name persists after reload and keeps the first name', async ({
 	app,
 	fixture,
