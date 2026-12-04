@@ -1,5 +1,80 @@
+import { reloadAndReadTimerStatus } from '../../timer-status';
 import { expect, test } from '../../fixtures';
 import { MOCK_ORIGIN } from '../../test-servers';
+
+test('starting a timer with notes', async ({ app, fixture, mock, page }) => {
+	const notes = `Notes for ${fixture.names.task}`;
+	const runId = 'c0d0a700-b133-4000-8000-000000000121';
+	const base = MOCK_ORIGIN + '/api/timesheet/timer/';
+	let savedNotes: string | undefined;
+	// The loopback timer tracks running state. Carry the accepted description on its matching time log.
+	await page.route(
+		(url) => url.origin + url.pathname === base + 'start',
+		async (route) => {
+			if (route.request().method() !== 'POST') return route.fallback();
+			const response = await route.fetch();
+			if (response.ok()) savedNotes = route.request().postDataJSON().description;
+			return route.fulfill({ response });
+		}
+	);
+	await page.route(
+		(url) => url.origin + url.pathname === base + 'status',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const status = await response.json();
+			if (status.running && status.lastLog?.id === runId && savedNotes !== undefined)
+				return route.fulfill({
+					response,
+					json: { ...status, lastLog: { ...status.lastLog, description: savedNotes } }
+				});
+			return route.fulfill({ response });
+		}
+	);
+	await app('/', { scenario: { manager: false, requirePlanToTrack: false, timerRunning: false, timerLogId: runId } });
+	await expect(page.getByRole('textbox', { name: 'What are you working on?' })).toHaveValue(fixture.names.task);
+
+	const timer = page.locator('[data-timer-surface]:visible');
+	await expect(timer.getByRole('button', { name: 'Start timer', exact: true })).toBeVisible();
+
+	await timer.getByRole('button', { name: 'Add timer notes', exact: true }).click();
+	const notesInput = page.getByRole('textbox', { name: 'Notes', exact: true });
+	await notesInput.fill(notes);
+	await notesInput.press('Escape');
+	await expect(notesInput).toBeHidden();
+
+	await timer.getByRole('button', { name: /(?:Add|Edit) timer notes/, exact: true }).click();
+	await expect(notesInput).toHaveValue(notes);
+
+	await notesInput.press('Escape');
+	const [start] = await Promise.all([
+		page.waitForResponse((r) => r.request().method() === 'POST' && r.url() === base + 'start'),
+		timer.getByRole('button', { name: 'Start timer', exact: true }).click()
+	]);
+	expect(start.ok()).toBe(true);
+	expect(start.request().postDataJSON()).toMatchObject({
+		description: notes,
+		taskId: fixture.ids.task,
+		organizationTeamId: fixture.ids.teamA,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+	await expect(timer.getByRole('button', { name: 'Stop timer', exact: true })).toBeVisible();
+	expect(await reloadAndReadTimerStatus(page)).toMatchObject({
+		running: true,
+		lastLog: { id: runId, description: notes }
+	});
+	await timer.getByRole('button', { name: 'Edit timer notes', exact: true }).click();
+	await expect(notesInput).toHaveValue(notes);
+	await notesInput.press('Escape');
+	const [stop] = await Promise.all([
+		page.waitForResponse((r) => r.request().method() === 'POST' && r.url() === base + 'stop'),
+		timer.getByRole('button', { name: 'Stop timer', exact: true }).click()
+	]);
+	expect(stop.ok()).toBe(true);
+	expect((await mock.calls('/api/timesheet/timer/start')).filter((req) => req.method === 'POST')).toHaveLength(1);
+	await expect(timer.getByRole('button', { name: 'Start timer', exact: true })).toBeVisible();
+});
 
 test('warns when stopping a run keeps the original notes', async ({ app, fixture, mock, page }) => {
 	const runId = 'c0d0a700-b133-4000-8000-000000000004';
