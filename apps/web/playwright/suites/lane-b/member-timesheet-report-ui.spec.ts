@@ -3138,4 +3138,144 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		report('reads after retry', api.reads(LOGS_PATH).length);
 		await expect(exportButton(page).first()).toBeEnabled();
 	});
+
+	test('bulk changing billing preserves an overlapping entry and updates the other day', async ({
+		page,
+		fixture
+	}) => {
+		const { ids } = fixture;
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const api = await serveTimesheetApi(page, state);
+		const refused = state.logs.find((log) => log.id === 'own-pending')!;
+		const allowed = state.logs.find((log) => log.id === 'own-draft')!;
+		const otherTitle = 'Published handover notes';
+		const start = Date.parse(String(refused.startedAt));
+		const protectedLog = {
+			...refused,
+			id: 'handover-notes',
+			taskId: 'handover-task',
+			task: { id: 'handover-task', title: otherTitle },
+			startedAt: new Date(start + 15 * 60_000).toISOString(),
+			stoppedAt: new Date(start + 30 * 60_000).toISOString(),
+			duration: 900
+		};
+		const expectedStored = (log: ServedLog, isBillable: boolean) => ({
+			id: log.id,
+			taskId: log.taskId,
+			startedAt: log.startedAt,
+			stoppedAt: log.stoppedAt,
+			isBillable
+		});
+		const expectedAfter = [
+			expectedStored(refused, true),
+			expectedStored(protectedLog, true),
+			expectedStored(allowed, false)
+		];
+		const checks: Array<{
+			employee: string | null;
+			organization: string | null;
+			ignored: string[];
+			start: string | null;
+			end: string | null;
+			overlaps: unknown[];
+		}> = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === CONFLICT_PATH,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const url = new URL(route.request().url()),
+					query = url.searchParams;
+				const ignored = queryValuesOf(url.search, 'ignoreId');
+				const from = query.get('startDate'),
+					to = query.get('endDate'),
+					employee = query.get('employeeId');
+				const overlaps = state.logs.filter(
+					(log) =>
+						log.employeeId === employee &&
+						!ignored.includes(String(log.id)) &&
+						Date.parse(String(log.startedAt)) < Date.parse(String(to)) &&
+						Date.parse(String(log.stoppedAt)) > Date.parse(String(from))
+				);
+				checks.push({
+					employee,
+					organization: query.get('organizationId'),
+					ignored,
+					start: from,
+					end: to,
+					overlaps: overlaps.map((log) => log.id)
+				});
+				return route.fulfill({ headers: CORS_HEADERS, json: overlaps });
+			}
+		);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		await rowCheckbox(page, fixture.names.task).click();
+		await rowCheckbox(page, 'Suite draft task').click();
+		await selectionBar(page).getByRole('button', { name: C.EDIT, exact: true }).click();
+		const dialog = await openDialog(page, copy(T.BULK_EDIT.TITLE, { count: 2 }));
+		await dialog.getByRole('tab', { name: TIMESHEET_PAGE.BILLABLE.NO, exact: true }).click();
+		state.logs.push(protectedLog);
+		const update = dialog.getByRole('button', { name: copy(T.BULK_EDIT.UPDATE, { count: 2 }), exact: true });
+		await clickDialogButton(page, update.first(), 'update selected billing');
+		await expect(page.getByText('1 entry updated, 1 not updated', { exact: true })).toBeVisible();
+		await expect(
+			page.getByText('1 entry overlaps other recorded time: saving it would remove that time.', { exact: true })
+		).toBeVisible();
+		expect(checks).toHaveLength(2);
+		for (const [log, overlaps] of [
+			[refused, [protectedLog.id]],
+			[allowed, []]
+		] as const) {
+			expect(checks).toContainEqual({
+				employee: ids.employee,
+				organization: ids.organizationA,
+				ignored: [log.id],
+				start: log.startedAt,
+				end: log.stoppedAt,
+				overlaps
+			});
+		}
+		expect(api.writes()).toEqual([
+			expect.objectContaining({
+				method: 'PUT',
+				path: LOGS_PATH + '/' + allowed.id,
+				body: {
+					startedAt: allowed.startedAt,
+					stoppedAt: allowed.stoppedAt,
+					employeeId: ids.employee,
+					isBillable: false,
+					tenantId: ids.tenantA,
+					organizationId: ids.organizationA
+				}
+			})
+		]);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const period = page.getByRole('group', { name: PERIOD.LABEL, exact: true });
+		await period.getByRole('button', { name: C.TODAY, exact: true }).click();
+		await page.getByRole('button', { name: new RegExp('^' + C.THIS_WEEK) }).click();
+		await expect(period.getByRole('button', { name: C.THIS_WEEK, exact: true })).toBeVisible();
+		const fresh = page.waitForRequest((req) => {
+			const url = new URL(req.url());
+			return (
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === week.from &&
+				url.searchParams.get('endDate') === week.to
+			);
+		});
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		const read = await (await fresh).response();
+		expect(read?.ok()).toBe(true);
+		const logs = await read!.json();
+		for (const record of expectedAfter) expect(logs).toContainEqual(expect.objectContaining(record));
+		await expect(rowOf(page, otherTitle)).toBeVisible();
+		await expect(rowOf(page, fixture.names.task)).toBeVisible();
+		await expect(rowOf(page, 'Suite draft task')).toBeVisible();
+		expect(api.writes()).toHaveLength(1);
+	});
 });
