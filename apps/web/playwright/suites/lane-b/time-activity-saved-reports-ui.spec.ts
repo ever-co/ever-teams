@@ -1939,6 +1939,75 @@ test('switching saved reports discards an unsaved grouping and restores each rep
 	expect(served.shapes().filter((shape) => !shape.startsWith('GET '))).toEqual([]);
 });
 
+test('opening another report during a save keeps that report selected', async ({ page, fixture }) => {
+	const other = reportOf('project-fortnight', 'Project fortnight', { periodRule: 'last14Days', grouping: 'project' });
+	const name = 'Saved monthly totals';
+	const served = await bootServed(page, fixture, { reports: [other] }, APP_REPORTS_PATH + '?period=lastMonth');
+	const { DATE, PROJECT } = EN.dashboard.timeActivity.grouping;
+	const expectOther = async () => {
+		await expect(page).toHaveURL((url) => url.searchParams.get('report') === other.id);
+		await expect(groupingTab(page, PROJECT)).toHaveAttribute('aria-selected', 'true');
+		await expect(periodGroup(page)).toContainText(C.LAST_TWO_WEEKS);
+	};
+	const timeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+	let releaseSave!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		releaseSave = resolve;
+	});
+	let pending = false;
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === REPORTS_ROUTE,
+		async (route) => {
+			if (route.request().method() === 'POST') {
+				pending = true;
+				await gate;
+			}
+			await route.fallback();
+		}
+	);
+	try {
+		await openSavePopover(page);
+		const field = nameField(page);
+		await field.fill(name);
+		await field.press('Enter');
+		await expect.poll(() => pending).toBe(true);
+		await closePopover(page);
+		await openReport(page, other.name);
+		await expectOther();
+	} finally {
+		releaseSave();
+	}
+	await expect(page.getByText(filled('SAVED', { name }), { exact: true }).first()).toBeVisible();
+	await expect
+		.poll(() => {
+			const calls = served.shapes();
+			const post = calls.indexOf(`POST ${REPORTS_ROUTE}`);
+			return post >= 0 && calls.slice(post + 1).some((call) => call.startsWith(`GET ${REPORTS_ROUTE}?`));
+		})
+		.toBe(true);
+	await expectOther();
+	expect(served.bodiesOf('POST', REPORTS_ROUTE)).toEqual([
+		{
+			name,
+			periodRule: 'lastMonth',
+			startDate: null,
+			endDate: null,
+			timeZone,
+			grouping: 'date',
+			filters: { teamIds: [], employeeIds: [], projectIds: [], taskIds: [], clientIds: [], billableOnly: false },
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		}
+	]);
+	const created = served.reports().find((report) => report.name === name);
+	expect(created).toBeDefined();
+	await openReport(page, name);
+	await expect(page).toHaveURL((url) => url.searchParams.get('report') === created?.id);
+	await expect(groupingTab(page, DATE)).toHaveAttribute('aria-selected', 'true');
+	await expect(periodGroup(page)).toContainText(C.LAST_MONTH);
+	expect(served.shapes().filter((shape) => !shape.startsWith('GET '))).toEqual([`POST ${REPORTS_ROUTE}`]);
+});
+
 test('23 reopening a saved report restores the updated Member grouping', async ({ page, fixture }) => {
 	const id = 'monthly-hours';
 	const name = 'Monthly hours';
