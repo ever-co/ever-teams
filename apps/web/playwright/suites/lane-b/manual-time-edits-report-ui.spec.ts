@@ -2472,6 +2472,49 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		expect(rows[0]).toContain(`,${before},${after},`);
 	});
 
+	test('exporting a project change labels its former private project in the CSV', async ({ page, fixture }) => {
+		const privateProjectId = 'project-client-x-redesign';
+		const row = historyRows(fixture)[1];
+		const change = {
+			...row,
+			entityId: 'suite-edited-1',
+			data: { employeeId: fixture.ids.teammateEmployee },
+			updatedFields: ['projectId'],
+			previousValues: [{ projectId: privateProjectId }],
+			updatedValues: [{ projectId: fixture.ids.project }],
+			previousEntities: [{ projectId: { id: privateProjectId, projectHidden: true } }],
+			updatedEntities: [{ projectId: { id: fixture.ids.project, name: 'Fixture Project' } }]
+		};
+
+		const project = { id: fixture.ids.project, name: 'Fixture Project' };
+		await serveChangedLogs(page, {
+			added: [],
+			edited: [{ ...editedLogs(fixture)[0], projectId: project.id, project }]
+		});
+		await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { raw: { items: [change], total: 1 } });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await openPreset(page, C.FILTER_LAST_7_DAYS);
+		await actionTab(page, M.EDITED).click();
+		await expectEntries(page, 1, 'Only the changed entry should be exported');
+		await expect(feedEntries(page)).toContainText(['Suite edited task']);
+		await exportButton(page).click();
+
+		const downloadEvent = page.waitForEvent('download');
+		await page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click();
+		const download = await downloadEvent;
+		const csv = readFileSync(await download.path(), 'utf8');
+
+		const lines = csv.trimEnd().split(/\r?\n/);
+		expect(lines).toHaveLength(2);
+		const headers = lines[0].split(',');
+		const columns = lines[1].split(',');
+		expect(columns[headers.indexOf(SHEET.COLUMNS.TASK)]).toBe('Suite edited task');
+		expect(columns[headers.indexOf(M.COLUMN_BEFORE)]).toBe(SHEET.COLUMNS.PROJECT + ' ' + C.PRIVATE_PROJECT);
+		expect(columns[headers.indexOf(M.COLUMN_AFTER)]).toBe(SHEET.COLUMNS.PROJECT + ' Fixture Project');
+		expect(csv).not.toContain(privateProjectId);
+	});
+
 	test('16 · exporting the Edited feed includes only its two matching entries', async ({ page, fixture }) => {
 		await serveChangedLogs(page, { added: addedLogs(fixture), edited: editedLogs(fixture) });
 		await serveDailyReport(page, dailyAnswer(fixture));
