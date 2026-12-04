@@ -303,7 +303,7 @@ const createButton = (page: Page): Locator => byRole(page, 'button', TEXT.newCli
 const menuTrigger = (page: Page): Locator => byRole(page, 'button', TEXT.actionsFor);
 
 /**
- * Opens the actions menu and returns its panel. Read, never used: no row is clicked, so nothing is written to the mock.
+ * Opens the client actions menu and returns its panel.
  */
 async function openActionsMenu(page: Page): Promise<Locator> {
 	const trigger = menuTrigger(page);
@@ -745,6 +745,55 @@ test.describe('lane-c · the client page of the same stubbed client (detail/page
 		const menu = await openActionsMenu(page);
 		await expectMenuRows(menu, [TEXT.copyLink]);
 		await page.keyboard.press('Escape');
+	});
+
+	test('opening a copied client link in a second tab shows the same client', async ({ context, page, fixture }) => {
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		const writes: string[] = [];
+		context.on('request', (request) => {
+			const url = new URL(request.url());
+			if (
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname.startsWith('/api/organization-contact') &&
+				['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+			)
+				writes.push(request.method() + ' ' + url.pathname);
+		});
+		await openClients(page, fixture, { permissions: [P_VIEW], withClient: true, path: detailPath });
+		await expect(byRole(page, 'link', CLIENT_NAME)).toBeVisible();
+		const menu = await openActionsMenu(page);
+		await menu.getByRole('menuitem', { name: TEXT.copyLink, exact: true }).click();
+		await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(APP_ORIGIN + detailPath);
+		const copied = await page.evaluate(() => navigator.clipboard.readText());
+		expect(copied).toBe(APP_ORIGIN + detailPath);
+		const reader = await context.newPage();
+		await stubClientsRead(reader, fixture);
+		const [response] = await Promise.all([
+			reader.waitForResponse(
+				(r) =>
+					r.request().method() === 'GET' &&
+					new URL(r.url()).origin === MOCK_API_ORIGIN &&
+					new URL(r.url()).pathname === READ_PATH
+			),
+			reader.goto(copied)
+		]);
+		expect(response.status()).toBe(200);
+		const params = new URL(response.url()).searchParams;
+		expect(params.get('where[organizationId]')).toBe(fixture.ids.organizationA);
+		expect(params.get('where[tenantId]')).toBe(fixture.ids.tenantA);
+		expect((await response.json()).items).toContainEqual(
+			expect.objectContaining({
+				id: CLIENT_ID,
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA,
+				name: CLIENT_NAME
+			})
+		);
+		await expect(reader).toHaveURL(copied);
+		await expect(byRole(reader, 'link', CLIENT_NAME)).toBeVisible();
+		await expect(byText(reader, TEXT.noNotes)).toBeVisible();
+		await expect(byRole(page, 'link', CLIENT_NAME)).toBeVisible();
+		expect(writes).toEqual([]);
 	});
 
 	test('F2 · ORG_CONTACT_VIEW + ORG_CONTACT_EDIT: the Edit button and the three pencils', async ({
