@@ -2,6 +2,43 @@ import { expect, test } from '../../fixtures';
 import { overrideRuntimeEnv } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
+test('restoring a hidden app shows it in the launcher with its former pin cleared', async ({ app, page }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_EVER_APP_LINKS: 'gauzy=' + MOCK_ORIGIN });
+	await app('/', { scenario: { manager: false } });
+	const launcher = page.getByRole('button', { name: 'App Launcher', exact: true });
+	const menu = page.getByRole('menu', { name: 'App Launcher', exact: true });
+	const manageLink = menu.getByRole('menuitem', { name: 'Manage apps', exact: true });
+	const settings = page.locator('#manage-apps');
+	const ever = settings.getByRole('list', { name: 'Ever apps', exact: true });
+	const pinned = settings.getByRole('list', { name: 'Pinned', exact: true });
+	const show = { name: 'Show Ever Gauzy', exact: true };
+	const pin = { name: 'Pin Ever Gauzy', exact: true };
+	await launcher.click();
+	await manageLink.click();
+	await ever.getByRole('checkbox', pin).click();
+	await expect(pinned.getByRole('checkbox', pin)).toBeChecked();
+	await pinned.getByRole('checkbox', show).click();
+	await expect(pinned.getByRole('checkbox', pin)).toHaveCount(0);
+	await expect(ever.getByRole('checkbox', show)).not.toBeChecked();
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await launcher.click();
+	await expect(manageLink).toBeVisible();
+	await expect(menu.getByText('Ever Gauzy', { exact: true })).toHaveCount(0);
+	await manageLink.click();
+	await expect(ever.getByRole('checkbox', show)).not.toBeChecked();
+	await ever.getByRole('checkbox', show).click();
+	await expect(ever.getByRole('checkbox', show)).toBeChecked();
+	await expect(ever.getByRole('checkbox', pin)).not.toBeChecked();
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await launcher.click();
+	const appItem = menu.getByRole('menuitem').filter({ has: page.getByText('Ever Gauzy', { exact: true }) });
+	const everItems = menu.getByRole('group', { name: 'Ever apps', exact: true }).getByRole('menuitem');
+	await expect(appItem.and(everItems)).toBeVisible();
+	await expect(appItem).toHaveCount(1);
+});
+
 test('a pinned custom app opens Work diary and stays removed after reload', async ({ app, page }) => {
 	await overrideRuntimeEnv(page, { NEXT_PUBLIC_EVER_APP_LINKS: 'gauzy=' + MOCK_ORIGIN });
 	await app('/', { scenario: { manager: false } });
