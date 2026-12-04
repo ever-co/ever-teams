@@ -1172,6 +1172,45 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 		expect(bodyShape(chat.lastPost()).messageTexts).toEqual([[question]]);
 	});
 
+	test('continuing an older assistant chat sends only that conversation and the new question', async ({
+		page,
+		fixture
+	}) => {
+		const chat = await serveChat(page);
+		await signInAndVisit(page, fixture, '/assistant');
+		await configureWithFakeKey(page);
+		const main = pageMain(page);
+		const send = async (question: string, answer: string) => {
+			chat.setScript({ kind: 'stream', deltas: [answer] });
+			await page.getByLabel(V.COMPOSER_LABEL).fill(question);
+			await main.getByRole('button', { name: V.SEND, exact: true }).click();
+			await expect(main.getByText(answer, { exact: true })).toBeVisible();
+		};
+		const original = 'How is the launch going?';
+		const initialAnswer = 'The schedule is ready.';
+		const unrelated = 'Where is the team meeting?';
+		const followUp = 'What is the next date?';
+		await send(original, initialAnswer);
+		const firstId = chat.lastPost()?.json?.id;
+		expect(firstId).toEqual(expect.any(String));
+		await page.getByRole('button', { name: V.NEW_CHAT, exact: true }).first().click();
+		await expect(main.getByText(V.EMPTY_TITLE, { exact: true })).toBeVisible();
+		await send(unrelated, 'The meeting is online.');
+		expect(chat.lastPost()?.json?.id).not.toBe(firstId);
+		await page.getByRole('button').filter({ hasText: unrelated }).click();
+		await page.getByRole('menuitem').filter({ hasText: original }).click();
+		await expect(main.getByText(initialAnswer, { exact: true })).toBeVisible();
+		await send(followUp, 'The review is Thursday.');
+		const last = chat.lastPost();
+		expect(chatCallCount(chat)).toBe(3);
+		expect(last?.json?.id).toBe(firstId);
+		expect(bodyShape(last)).toMatchObject({
+			messageRoles: ['user', 'assistant', 'user'],
+			messageTexts: [[original], [initialAnswer], [followUp]]
+		});
+		await expect(main.getByText(unrelated, { exact: true })).toHaveCount(0);
+	});
+
 	test('9. a reload: the configuration is kept, the conversation is only in Recent chats', async ({
 		page,
 		fixture,
