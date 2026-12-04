@@ -171,7 +171,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - The filter menu's other submenus: this file drives `Priority` only, after measuring that `Issue type`, `Epic`,
  *   `Size` and `Labels` are all there (`p6.log` S2). `Labels`/`Size` need values the served board already has, so
  *   they are reachable but not driven here.
- * - Selecting cards and the bulk `POST /api/tasks/bulk-update` path: unreachable on this lane (finding 4).
+ * - Card selection and bulk writes are exercised below with the saved-views flag enabled for those cases.
  * - `PATCH /api/task-statuses/reorder` (`task-status.service.ts:121-151`): this board never calls it
  *   (`use-kanban-lanes.ts:208-220` writes `order` per status instead).
  * - The keyboard layer (`X` select, `M`/`A`/`L`, `/` focus): it is pinned by unit tests
@@ -2004,12 +2004,7 @@ test("a team with no task statuses gets the board's own empty state instead of l
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
-test('undoing a partially accepted task update restores only the task that changed', async ({ page, fixture }) => {
-	const script = boardScript(fixture);
-	const [changed, untouched, refused] = script.tasks;
-	const [open, , review] = script.statuses;
-	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
-	const api = await serveBoard(page, script, fixture.ids.task);
+async function serveBulkStatusUpdates(page: Page, api: BoardApi, refusedId?: string) {
 	type Change = { taskStatusId: string };
 	type Bulk = { items?: Array<{ taskId: string; changes: Change }>; taskIds?: string[]; changes?: Change };
 	const requests: Bulk[] = [];
@@ -2024,7 +2019,7 @@ test('undoing a partially accepted task update restores only the task that chang
 			const results = items.map(({ taskId, changes }) => {
 				const task = api.tasks.find((row) => row.id === taskId);
 				const status = api.statuses.find((row) => row.id === changes?.taskStatusId);
-				if (!task || !status || taskId === refused.id)
+				if (!task || !status || taskId === refusedId)
 					return { taskId, ok: false, error: 'Task update refused' };
 				const previous = { taskStatusId: task.taskStatusId };
 				task.taskStatusId = status.id;
@@ -2039,6 +2034,16 @@ test('undoing a partially accepted task update restores only the task that chang
 			});
 		}
 	);
+	return requests;
+}
+
+test('undoing a partially accepted task update restores only the task that changed', async ({ page, fixture }) => {
+	const script = boardScript(fixture);
+	const [changed, untouched, refused] = script.tasks;
+	const [open, , review] = script.statuses;
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const requests = await serveBulkStatusUpdates(page, api, refused.id);
 	await signInAndVisit(page, fixture, '/team/tasks');
 	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
 	const statusOf = (id: string, name: string) =>
@@ -2094,4 +2099,51 @@ test('undoing a partially accepted task update restores only the task that chang
 	await expect(statusOf(refused.id, 'in progress')).toBeVisible();
 	expect(requests).toHaveLength(2);
 	expect(api.writes()).toEqual([]);
+});
+
+test('moving a range of board cards with Shift updates only the selected tasks', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const script = boardScript(fixture, { count: 9 });
+	script.tasks = script.tasks.filter((task) => script.statuses.some((status) => status.id === task.taskStatusId));
+	const open = script.statuses.find((status) => status.name === 'open')!;
+	const review = script.statuses.find((status) => status.name === 'code-review')!;
+	const expected = servedLaneIds(script, open.id);
+	expect(expected).toHaveLength(4);
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const requests = await serveBulkStatusUpdates(page, api);
+	await signInAndVisit(page, fixture, KANBAN_PATH);
+	await openLaneReady(page);
+	await expect.poll(() => cardIdsOf(page, laneLabel(open.name))).toEqual(expected);
+	const range = expected.slice(0, 3);
+	const checkbox = (id: string) =>
+		cardOf(page, id).getByRole('checkbox', {
+			name: `Select ${script.tasks.find((task) => task.id === id)!.title}`,
+			exact: true
+		});
+	await cardOf(page, range[0]).hover();
+	await checkbox(range[0]).click();
+	await cardOf(page, range[2]).hover();
+	await checkbox(range[2]).click({ modifiers: ['Shift'] });
+	for (const id of range) await expect(checkbox(id)).toBeChecked();
+	await expect(checkbox(expected[3])).not.toBeChecked();
+	await page.getByRole('toolbar').getByRole('button', { name: 'Status', exact: true }).click();
+	await page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(/^code review$/i) })
+		.click();
+	await expect.poll(() => requests.length).toBe(1);
+	expect(requests[0]).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		taskIds: expect.arrayContaining(range),
+		changes: { taskStatusId: review.id }
+	});
+	expect(requests[0].taskIds).toHaveLength(range.length);
+	await expect.poll(async () => (await cardIdsOf(page, laneLabel(review.name))).sort()).toEqual([...range].sort());
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(async () => (await cardIdsOf(page, laneLabel(review.name))).sort()).toEqual([...range].sort());
+	await expect.poll(() => cardIdsOf(page, laneLabel(open.name))).toEqual([expected[3]]);
+	expect(requests).toHaveLength(1);
+	expect(api.writesOf('PUT', TASKS_ROUTE + '/')).toHaveLength(0);
 });
