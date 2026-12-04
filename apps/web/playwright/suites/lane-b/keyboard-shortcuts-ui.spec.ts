@@ -47,6 +47,45 @@ function readPreferences(page: Page) {
 	});
 }
 
+test('a focused task row distinguishes the overdue shortcut from opening its own drawer', async ({
+	app,
+	page,
+	fixture
+}) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await serveShortcutPreferences(page);
+	await app('/team/tasks', { scenario: { manager: false } });
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const row = grid.locator('[role="row"][data-task-id="' + fixture.ids.task + '"]');
+	await expect(row).toContainText(fixture.names.task);
+	await row.focus();
+	await expect(row).toBeFocused();
+	await page.keyboard.press('g');
+	await page.keyboard.press('o');
+
+	await expect(page).toHaveURL(APP_ORIGIN + '/views/overdue');
+	await expect(page.getByRole('heading', { name: 'Overdue', exact: true })).toBeVisible();
+	await expect(page.getByText('Nothing of yours is overdue.', { exact: true })).toBeVisible();
+	const fullPage = page.getByRole('link', { name: 'Open full page', exact: true });
+	const drawer = page.getByRole('dialog').filter({ has: fullPage });
+	await expect(drawer).toBeHidden();
+
+	await page.goBack();
+	await expect(page).toHaveURL(APP_ORIGIN + '/team/tasks');
+	await expect(row).toContainText(fixture.names.task);
+	await expect(drawer).toBeHidden();
+	await row.focus();
+	await expect(row).toBeFocused();
+	await page.keyboard.press('o');
+
+	await expect(drawer).toBeVisible();
+	await expect(drawer.getByText(fixture.names.task, { exact: true })).toBeVisible();
+	await expect(drawer.getByRole('link', { name: 'Open full page', exact: true })).toHaveAttribute(
+		'href',
+		'/task/' + fixture.ids.task
+	);
+});
+
 test('a shortcut already used by Team tasks keeps both navigation commands working', async ({ app, page }) => {
 	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
 	const saved = { goTasks: 'b t' };
