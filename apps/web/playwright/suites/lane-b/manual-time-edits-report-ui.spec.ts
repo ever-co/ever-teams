@@ -2413,6 +2413,65 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		report('junk-history', { calls: history.length, entries: await entriesOf(feedEntries(page)) });
 	});
 
+	test('exporting a time correction across midnight', async ({ page, fixture }) => {
+		const history = {
+			...historyRows(fixture)[1],
+			previousValues: [{ stoppedAt: isoOf(at(-2, 23, 30)) }, { duration: 3600 }],
+			updatedValues: [{ stoppedAt: isoOf(at(-1, 0, 30)) }, { duration: 7200 }]
+		};
+		const log = servedLog({
+			id: history.entityId,
+			editedAt: history.createdAt,
+			employeeId: fixture.ids.employee,
+			startedAt: isoOf(at(-2, 22, 30)),
+			stoppedAt: isoOf(at(-1, 0, 30)),
+			duration: 7200,
+			logType: 'MANUAL',
+			isBillable: true,
+			taskId: fixture.ids.task,
+			task: { id: fixture.ids.task, title: fixture.names.task },
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+
+		await serveChangedLogs(page, { edited: [log] });
+		await serveDailyReport(page, []);
+		const reads = await serveHistory(page, { raw: { items: [history], total: 1 } });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await openPreset(page, C.FILTER_LAST_7_DAYS);
+		const period = lastSevenDaysPeriod();
+		await expect
+			.poll(() =>
+				reads.some(
+					(call) => call.params.startDate === isoOf(period.from) && call.params.endDate === isoOf(period.to)
+				)
+			)
+			.toBe(true);
+		await expectEntries(page, 1, 'the midnight-correction entry is the only entry');
+		await expect(feedEntries(page)).toContainText(fixture.names.task);
+		await expect(feedEntries(page).getByRole('button', { name: M.SHOW_HISTORY, exact: true })).toBeVisible();
+
+		await exportButton(page).click();
+		const downloadEvent = page.waitForEvent('download');
+		await page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click();
+		const download = await downloadEvent;
+		expect(download.suggestedFilename()).toBe(
+			`manual-time-edits-${localDayKeyOf(period.from)}-${localDayKeyOf(period.to)}.csv`
+		);
+		const rows = readFileSync(await download.path(), 'utf8')
+			.trimEnd()
+			.split(/\r?\n/)
+			.slice(1);
+
+		const before = `"${SHEET.COLUMNS.END} ${csvDateTimeOf(at(-2, 23, 30))}; ${SHEET.COLUMNS.DURATION} ${csvDurationOf(3600)}"`;
+		const after = `"${SHEET.COLUMNS.END} ${csvDateTimeOf(at(-1, 0, 30))}; ${SHEET.COLUMNS.DURATION} ${csvDurationOf(7200)}"`;
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toContain(
+			`,${fixture.names.user},${SHEET.NO_PROJECT},${fixture.names.task},22:30,00:30,${csvDurationOf(7200)},`
+		);
+		expect(rows[0]).toContain(`,${before},${after},`);
+	});
+
 	test('16 · exporting the Edited feed includes only its two matching entries', async ({ page, fixture }) => {
 		await serveChangedLogs(page, { added: addedLogs(fixture), edited: editedLogs(fixture) });
 		await serveDailyReport(page, dailyAnswer(fixture));
