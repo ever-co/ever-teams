@@ -2,6 +2,43 @@ import { expect, test } from '../../fixtures';
 import { stubNextAuthSession } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
+test('opening About from product updates returns to the task list with the sheet closed', async ({
+	app,
+	page,
+	fixture
+}) => {
+	await app('/team/tasks');
+
+	const task = page.locator(`[data-task-id="${fixture.ids.task}"]`);
+	await expect(task).toContainText(fixture.names.task);
+
+	const trigger = page.getByRole('button', { name: "What's new" });
+	await trigger.focus();
+	await page.keyboard.press('Enter');
+
+	const drawer = page.getByRole('dialog', { name: "What's new" });
+	await expect(drawer).toBeVisible();
+
+	const about = drawer.getByRole('link', { name: /^About/ });
+	await expect(about).toHaveAttribute('href', '/about');
+	for (let i = 0; i < 6 && !(await about.evaluate((link) => link === document.activeElement)); i++) {
+		await page.keyboard.press('Tab');
+	}
+	await expect(about).toBeFocused();
+	await page.keyboard.press('Enter');
+
+	await expect(page).toHaveURL((url) => url.pathname === '/about');
+	await expect(drawer).toBeHidden();
+
+	await expect(page.getByRole('heading', { name: 'Version details', level: 2 })).toBeVisible();
+
+	await page.goBack();
+	await expect(page).toHaveURL((url) => url.pathname === '/team/tasks');
+
+	await expect(task).toBeVisible();
+	await expect(drawer).toBeHidden();
+});
+
 test('retrying product updates in the open panel marks the recovered update as seen', async ({ app, page }) => {
 	const entry = {
 		id: 'diary-update',
