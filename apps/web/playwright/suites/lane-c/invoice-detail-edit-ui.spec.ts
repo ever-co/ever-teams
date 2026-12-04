@@ -982,6 +982,63 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 
 	// ------------------------------------------------------------------- 6 · marking an invoice paid, then back to unpaid
 
+	test('resending a paid invoice to a corrected address preserves its paid balance', async ({ page, fixture }) => {
+		const invoice = servedInvoice({ status: 'FULLY_PAID', alreadyPaid: TOTAL, amountDue: 0 });
+		const store = await serveInvoices(page, { invoice });
+		const correctedEmail = 'billing-copy@example.test';
+		const emailPath = '/invoices/email/' + encodeURIComponent(correctedEmail);
+		await signInAndVisit(page, fixture, INVOICES_PATH + '/' + INVOICE_ID, { scenario: FULL_SET });
+		await expect(standingBadge(page)).toHaveText(T.status.FULLY_PAID);
+		await openMenu(page);
+		await menuItem(page, T.actions.SEND_AGAIN).click();
+		const dialog = openDialog(page);
+		await expect(dialog.getByRole('listitem')).toHaveText([T.send.ATTACHED]);
+		const recipient = fieldInput(page, T.send.RECIPIENT);
+		await expect(recipient).toHaveValue(CLIENT_EMAIL);
+		await recipient.fill(correctedEmail);
+		const beforeConfirm = store.calls.length;
+		await dialog.getByRole('button', { name: T.send.CONFIRM, exact: true }).click();
+		await expect(dialog).toHaveCount(0);
+		await expect(
+			page
+				.getByText(filled(T.send.SENT, { number: String(SERVED_NUMBER), email: correctedEmail }), {
+					exact: true
+				})
+				.first()
+		).toBeVisible();
+		const sinceConfirm = store.calls.slice(beforeConfirm);
+		expect(sinceConfirm[0]).toMatchObject({ method: 'GET', path: DETAIL_READ_PATH });
+		expect(store.shapeBefore('PUT', emailPath)).toBe('GET ' + DETAIL_READ_PATH);
+		const expected = [
+			{
+				method: 'PUT',
+				path: emailPath,
+				query: '',
+				body: {
+					params: {
+						invoiceNumber: SERVED_NUMBER,
+						invoiceId: INVOICE_ID,
+						isEstimate: false,
+						organizationId: ORG_ID,
+						tenantId: TENANT_ID
+					},
+					tenantId: TENANT_ID,
+					organizationId: ORG_ID
+				}
+			}
+		];
+		expect(store.writesOf()).toEqual(expected);
+		await page.reload();
+		await expect(standingBadge(page)).toHaveText(T.status.FULLY_PAID);
+		await expect.poll(() => totalsPairs(page)).toEqual(paperPairs(TOTAL, 0));
+		expect(store.stored()).toMatchObject({
+			status: 'FULLY_PAID',
+			alreadyPaid: TOTAL,
+			amountDue: 0
+		});
+		expect(store.writesOf()).toEqual(expected);
+	});
+
 	test('6 · Mark as paid then Mark as unpaid: each action body under the version the guard read returned, and the standing after each', async ({
 		page,
 		fixture,
