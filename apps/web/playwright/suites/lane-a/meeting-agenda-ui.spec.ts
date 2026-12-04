@@ -1,3 +1,4 @@
+import { text as readText } from 'node:stream/consumers';
 import { expect, test, type Page } from '../../fixtures';
 import { signInAndVisit } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
@@ -98,6 +99,44 @@ test('distinguishes hosted meetings from invitations on the same agenda', async 
 
 	await expect(ownCard).toHaveCount(1);
 	await expect(guestCard).toHaveCount(1);
+	expect(writes).toEqual([]);
+});
+
+// cspell:ignore DTEND DTSTART VCALENDAR VEVENT
+test('an invited attendee downloads the meeting from their agenda', async ({ page, fixture }) => {
+	const writes = await serveAgenda(page);
+	await signInAndVisit(page, fixture, '/meet', { requireShell: false });
+	const guestCard = page.getByTestId('scheduled-meeting').filter({ hasText: GUEST_TITLE });
+	await expect(guestCard.getByText('Invited', { exact: true })).toBeVisible();
+	await expect(guestCard.getByText('Host: ' + GUEST_HOST, { exact: true })).toBeVisible();
+	await expect(page.getByTestId('scheduled-meeting').filter({ hasText: OWN_TITLE })).toBeVisible();
+	const actions = guestCard.getByRole('button', { name: `Actions for ${GUEST_TITLE}`, exact: true });
+	await actions.press('Enter');
+	const exportItem = page.getByRole('menuitem', { name: 'Add to calendar', exact: true });
+	const [download] = await Promise.all([page.waitForEvent('download'), exportItem.click()]);
+	expect(download.suggestedFilename()).toBe('Guest-Agenda-Meeting.ics');
+	const stream = await download.createReadStream();
+	if (!stream) throw new Error('No calendar download');
+	const lines = (await readText(stream))
+		.replace(/\r\n[ \t]/g, '')
+		.trimEnd()
+		.split('\r\n');
+	expect(lines.filter((line) => line === 'BEGIN:VEVENT')).toHaveLength(1);
+	expect(lines).toEqual(
+		expect.arrayContaining([
+			'BEGIN:VCALENDAR',
+			'BEGIN:VEVENT',
+			`UID:${guestMeeting.id}@ever-teams`,
+			`SUMMARY:${GUEST_TITLE}`,
+			'DTSTART:20270115T160000Z',
+			'DTEND:20270115T170000Z',
+			`URL:${guestMeeting.location}`,
+			'END:VEVENT',
+			'END:VCALENDAR'
+		])
+	);
+	expect(lines).not.toContain(`UID:${ownMeeting.id}@ever-teams`);
+	await expect(guestCard).toBeVisible();
 	expect(writes).toEqual([]);
 });
 
