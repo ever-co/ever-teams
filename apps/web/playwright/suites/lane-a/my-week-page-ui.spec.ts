@@ -791,6 +791,81 @@ test('the week with served logs: the summary, the day totals, the project shares
 	expect(shield.pageErrors()).toEqual([]);
 });
 
+test('switching to last week keeps the current totals until the other week arrives', async ({ page, fixture }) => {
+	const lastWeek = localWeek(-1);
+	const previousLog = logOf(fixture, {
+		id: 'last-week-log',
+		taskId: 'last-week-task',
+		taskTitle: 'Last week entry',
+		date: dayOf(lastWeek, 2, 9),
+		seconds: 5 * HOUR
+	});
+	const currentLog = logOf(fixture, {
+		id: 'current-week-log',
+		taskId: fixture.ids.task,
+		taskTitle: fixture.names.task,
+		date: dayOf(localWeek(0), 0, 9),
+		seconds: 2 * HOUR
+	});
+
+	const served = await serveMyWeek(page, { logs: [currentLog, previousLog] });
+	const lastWeekParams = widenedOf(lastWeek);
+
+	let releaseLastWeek = () => {};
+	const heldLastWeek = new Promise<void>((resolve) => {
+		releaseLastWeek = resolve;
+	});
+
+	const matchesLastWeek = (url: URL) =>
+		url.origin === new URL(MOCK_ORIGIN).origin &&
+		url.pathname === LOGS_PATH &&
+		url.searchParams.get('startDate') === lastWeekParams.startDate &&
+		url.searchParams.get('endDate') === lastWeekParams.endDate &&
+		url.searchParams.get('employeeIds[0]') === fixture.ids.employee;
+	await page.route(matchesLastWeek, async (route) => {
+		if (route.request().method() !== 'GET') return route.fallback();
+
+		await heldLastWeek;
+		await route.fallback();
+	});
+
+	await signInAndVisit(page, fixture, PAGE);
+
+	const recent = recentOf(page);
+	const titles = recent.getByRole('link');
+	const lastWeekTab = tabOf(page, EN.common.LAST_WEEK);
+	const figure = weekFigureOf(page);
+	const total = summaryOf(page).locator('p > [aria-hidden="true"]');
+
+	await expect(figure).toHaveText(EN.dashboard.myWeek.TRACKED_THIS_WEEK);
+	await expect(total).toHaveText(durationOf(2 * HOUR));
+	await expect(titles).toHaveText([fixture.names.task]);
+
+	try {
+		await Promise.all([
+			page.waitForRequest((request) => request.method() === 'GET' && matchesLastWeek(new URL(request.url()))),
+			lastWeekTab.click()
+		]);
+		await expect(lastWeekTab).toHaveAttribute('aria-selected', 'true');
+		await expect(figure).toHaveText(EN.dashboard.myWeek.TRACKED_THIS_WEEK);
+		await expect(total).toHaveText(durationOf(2 * HOUR));
+		await expect(titles).toHaveText([fixture.names.task]);
+	} finally {
+		releaseLastWeek();
+	}
+
+	await expect(figure).toHaveText(EN.dashboard.myWeek.TRACKED_LAST_WEEK);
+	await expect(total).toHaveText(durationOf(5 * HOUR));
+	await expect(titles).toHaveText(['Last week entry']);
+
+	expect(served.weekReads().map((read) => read.params)).toContainEqual(
+		expect.objectContaining({
+			...lastWeekParams,
+			'employeeIds[0]': fixture.ids.employee
+		})
+	);
+});
+
 test('the period switch: the range each choice reads, what each one prints, and that goals belong to this week', async ({
 	page,
 	fixture,
