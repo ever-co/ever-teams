@@ -148,7 +148,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * (`suites/lane-a/chat-list-unreads-threads-ui.spec.ts`); attachments and the files pane; the `send-task-to-chat` dialog
  * (`send-task-to-chat-dialog.tsx`); the keyboard shortcuts and the command palette (including the palette's
  * `?new=message` request, `chat-page.tsx:108-129`); the category sections (this file serves no categories); the task
- * card's own status / priority / assignee menus (they write `PATCH /chat/messages/<id>/tasks/<id>`, out of this brief);
+ * card's status and priority menus (the assignee case below exercises the shared PATCH route);
  * `CHAT_GROUP_MAX_MEMBERS`'s cap (50 people would have to be served to reach it); and the task card's own read of a task
  * the team's list does not hold (`use-chat-task-card.ts:81-94` — this file points every card at `fixture.ids.task`, which
  * the team's list holds).
@@ -1839,5 +1839,104 @@ test.describe('lane-a chat dialogs', () => {
 		expect(served.writesFrom(beforeRetry)).toEqual([]);
 		// The refused reads this test armed, excused by their own lines (their count is not pinned, retries vary).
 		expect(consoleFindings(shield, [armedHttpError('GET', '/chat/conversations', 500)])).toEqual([]);
+	});
+
+	test('assigning a teammate from a chat task card keeps the original assignee after reload', async ({
+		page,
+		fixture
+	}) => {
+		const { ids, names } = fixture;
+		const script = servedStore(fixture);
+		const message = script.messages.find((item) => item.id === MSG_TASK)!;
+		message.taskReferences = [{ messageId: MSG_TASK, taskId: ids.task, kind: 'created' }];
+		await serveChat(page, script);
+		const taskPath = '/api/tasks/' + ids.task;
+		const teamTasks = '/api/tasks/team';
+		const editPath = '/api/chat/messages/' + MSG_TASK + '/tasks/' + ids.task;
+		type Employee = { id: string; fullName: string };
+		type TaskWithMembers = { id: string; members: Employee[] };
+		let directory: Employee[] = [];
+		let savedIds: string[] | undefined;
+		const writes: unknown[] = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === editPath,
+			async (route) => {
+				const request = route.request();
+				if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (request.method() !== 'PATCH') return route.fallback();
+				const body = request.postDataJSON();
+				writes.push(body);
+				savedIds = body.assigneeEmployeeIds;
+				return route.fulfill({ headers: CORS_HEADERS, json: { task: { id: ids.task }, events: [] } });
+			}
+		);
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [taskPath, teamTasks].includes(url.pathname),
+			async (route) => {
+				if (route.request().method() !== 'GET' || !savedIds) return route.fallback();
+				const members = savedIds
+					.map((id) => directory.find((employee) => employee.id === id))
+					.filter((employee): employee is Employee => !!employee);
+				const response = await route.fetch();
+				const data = await response.json();
+				const applyMembers = (task: TaskWithMembers) => (task.id === ids.task ? { ...task, members } : task);
+				const json =
+					new URL(route.request().url()).pathname === teamTasks
+						? { ...data, items: data.items.map(applyMembers) }
+						: applyMembers(data);
+				return route.fulfill({ response, json });
+			}
+		);
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const teamResponse = await page.request.get(MOCK_API_ORIGIN + '/api/organization-team/' + ids.teamA);
+		expect(teamResponse.ok()).toBe(true);
+		const team = (await teamResponse.json()) as { members: { employee: Employee }[] };
+		directory = team.members.map((member) => member.employee);
+		const card = rowOf(page, MSG_TASK).locator(`[data-task-id="${ids.task}"]`);
+		const trigger = card.getByRole('button', { name: new RegExp('^' + T.TASK_ASSIGNEES + ':') });
+		await expect(trigger).toHaveAccessibleName(T.TASK_ASSIGNEES + ': ' + names.user);
+		await trigger.click();
+		const menu = page.getByRole('listbox');
+		const option = (name: string) =>
+			menu.getByRole('option').filter({ has: page.getByText(name, { exact: true }) });
+		await expect(option(names.user)).toHaveAttribute('aria-selected', 'true');
+		await expect(option(names.teammate)).toHaveAttribute('aria-selected', 'false');
+		const changed = page.waitForResponse(
+			(response) => response.url() === MOCK_API_ORIGIN + editPath && response.request().method() === 'PATCH'
+		);
+		await option(names.teammate).click();
+		expect((await changed).ok()).toBe(true);
+		const expected = {
+			assigneeEmployeeIds: [ids.employee, ids.teammateEmployee],
+			tenantId: ids.tenantA,
+			organizationId: ids.organizationA
+		};
+		expect(writes).toEqual([expected]);
+		const reloadedRead = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === teamTasks &&
+						url.searchParams.get('where[teams][0]') === ids.teamA
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await reloadedRead).response();
+		expect(response?.ok()).toBe(true);
+		const { items } = (await response!.json()) as { items: TaskWithMembers[] };
+		expect(items.find((task) => task.id === ids.task)?.members.map((member) => member.id)).toEqual(
+			expected.assigneeEmployeeIds
+		);
+		await expect(trigger).toHaveAccessibleName(T.TASK_ASSIGNEES + ': ' + names.user + ', ' + names.teammate);
+		await trigger.click();
+		await expect(option(names.user)).toHaveAttribute('aria-selected', 'true');
+		await expect(option(names.teammate)).toHaveAttribute('aria-selected', 'true');
+		expect(writes).toEqual([expected]);
 	});
 });
