@@ -344,6 +344,78 @@ test('the invitation count sentence and the failed-invitations warning follow th
  * 3 · each card and the call to action is a link to the page it names (`workspace-welcome-page.tsx:70-84`, `:90-92`),
  * and clicking one leaves the person on that page — measured landing points in `-p5.log`.
  */
+test('inviting a teammate from the welcome warning adds them to pending invitations', async ({
+	app,
+	fixture,
+	page
+}) => {
+	const email = 'welcome.teammate@example.test';
+	const headers = { ...MOCK_CORS_HEADERS, 'access-control-allow-origin': APP_ORIGIN };
+	const writes: Record<string, unknown>[] = [];
+	const pending: { id: string; email: string; status: string; createdAt: string }[] = [];
+	let reads = 0;
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && ['/api/invite', '/api/invite/emails'].includes(url.pathname),
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+			if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/invite/emails') {
+				const body = request.postDataJSON();
+				writes.push(body);
+				for (const address of body.emailIds)
+					pending.push({
+						id: fixture.ids.invite,
+						email: address,
+						status: 'INVITED',
+						createdAt: new Date().toISOString()
+					});
+				return route.fulfill({ status: 201, headers, json: { items: pending, total: pending.length } });
+			}
+			if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/invite') {
+				reads++;
+				return route.fulfill({ status: 200, headers, json: { items: pending, total: pending.length } });
+			}
+			return route.fallback();
+		}
+	);
+	await app(`${WELCOME_PATH}?invited=0&invitesFailed=1`, { scenario: { manager: true } });
+	await expect(invitesFailedNotice(page)).toHaveText(T.WELCOME_INVITES_FAILED);
+	const card = page.getByRole('list', { name: T.STEPS }).locator('a[href="/settings/team/members"]');
+	await card.click();
+	await expect(page.getByRole('heading', { level: 1, name: EN.settings.entries.members.TITLE })).toBeVisible();
+	const pendingSection = page.getByRole('region', { name: 'Pending invitations', exact: true });
+	await pendingSection.getByRole('button', { name: 'Invite', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	const field = dialog.getByLabel('Email addresses');
+	await field.fill(email);
+	await field.press('Enter');
+	const send = dialog.getByRole('button', { name: 'Invite', exact: true });
+	await expect(send).toHaveAttribute('aria-busy', 'false');
+	const [reply] = await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.url() === MOCK_API_ORIGIN + '/api/invite/emails' && response.request().method() === 'POST'
+		),
+		send.click()
+	]);
+	expect(reply.status()).toBe(201);
+	await expect(dialog).toHaveCount(0);
+	expect(writes).toEqual([
+		expect.objectContaining({
+			emailIds: [email],
+			teamIds: [fixture.ids.teamA],
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			inviteType: 'TEAM'
+		})
+	]);
+	const beforeReload = reads;
+	await page.reload();
+	await expect(pendingSection.getByRole('listitem').filter({ hasText: email })).toBeVisible();
+	expect(reads).toBeGreaterThan(beforeReload);
+	expect(writes).toHaveLength(1);
+});
+
 test('each step card and the call to action take the person to the page they name', async ({
 	app,
 	fixture,
