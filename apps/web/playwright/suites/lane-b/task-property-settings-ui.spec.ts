@@ -3,6 +3,7 @@ import { join } from 'node:path';
 
 import { expect, test, type MockControl, type Page, type Shield, type StubRequest } from '../../fixtures';
 import { APP_ORIGIN, hardVisit, signInWithFixture, type BootstrapFixture } from '../../helpers';
+import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
  * Settings › Team › Priorities / Sizes / Versions / Issue types: what a team manager sees on those four pages and
@@ -1804,4 +1805,87 @@ test.describe('lane-b · a write the API refuses', () => {
 			).toEqual([]);
 		});
 	}
+});
+
+test('a changed priority name survives the earlier duplicate refusal and saves after retry', async ({
+	page,
+	fixture
+}) => {
+	const spec = KINDS.priority,
+		copy = copyOf(spec);
+	const first = 'Field audit',
+		second = 'Release review';
+	const harness = await serveTaskPropertyList(page, spec, fixture, servedRows(fixture, PRIORITY_ROWS), {
+		POST: {
+			status: 409,
+			body: { statusCode: 409, code: 'UNIQUE_CONSTRAINT_VIOLATION', message: 'taken', details: { field: 'name' } }
+		}
+	});
+	const path = '/api/' + spec.api;
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === path,
+		async (route) => {
+			if (route.request().method() === 'POST') await gate;
+			return route.fallback();
+		}
+	);
+	await openPropertyPage(page, fixture, spec.path);
+	const name = editorInput(page, copy.namePlaceholder),
+		save = editorSaveButton(page, copy.namePlaceholder, copy.add);
+	await page.locator('[data-add-row="all"]').click();
+	await name.fill(first);
+	try {
+		const sent = page.waitForRequest(
+			(req) =>
+				req.method() === 'POST' &&
+				new URL(req.url()).origin === MOCK_ORIGIN &&
+				new URL(req.url()).pathname === path
+		);
+		await save.click();
+		const request = await sent;
+		expect(request.postDataJSON()).toMatchObject({ name: first, organizationTeamId: fixture.ids.teamA });
+		await expect(save).toBeDisabled();
+		await name.fill(second);
+		release();
+		const response = await request.response();
+		expect(response?.status()).toBe(409);
+		await expect(toastOf(page, LOCALE.toasts.REASONS.NAME_TAKEN!)).toBeVisible();
+		await expect(save).toBeEnabled();
+		await expect(name).toHaveValue(second);
+		await expect(name).not.toHaveAttribute('aria-invalid', 'true');
+		await expect(editorOf(page, copy.namePlaceholder).getByText(copy.nameTaken, { exact: true })).toHaveCount(0);
+	} finally {
+		release();
+	}
+	delete harness.arm.POST;
+	const accepted = page.waitForResponse(
+		(res) =>
+			res.request().method() === 'POST' &&
+			new URL(res.url()).origin === MOCK_ORIGIN &&
+			new URL(res.url()).pathname === path
+	);
+	await save.click();
+	const response = await accepted;
+	expect(response.status()).toBe(201);
+	const created = await response.json();
+	expect(created).toMatchObject({ name: second, organizationTeamId: fixture.ids.teamA });
+	const row = page.locator(`[data-property-row="${created.id}"] span.min-w-0`);
+	await expect(row).toHaveText(second);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(row).toHaveText(second);
+	await expect(page.locator('[data-property-row]').getByText(first, { exact: true })).toHaveCount(0);
+	expect(harness.posts.map((call) => call.body)).toEqual(
+		[first, second].map((name) =>
+			expect.objectContaining({
+				name,
+				organizationTeamId: fixture.ids.teamA,
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA
+			})
+		)
+	);
 });
