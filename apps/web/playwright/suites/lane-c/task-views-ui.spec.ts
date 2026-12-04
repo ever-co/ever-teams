@@ -177,14 +177,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *
  * ## What this file does not cover
  *
- * - **Manual order, and the whole `PUT /task-views/<id>/order` path** (`task-views.service.ts:79-83`, the move queue
- *   and its single rebase after a 409 in `use-task-view-actions.ts:156-295`). Unreachable on this lane, measured:
- *   the views index has no reorder command at all (`use-saved-view-list-commands.ts:33,52,72` are rename, share,
- *   delete); the task list's row menu needs `canReorder` (`core/hooks/tasks/use-team-tasks-view.ts:242`:
- *   `manualOrder !== undefined && settings.ordering === 'manual'`) **and** a group of at least two tasks
- *   (`team-tasks-page.tsx:287,292`), and the mock lists exactly one task for the team
- *   (`mock-gauzy-server.mjs:677-678`). Stubbing `/api/tasks/team` with two tasks did not take over the mock's own
- *   handler (`probe-3.log` Q8), and the served views carry `manualOrder: null`.
+ * - Concurrent order edits and the single rebase after a 409 in `use-task-view-actions.ts`.
  * - **`/team/tasks`' bulk toolbar** (`POST /tasks/bulk-update`, `task-views.service.ts:116-117`) — out of this brief;
  *   only its route is stubbed here so a stray call cannot land on the mock's catch-all.
  * - **The Next.js proxy of these routes** (`app/api/task-views/route.ts`, `app/api/task-views/[id]/route.ts`,
@@ -388,7 +381,13 @@ async function serveTaskViews(page: Page, initial: ServedScript): Promise<TaskVi
 			const found = store.views.find((view) => view.id === id);
 			if (sub === 'order' && method === 'PUT') {
 				if (initial.orderRefusal) return answerRefusal(initial.orderRefusal);
-				const ordered = { ...found, ...bodyOf(), version: (found?.version ?? 0) + 1 } as ServedView;
+				if (!found) return answer(404, { statusCode: 404, message: 'Not Found' });
+				const { taskIds, expectedVersion } = bodyOf();
+				if (!Array.isArray(taskIds) || !taskIds.every((taskId) => typeof taskId === 'string'))
+					return answer(400, { message: 'Expected a list of task IDs' });
+				if (expectedVersion !== undefined && expectedVersion !== found.version)
+					return answer(409, { code: 'TASK_VIEW_VERSION_CONFLICT', message: 'View version changed', view: found });
+				const ordered = { ...found, manualOrder: [...new Set<string>(taskIds)], version: found.version + 1 };
 				store.views = store.views.map((view) => (view.id === id ? ordered : view));
 				return answer(200, ordered);
 			}
@@ -484,6 +483,28 @@ const viewOf = (
 	updatedAt: dayIso(-5),
 	...overrides
 });
+
+async function serveTwoTeamTasks(page: Page, fixture: BootstrapFixture) {
+	const otherId = 'c1100000-0000-4000-8000-000000000045';
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/tasks/team',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const list = await response.json();
+			const task = list.items.find((item: { id: string }) => item.id === fixture.ids.task);
+			if (!task) throw new Error('The active team task is missing');
+			const other = { ...task, id: otherId, title: 'Fixture review task', number: 2, taskNumber: 'FIA-2' };
+			return route.fulfill({ response, json: { ...list, items: [task, other], total: 2 } });
+		}
+	);
+	const rowIds = () =>
+		page
+			.getByRole('grid')
+			.locator('[data-task-id]')
+			.evaluateAll((rows) => rows.map((row) => row.getAttribute('data-task-id')));
+	return { otherId, rowIds };
+}
 
 const taskOf = (
 	fixture: BootstrapFixture,
@@ -1140,12 +1161,84 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 
 	// ---------------------------------------------------------------- 8. a view that cannot open here
 
+	test('moving task rows to the top and bottom saves the order only in the current view', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const { otherId, rowIds } = await serveTwoTeamTasks(page, fixture);
+		const original = [fixture.ids.task, otherId];
+		const reversed = [otherId, fixture.ids.task];
+		const personal = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000073', 'My task order', {
+			version: 3,
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, ordering: 'manual' },
+			manualOrder: original
+		});
+		const control = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000074', 'Team review order', {
+			visibility: 'shared',
+			displayOptions: personal.displayOptions,
+			manualOrder: reversed
+		});
+		const initialControl = structuredClone(control);
+		const served = await serveTaskViews(page, { views: [personal, control] });
+		await signInAndVisit(page, fixture, '/views/' + personal.id);
+		const heading = page.getByRole('heading', { name: personal.name, level: 1 });
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(original);
+
+		const detail = VIEWS_ROUTE + '/' + personal.id;
+		const orderPath = detail + '/order';
+		const move = async (label: string, expectedOrder: string[], expectedVersion: number) => {
+			const row = page.getByRole('grid').locator(`[data-task-id="${otherId}"]`);
+			await row.getByText('Fixture review task', { exact: true }).click({ button: 'right' });
+			const [save] = await Promise.all([
+				page.waitForResponse(
+					(response) =>
+						response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + orderPath
+				),
+				page.getByRole('menuitem', { name: label, exact: true }).click()
+			]);
+			expect(save.status()).toBe(200);
+			expect(save.request().postDataJSON()).toEqual({
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA,
+				taskIds: expectedOrder,
+				expectedVersion
+			});
+			const persisted = { id: personal.id, manualOrder: expectedOrder, version: expectedVersion + 1 };
+			expect(await save.json()).toMatchObject(persisted);
+			await expect.poll(rowIds).toEqual(expectedOrder);
+			const [read] = await Promise.all([
+				page.waitForResponse((response) => {
+					const url = new URL(response.url());
+					return (
+						response.request().method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === detail
+					);
+				}),
+				page.reload()
+			]);
+			expect(read.ok()).toBe(true);
+			expect(await read.json()).toMatchObject(persisted);
+			await expect(heading).toBeVisible();
+			await expect.poll(rowIds).toEqual(expectedOrder);
+		};
+		await move('Move to top', reversed, 3);
+		await move('Move to bottom', original, 4);
+		expect(served.calls.filter((call) => call.method !== 'GET').map((call) => [call.method, call.path])).toEqual([
+			['PUT', orderPath],
+			['PUT', orderPath]
+		]);
+		expect(served.items.find((view) => view.id === control.id)).toEqual(initialControl);
+	});
+
 	test('Save as opens a personal copy with the shared view definition and manual task order', async ({
 		page,
 		fixture
 	}) => {
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
-		const otherId = 'c1100000-0000-4000-8000-000000000045';
+		const { otherId, rowIds } = await serveTwoTeamTasks(page, fixture);
 		const source = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000054', 'Shared triage', {
 			visibility: 'shared',
 			version: 3,
@@ -1156,23 +1249,6 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 		});
 		const original = structuredClone(source);
 		const served = await serveTaskViews(page, { views: [source] });
-		await page.route(
-			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/tasks/team',
-			async (route) => {
-				if (route.request().method() !== 'GET') return route.fallback();
-				const response = await route.fetch();
-				const list = await response.json();
-				const task = list.items.find((item: { id: string }) => item.id === fixture.ids.task);
-				if (!task) throw new Error('The active team task is missing');
-				const other = { ...task, id: otherId, title: 'Fixture review task', number: 2, taskNumber: 'FIA-2' };
-				return route.fulfill({ response, json: { ...list, items: [task, other], total: 2 } });
-			}
-		);
-		const rowIds = () =>
-			page
-				.getByRole('grid')
-				.locator('[data-task-id]')
-				.evaluateAll((rows) => rows.map((row) => row.getAttribute('data-task-id')));
 		await signInAndVisit(page, fixture, '/views/' + source.id);
 		await expect(page.getByRole('heading', { name: source.name, level: 1 })).toBeVisible();
 		await expect.poll(rowIds).toEqual(original.manualOrder);
