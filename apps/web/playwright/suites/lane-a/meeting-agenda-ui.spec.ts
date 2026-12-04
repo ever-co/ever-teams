@@ -24,7 +24,7 @@ const guestMeeting = {
 	host: { name: GUEST_HOST }
 };
 
-async function serveAgenda(page: Page) {
+async function serveAgenda(page: Page, hosted = [ownMeeting]) {
 	await page.clock.setFixedTime(new Date('2027-01-15T10:00:00Z'));
 	const root = '/api/employee-appointment';
 	const invited = root + '/invited';
@@ -52,13 +52,68 @@ async function serveAgenda(page: Page) {
 			if (req.method() !== 'GET') return route.fallback();
 			const json =
 				new URL(req.url()).pathname === invited
-					? [ownMeeting, guestMeeting]
-					: { items: [ownMeeting], total: 1 };
+					? [...hosted, guestMeeting]
+					: { items: hosted, total: hosted.length };
 			return route.fulfill({ headers, json });
 		}
 	);
 	return writes;
 }
+
+test('deleting a hosted meeting leaves the other invitation on the agenda', async ({ page, fixture }) => {
+	const root = '/api/employee-appointment';
+	const ownList = [ownMeeting];
+	const deletedIds: string[] = [];
+	const headers = {
+		'access-control-allow-origin': APP_ORIGIN,
+		'access-control-allow-credentials': 'true',
+		'access-control-allow-methods': 'GET, DELETE, OPTIONS',
+		'access-control-allow-headers': 'authorization,content-type,tenant-id,organization-id,organization-team-id'
+	};
+
+	const writes = await serveAgenda(page, ownList);
+
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname.startsWith(root),
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+			if (request.method() !== 'DELETE') return route.fallback();
+
+			const id = new URL(request.url()).pathname.split('/').pop() ?? '';
+			deletedIds.push(id);
+
+			if (id === ownMeeting.id) {
+				ownList.length = 0;
+			}
+
+			return route.fulfill({ headers, json: { success: true } });
+		}
+	);
+
+	await signInAndVisit(page, fixture, '/meet', { requireShell: false });
+
+	const ownCard = page.getByTestId('scheduled-meeting').filter({ hasText: OWN_TITLE });
+	const guestCard = page.getByTestId('scheduled-meeting').filter({ hasText: GUEST_TITLE });
+
+	await expect(ownCard).toHaveCount(1);
+	await expect(guestCard).toHaveCount(1);
+
+	await ownCard.getByRole('button', { name: `Actions for ${OWN_TITLE}`, exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+	await page.getByRole('button', { name: 'Cancel meeting', exact: true }).click();
+
+	await expect.poll(() => deletedIds).toEqual([ownMeeting.id]);
+	await expect(ownCard).toHaveCount(0);
+	await expect(guestCard).toBeVisible();
+
+	await page.reload();
+
+	await expect(page.getByTestId('scheduled-meeting')).toHaveCount(1);
+	await expect(ownCard).toHaveCount(0);
+	await expect(guestCard.getByText('Invited', { exact: true })).toBeVisible();
+	expect(writes).toEqual(['DELETE']);
+});
 
 test('distinguishes hosted meetings from invitations on the same agenda', async ({ page, fixture }) => {
 	const writes = await serveAgenda(page);
