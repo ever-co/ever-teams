@@ -1121,6 +1121,53 @@ test.describe('lane-c · the page tree on the Docs home (docs-tree.tsx, use-docs
 		expect(body).not.toHaveProperty('organizationTeamId');
 	});
 
+	test('using End in the document tree opens the last root page with the keyboard', async ({ page, fixture }) => {
+		const requests = docsRequestsSeen(page, '/docs');
+		const siblingHref = `/docs/${SIBLING_ID}`;
+
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true });
+		const parent = treeRow(page, PARENT_ID);
+		const child = treeRow(page, CHILD_ID);
+		const sibling = treeRow(page, SIBLING_ID);
+		const item = treeItem(page, PARENT_ID);
+
+		await expect(parent).toBeVisible();
+		await expect(sibling).toHaveCount(1);
+		await expect(sibling).toHaveAttribute('href', siblingHref);
+		await expect(item).toHaveAttribute('aria-expanded', 'false');
+		await expect(child).toHaveCount(0);
+
+		await parent.focus();
+		await page.keyboard.press('ArrowRight');
+		await expect(item).toHaveAttribute('aria-expanded', 'true');
+		await expect(child).toBeVisible();
+		await expect(parent).toBeFocused();
+
+		await page.keyboard.press('ArrowRight');
+		await expect(child).toBeFocused();
+
+		await page.keyboard.press('End');
+		await expect(sibling).toBeFocused();
+
+		await page.keyboard.press('Home');
+		await expect(parent).toBeFocused();
+
+		await page.keyboard.press('End');
+		await expect(sibling).toBeFocused();
+
+		const beforeOpen = requests.length;
+		await page.keyboard.press('Enter');
+
+		await expect(page).toHaveURL(`${APP_ORIGIN}${siblingHref}`);
+		await expect(titleField(page).first()).toHaveValue(NAMES[SIBLING_ID]);
+		await expect(breadcrumb(page).locator('li[aria-current="page"]')).toHaveText(NAMES[SIBLING_ID]);
+
+		expect(requests.slice(beforeOpen)).toContainEqual(
+			expect.objectContaining({ method: 'GET', path: `${DOCS_BASE}/${SIBLING_ID}` })
+		);
+		expect(requests.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toEqual([]);
+	});
+
 	test('the document tree supports keyboard navigation to a nested page', async ({ page, fixture }) => {
 		const requests = docsRequestsSeen(page, '/docs');
 		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true });
