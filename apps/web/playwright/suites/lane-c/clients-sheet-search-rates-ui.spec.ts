@@ -94,8 +94,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   from the store, never typed a second time.
  * - Permissions are asked for through `scenario.extraPermissions` (`playwright/helpers.ts:69-82`): `ORG_CONTACT_VIEW` (the
  *   read), `ORG_CONTACT_EDIT` (the pencils and the form), `ORG_CONTACT_DELETE` (the archive row) — the keys
- *   `core/lib/utils/clients.ts:7-11` checks. No invoice permission is asked for anywhere, so the invoices / schedule
- *   sections are never mounted (`suites/lane-c/clients-access-ui.spec.ts:44-57` measured the same).
+ *   `core/lib/utils/clients.ts:7-11` checks. The client invoice history case grants INVOICES_VIEW. The other cases omit invoice permissions and the associated sections (`suites/lane-c/clients-access-ui.spec.ts:44-57` measured the same).
  *
  * ## What the runs measured, in the order the assertions now read it
  *
@@ -848,6 +847,98 @@ test.describe('lane-c · the clients list search box (clients-toolbar.tsx, use-c
 /* -------------------------------------------------------------------------- the record sheet's Previous / Next */
 
 test.describe('lane-c · the record sheet steps the list as it is shown (use-client-peek.ts, client-sheet.tsx, record-sheet.tsx)', () => {
+	test('filtering an open client record finds its older overdue invoice', async ({ page, fixture }) => {
+		const client = seedOf('cs-beta');
+		const other = seedOf('cs-alpha');
+		const entry = (id: string, invoiceNumber: number, paid: boolean, contact = client) => ({
+			id,
+			invoiceNumber,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			status: paid ? 'FULLY_PAID' : 'SENT',
+			invoiceDate: paid ? '2021-02-01' : '2021-01-01',
+			dueDate: '2021-03-01',
+			updatedAt: '2021-03-01T10:00:00Z',
+			toContactId: contact.id,
+			toContact: { id: contact.id, name: contact.name, primaryEmail: contact.primaryEmail },
+			currency: 'USD',
+			totalValue: 125,
+			amountDue: paid ? 0 : 125,
+			alreadyPaid: paid ? 125 : 0,
+			isEstimate: false,
+			isArchived: false,
+			invoiceItems: []
+		});
+		const paid = Array.from({ length: 5 }, (_, i) => entry('paid-' + i, 4105 - i, true));
+		const target = entry('prior-statement', 4015, false);
+		const control = entry('another-statement', 4016, false, other);
+		const invoices = [...paid, target, control];
+		const list = '/api/invoices/pagination';
+		const detail = '/api/invoices/' + target.id;
+		const reads: string[] = [];
+		const writes: string[] = [];
+		page.on('request', (req) => {
+			const url = new URL(req.url());
+			if (
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname.startsWith('/api/invoices') &&
+				['PUT', 'POST', 'PATCH', 'DELETE'].includes(req.method())
+			)
+				writes.push(req.method() + ' ' + url.pathname);
+		});
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [list, detail].includes(url.pathname),
+			async (route) => {
+				const req = route.request(),
+					url = new URL(req.url());
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() !== 'GET') return route.fallback();
+				if (url.pathname === detail) return route.fulfill({ headers: CORS_HEADERS, json: target });
+				const clientId = url.searchParams.get('where[toContactId]');
+				const rows = clientId ? invoices.filter((invoice) => invoice.toContactId === clientId) : invoices;
+				if (clientId) reads.push(clientId);
+				return route.fulfill({ headers: CORS_HEADERS, json: { items: rows, total: rows.length } });
+			}
+		);
+		await openClients(page, fixture, {
+			permissions: [P_VIEW, 'INVOICES_VIEW'],
+			store: { ids: [client.id, other.id] }
+		});
+		await rowLink(page, client.name).click();
+		await sheetOf(page, client.id).getByRole('link', { name: TEXT.openFullPage, exact: true }).click();
+		await expect(page).toHaveURL(new RegExp(pageHrefOf(client.id) + '$'));
+		const tabs = page.getByRole('tablist', { name: 'Invoices to show' });
+		await expect(tabs).toBeVisible();
+		const links = page.locator('li a[href^="/invoices/"]');
+		await expect
+			.poll(() => links.evaluateAll((rows) => rows.map((row) => row.getAttribute('href'))))
+			.toEqual(paid.map((invoice) => '/invoices/' + invoice.id));
+		const chosen = page.locator('a[href="/invoices/' + target.id + '"]');
+		await expect(chosen).toHaveCount(0);
+		const overdue = tabs.getByRole('tab', { name: /Overdue/ });
+		await overdue.click();
+		await expect(overdue).toHaveAttribute('aria-selected', 'true');
+		await expect(links).toHaveCount(1);
+		await expect(chosen).toContainText('4015');
+		await expect(page.locator('a[href="/invoices/' + control.id + '"]')).toHaveCount(0);
+		const [result] = await Promise.all([
+			page.waitForResponse((resp) => {
+				const url = new URL(resp.url());
+				return url.origin === MOCK_API_ORIGIN && url.pathname === detail && resp.request().method() === 'GET';
+			}),
+			chosen.click()
+		]);
+		expect(result.ok()).toBe(true);
+		expect(await result.json()).toMatchObject({ id: target.id, toContactId: client.id, invoiceNumber: 4015 });
+		await expect(page.getByRole('heading', { name: 'Invoice 4015', level: 1 })).toBeVisible();
+		await expect(page.getByRole('link', { name: client.name, exact: true }).first()).toHaveAttribute(
+			'href',
+			pageHrefOf(client.id)
+		);
+		expect(reads).toContain(client.id);
+		expect(writes).toEqual([]);
+	});
+
 	test('N1 · forward and back step the served order and send nothing', async ({ page, fixture, shield }) => {
 		const ids = SEED.map((client) => client.id);
 		const store = await openClients(page, fixture, { permissions: [P_VIEW, P_EDIT], store: { ids } });
