@@ -302,12 +302,11 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * MEASURE line. Every place one is checked compares the shown link for containment or prefix and reports a boolean or a
  * length only; `grep -c` of each served token value in this file's run logs is 0. The `#token=` fragment shape is
  * pinned by `core/lib/utils/dashboards/saved-report.test.ts:190-210`, and the public page a token opens is pinned by
- * `suites/lane-a/public-link-pages-ui.spec.ts` — this file never opens one.
+ * `suites/lane-a/public-link-pages-ui.spec.ts` — the owner-to-reader case here follows its clipboard link in a fresh browser context.
  *
  * ## What this file does not cover
  *
- * - The report itself (figures, filters, export) — `suites/lane-a/time-activity-report-ui.spec.ts`; the public page a
- *   share link opens (`/shared-report#token=…`) — `suites/lane-a/public-link-pages-ui.spec.ts`; who may open the report
+ * - The report itself (figures, filters, export) — `suites/lane-a/time-activity-report-ui.spec.ts`; the public report's full rendering matrix — `suites/lane-a/public-link-pages-ui.spec.ts`; who may open the report
  *   page at all — `suites/lane-b/reports-gate-by-role-ui.spec.ts`.
  * - The proxy half (`app/api/saved-reports/**`, `core/services/server/saved-report-proxy.ts`): this lane's browser
  *   never calls it (above), so its 401/403/pass-through rules stay with the api suites.
@@ -1181,6 +1180,89 @@ test('7 deleting: the question, a cancel that sends nothing, a confirm that send
 	await expect(reportRow(page, 'Drop me')).toHaveCount(0);
 	await closeMenu(page);
 	expect(consoleFindings(shield)).toEqual([]);
+});
+
+test('turning off a copied report link closes the report on the next visit', async ({ page, browser, fixture }) => {
+	const id = 'client-summary';
+	const name = 'Monthly client summary';
+	const served = await bootServed(page, fixture, { reports: [reportOf(id, name)] });
+	await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+	await openReport(page, name);
+	await openSharePopover(page);
+	const panel = sharePanel(page);
+	await panel.getByRole('button', { name: T.TURN_ON, exact: true }).click();
+	await expect(linkField(page)).toBeVisible();
+	const token = served.tokenOf(id);
+	expect(Boolean(token)).toBe(true);
+	const shown = await linkField(page).inputValue();
+	await panel.getByRole('button', { name: T.COPY, exact: true }).click();
+	await expect
+		.poll(() => page.evaluate(() => navigator.clipboard.readText()).then((text) => text === shown))
+		.toBe(true);
+	const copied = await page.evaluate(() => navigator.clipboard.readText());
+	expect(copied === APP_ORIGIN + '/shared-report#token=' + token).toBe(true);
+
+	const publicPath = '/api/public/saved-reports/' + encodeURIComponent(String(token));
+	const payload = {
+		name,
+		kind: 'TIME_AND_ACTIVITY',
+		grouping: 'project',
+		includeAmounts: false,
+		period: { rule: 'lastMonth', startDate: '2026-10-01', endDate: '2026-10-31', timeZone: 'UTC' },
+		generatedAt: '2026-11-14T10:00:00Z',
+		days: [],
+		totals: { duration: 0 }
+	};
+	const reader = await browser.newContext({ locale: 'en-US' });
+	const responses: number[] = [];
+	try {
+		await reader.route('**/*', async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (url.origin !== APP_ORIGIN && url.origin !== MOCK_API_ORIGIN) return route.abort();
+			if (url.origin !== MOCK_API_ORIGIN || url.pathname !== publicPath) return route.continue();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() !== 'GET') return route.fallback();
+			const active =
+				served.tokenOf(id) === token && served.reports().some((report) => report.id === id && report.isShared);
+			return route.fulfill({
+				status: active ? 200 : 404,
+				headers: CORS_HEADERS,
+				json: active ? payload : { message: 'Link is closed' }
+			});
+		});
+		reader.on('response', (response) => {
+			if (response.request().method() === 'GET' && response.url() === MOCK_API_ORIGIN + publicPath)
+				responses.push(response.status());
+		});
+		const first = await reader.newPage();
+		await first.goto(copied, { waitUntil: 'domcontentloaded' });
+		await expect(first.getByRole('heading', { name, level: 1 })).toBeVisible();
+		await expect(first.getByText('Read only', { exact: true })).toBeVisible();
+		const [withdrawn] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'DELETE' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === served.sharePathOf(id)
+				);
+			}),
+			panel.getByRole('button', { name: T.TURN_OFF, exact: true }).click()
+		]);
+		expect(withdrawn.status()).toBe(204);
+		await expect(panel.getByText(T.LINK_OFF, { exact: true })).toBeVisible();
+		const next = await reader.newPage();
+		await next.goto(copied, { waitUntil: 'domcontentloaded' });
+		await expect(next.getByText('This link no longer works', { exact: true })).toBeVisible();
+		await expect(next.getByRole('heading', { name, level: 1 })).toHaveCount(0);
+		expect(responses).toEqual([200, 404]);
+		const path = served.sharePathOf(id);
+		expect(served.bodiesOf('POST', path)).toEqual([{ expiresAt: null }]);
+		expect(served.countOf('DELETE', path)).toBe(1);
+	} finally {
+		await reader.close();
+	}
 });
 
 test('8 turning a link on: the panel at rest, the POST body, the link shown, the copy control', async ({
