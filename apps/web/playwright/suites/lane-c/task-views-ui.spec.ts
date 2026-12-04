@@ -177,7 +177,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *
  * ## What this file does not cover
  *
- * - Concurrent order edits and the single rebase after a 409 in `use-task-view-actions.ts`.
+ * - A second version conflict after retrying a concurrent order edit.
  * - **`/team/tasks`' bulk toolbar** (`POST /tasks/bulk-update`, `task-views.service.ts:116-117`) — out of this brief;
  *   only its route is stubbed here so a stray call cannot land on the mock's catch-all.
  * - **The Next.js proxy of these routes** (`app/api/task-views/route.ts`, `app/api/task-views/[id]/route.ts`,
@@ -1235,6 +1235,88 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 			['PUT', orderPath]
 		]);
 		expect(served.items.find((view) => view.id === control.id)).toEqual(initialControl);
+	});
+
+	test('a task move preserves a concurrent edit to the shared view order', async ({ page, fixture }) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const { otherId, rowIds } = await serveTwoTeamTasks(page, fixture);
+		const original = [fixture.ids.task, otherId];
+		const moved = [otherId, fixture.ids.task];
+		const unlistedId = 'c1100000-0000-4000-8000-000000000046';
+		const concurrentOrder = [unlistedId, ...original];
+		const mergedOrder = [unlistedId, ...moved];
+		const view = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000075', 'Shared triage order', {
+			visibility: 'shared',
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, ordering: 'manual' },
+			manualOrder: original,
+			version: 3
+		});
+		const served = await serveTaskViews(page, { views: [view] });
+		const detailPath = served.pathOf(view.id);
+		const orderPath = detailPath + '/order';
+		// Another member's save reaches the store just before it handles this browser's first move.
+		await page.route(MOCK_API_ORIGIN + orderPath, async (route) => {
+			if (route.request().method() === 'PUT' && view.version === 3) {
+				view.manualOrder = concurrentOrder;
+				view.version = 4;
+			}
+			await route.fallback();
+		});
+		await signInAndVisit(page, fixture, '/views/' + view.id);
+		const heading = page.getByRole('heading', { level: 1, name: view.name, exact: true });
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(original);
+
+		const row = page.getByRole('grid').locator(`[data-task-id="${otherId}"]`);
+		await row.getByText('Fixture review task', { exact: true }).click({ button: 'right' });
+		const orderResponse = (status: number) =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'PUT' &&
+					response.url() === MOCK_API_ORIGIN + orderPath &&
+					response.status() === status
+			);
+		const [conflict, saved] = await Promise.all([
+			orderResponse(409),
+			orderResponse(200),
+			page.getByRole('menuitem', { name: 'Move to top', exact: true }).click()
+		]);
+		expect(await conflict.json()).toMatchObject({
+			code: 'TASK_VIEW_VERSION_CONFLICT',
+			view: { id: view.id, manualOrder: concurrentOrder, version: 4 }
+		});
+		const persisted = { id: view.id, manualOrder: mergedOrder, version: 5 };
+		expect(await saved.json()).toMatchObject(persisted);
+		await expect.poll(rowIds).toEqual(moved);
+
+		const [read] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === detailPath
+				);
+			}),
+			page.reload()
+		]);
+		expect(read.ok()).toBe(true);
+		expect(await read.json()).toMatchObject(persisted);
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(moved);
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		expect(
+			served.calls
+				.filter((call) => call.method !== 'GET')
+				.map((call) => ({
+					method: call.method,
+					path: call.path,
+					body: JSON.parse(String(call.body))
+				}))
+		).toEqual([
+			{ method: 'PUT', path: orderPath, body: { ...scope, expectedVersion: 3, taskIds: moved } },
+			{ method: 'PUT', path: orderPath, body: { ...scope, expectedVersion: 4, taskIds: mergedOrder } }
+		]);
 	});
 
 	test('Save as opens a personal copy with the shared view definition and manual task order', async ({
