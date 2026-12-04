@@ -153,6 +153,95 @@ async function reloadProjectLists(page: Page) {
 	return lists;
 }
 
+test('retrying the client list loads an existing client after a failed contacts pagination request', async ({
+	page,
+	fixture
+}) => {
+	const existing = { id: '036840fd-fcc2-4c1c-899c-8a31821f233f', name: 'Acme West', contactType: 'CLIENT' };
+	const projectName = 'Retryable brochure';
+	const { writes, scopedPost } = await installProjectComposerApi(page, fixture, [existing]);
+
+	let allowClientList = false;
+	const headers = { ...CORS, 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === contactsPath + '/pagination',
+		async (route) => {
+			const request = route.request();
+			if (request.method() !== 'GET') return route.fallback();
+			if (!allowClientList) {
+				return route.fulfill({ status: 503, headers });
+			}
+			return route.fallback();
+		}
+	);
+
+	await signInAndVisit(page, fixture, '/projects', {
+		scenario: { extraPermissions: ['ORG_CONTACT_ADD', 'ORG_CONTACT_VIEW', 'ORG_PROJECT_ADD'] }
+	});
+
+	const main = page.getByRole('main');
+	await main.getByRole('button', { name: 'Create project', exact: true }).click();
+
+	const dialog = page.getByRole('dialog');
+	await dialog.getByRole('textbox', { name: 'Project title', exact: true }).fill(projectName);
+
+	const submit = dialog.getByRole('button', { name: 'Create project', exact: true });
+	const addClient = dialog.getByRole('button', { name: 'Add client', exact: true });
+	const searchClients = page.getByRole('combobox', { name: 'Search clients', exact: true });
+
+	await addClient.click();
+	await searchClients.fill(existing.name);
+
+	await expect(page.getByRole('button', { name: `Create client “${existing.name}”`, exact: true })).toHaveCount(0);
+
+	const retry = page.getByRole('button', { name: 'Try again', exact: true });
+	await expect(retry).toBeVisible();
+
+	allowClientList = true;
+	const [recovered] = await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.request().method() === 'GET' &&
+				new URL(response.url()).pathname === contactsPath + '/pagination' &&
+				response.ok()
+		),
+		retry.click()
+	]);
+	expect((await recovered.json()).items).toContainEqual(existing);
+	await addClient.click();
+	await searchClients.fill(existing.name);
+
+	const clientOption = page.getByRole('option').filter({ has: page.getByText(existing.name, { exact: true }) });
+	await expect(clientOption).toBeVisible();
+	await clientOption.click();
+
+	await expect(
+		dialog.getByRole('button', { name: 'Change client', exact: true }).getByText(existing.name, { exact: true })
+	).toBeVisible();
+	await expect(submit).toBeEnabled();
+
+	const [request] = await Promise.all([scopedPost(projectsPath), submit.click()]);
+	expect((await request.response())?.status()).toBe(201);
+	expect(request.postDataJSON()).toMatchObject({
+		name: projectName,
+		organizationContactId: existing.id,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	});
+	await expect(dialog).toBeHidden();
+	const [projects, clients] = await reloadProjectLists(page);
+	expect(projects).toContainEqual(
+		expect.objectContaining({ id: projectId, name: projectName, organizationContactId: existing.id })
+	);
+	expect(clients).toContainEqual(expect.objectContaining(existing));
+	const projectLink = main.getByRole('link', { name: projectName, exact: true });
+	await expect(projectLink).toHaveAttribute('href', '/projects/' + projectId);
+	await expect(
+		projectLink.locator('..').getByText(existing.name, { exact: true }).filter({ visible: true })
+	).toBeVisible();
+	expect(writes.map((write) => write.path)).toEqual([projectsPath]);
+});
+
 test('creating a cost budget uses the workspace currency', async ({ page, fixture }) => {
 	const projectName = 'Spring brochure';
 	const { writes, scopedPost } = await installProjectComposerApi(page, fixture);
