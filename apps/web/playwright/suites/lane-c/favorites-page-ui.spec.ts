@@ -1218,6 +1218,69 @@ test.describe('favorites page UI (lane-c)', () => {
 		expect(shield.pageErrors()).toEqual([]);
 	});
 
+	test('retrying a refused chat star read brings back the starred conversation', async ({ page, fixture }) => {
+		await setFavoriteFeatures(page, { docs: false, chat: true });
+		const served = await serveFavorites(page, {
+			favorites: [],
+			projects: [],
+			pages: [],
+			otherTasks: [],
+			conversations: [chatRow(CHAT_A, NAME_CHAT_A)],
+			states: [chatState(CHAT_A, true)]
+		});
+		const statesUrl = MOCK_ORIGIN + '/api/chat/states';
+		let retryStarted = false;
+		let allowRecovery!: () => void;
+		const recovered = new Promise<void>((resolve) => {
+			allowRecovery = resolve;
+		});
+		await page.route(
+			(url) => url.origin + url.pathname === statesUrl,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				if (!retryStarted)
+					return route.fulfill({
+						status: 503,
+						headers: CORS_HEADERS,
+						json: { message: 'Chat states temporarily unavailable' }
+					});
+				await recovered;
+				return route.fallback();
+			}
+		);
+		const read = (status: number) =>
+			page.waitForResponse(
+				(r) => r.request().method() === 'GET' && r.url().split('?')[0] === statesUrl && r.status() === status
+			);
+		await Promise.all([read(503), signInAndVisit(page, fixture, '/favorites')]);
+		const banner = page.getByText(T.LOAD_FAILED, { exact: true });
+		await expect(banner).toBeVisible();
+		const empty = page.getByRole('heading', { name: T.EMPTY_TITLE, exact: true });
+		await expect(empty).toHaveCount(0);
+		expect(served.callsOf('GET', '/api/favorite/employee').length).toBeGreaterThan(0);
+		const link = section(page, T.kinds.CHAT).getByRole('link', { name: NAME_CHAT_A });
+		await expect(link).toHaveCount(0);
+		const retry = page.getByRole('button', { name: T.RETRY });
+		await retry.focus();
+		await expect(retry).toBeFocused();
+		retryStarted = true;
+		const response = read(200);
+		try {
+			await page.keyboard.press('Enter');
+		} finally {
+			allowRecovery();
+		}
+		const restored = await response;
+		expect((await restored.json()).states).toEqual([
+			expect.objectContaining({ conversationId: CHAT_A, isFavorite: true })
+		]);
+		await expect(link).toBeVisible();
+		await expect(link).toHaveAttribute('href', '/chat/' + CHAT_A);
+		await expect(banner).toHaveCount(0);
+		await expect(empty).toHaveCount(0);
+		expect(served.calls().filter((call) => call.method !== 'GET')).toEqual([]);
+	});
+
 	test('removing the last starred chat stays empty after reload', async ({ page, fixture, shield }) => {
 		await setFavoriteFeatures(page, { docs: false, chat: true });
 		const served = await serveFavorites(page, {
