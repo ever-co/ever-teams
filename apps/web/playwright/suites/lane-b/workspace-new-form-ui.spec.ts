@@ -538,6 +538,76 @@ test('the button says the workspace is being created, and the form holds still w
 	expect(consoleFindings(shield), 'the busy form logged nothing').toEqual([]);
 });
 
+test('canceling a workspace draft leaves its invitations out of the next workspace', async ({ app, mock, shield }) => {
+	const page = await app(WELCOME_PATH);
+	const from = page.url();
+	const traffic = watchCreateRequests(page);
+	const abandonedWorkspace = 'Abandoned Draft Studio';
+	const abandonedTeam = 'Abandoned Team';
+	const abandonedInvites = ['abandoned@example.test', 'stale@example.test'];
+	const secondWorkspace = 'Second Draft Studio';
+	const secondTeam = 'Second Team';
+	const secondInvite = 'second@example.test';
+
+	await page.goto(`${APP_ORIGIN}${CREATE_WORKSPACE_PATH}`, { waitUntil: 'domcontentloaded' });
+	await waitForShellReady(page);
+	await expect(createButton(page)).toHaveText(T.CREATE);
+	await expect(cancelButton(page)).toBeEnabled();
+
+	await nameField(page).fill(abandonedWorkspace);
+	await teamField(page).fill(abandonedTeam);
+	await invitesField(page).fill(abandonedInvites.join('; '));
+
+	await cancelButton(page).click();
+	await expect(page).toHaveURL(from, { timeout: 25_000 });
+	await expect(page.getByRole('heading', { name: T.WELCOME_TITLE, exact: true })).toBeVisible();
+	expect(traffic.asks).toEqual([]);
+
+	const canceled = (await mock.state()).workspaceCreation as {
+		openings: number;
+		invites: { emails: string[] } | null;
+	};
+	expect(canceled.openings).toBe(0);
+	expect([...(canceled.invites?.emails ?? [])]).toEqual([]);
+
+	await page.goto(`${APP_ORIGIN}${CREATE_WORKSPACE_PATH}`, { waitUntil: 'domcontentloaded' });
+	await waitForShellReady(page);
+	await expect(nameField(page)).toHaveValue('');
+	await expect(teamField(page)).toHaveValue('');
+	await expect(invitesField(page)).toHaveValue('');
+
+	await nameField(page).fill(secondWorkspace);
+	await teamField(page).fill(secondTeam);
+	await invitesField(page).fill(secondInvite);
+	await expect(createButton(page)).toBeEnabled();
+
+	const [request] = await Promise.all([
+		page.waitForRequest(
+			(request) => request.method() === 'POST' && request.url() === `${APP_ORIGIN}${CREATE_WORKSPACE_ROUTE}`
+		),
+		createButton(page).click()
+	]);
+
+	expect(request.postDataJSON()).toMatchObject({
+		name: secondWorkspace,
+		teamName: secondTeam,
+		invites: [secondInvite]
+	});
+	expect((await request.response())?.status()).toBe(201);
+	await expect(page).toHaveURL(`${APP_ORIGIN}${WELCOME_PATH}?invited=1`, { timeout: 60_000 });
+	await expect(page.getByRole('heading', { name: T.WELCOME_TITLE, exact: true })).toBeVisible();
+	await expect(page.locator('header p')).toContainText('1 invitation');
+
+	const created = (await mock.state()).workspaceCreation as {
+		openings: number;
+		invites: { emails: string[] } | null;
+	};
+	expect(traffic.asks).toHaveLength(1);
+	expect(created.openings).toBe(1);
+	expect([...(created.invites?.emails ?? [])].sort()).toEqual([secondInvite]);
+	expect(consoleFindings(shield)).toEqual([]);
+});
+
 test('Cancel returns to the page the person came from and sends nothing', async ({ app, shield }) => {
 	const page = await app(WELCOME_PATH);
 	const from = page.url();
