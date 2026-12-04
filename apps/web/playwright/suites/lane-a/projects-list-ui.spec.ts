@@ -153,6 +153,57 @@ async function reloadProjectLists(page: Page) {
 	return lists;
 }
 
+test('creating a cost budget uses the workspace currency', async ({ page, fixture }) => {
+	const projectName = 'Spring brochure';
+	const { writes, scopedPost } = await installProjectComposerApi(page, fixture);
+	const organizationUrl = MOCK_ORIGIN + '/api/organization/' + fixture.ids.organizationA;
+	await page.route(
+		(url) => url.origin + url.pathname === organizationUrl,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			return route.fulfill({ response, json: { ...(await response.json()), currency: 'GBP' } });
+		}
+	);
+	await signInAndVisit(page, fixture, '/projects', {
+		scenario: { extraPermissions: ['ORG_PROJECT_ADD', 'ORG_CONTACT_VIEW'] }
+	});
+	const main = page.getByRole('main');
+	await main.getByRole('button', { name: 'Create project', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByRole('textbox', { name: 'Project title', exact: true }).fill(projectName);
+	await dialog.getByRole('button', { name: 'Budget', exact: true }).click();
+	const amount = page.getByRole('spinbutton', { name: 'Amount', exact: true });
+	const cost = page.getByRole('radio', { name: /^Cost\b/ });
+	await cost.locator('..').click();
+	await expect(cost).toBeChecked();
+	await expect(page.getByRole('button', { name: 'Currency', exact: true })).toContainText('GBP');
+	await amount.fill('1475');
+	await page.getByRole('button', { name: 'Done', exact: true }).click();
+	const expected = {
+		name: projectName,
+		budget: 1475,
+		budgetType: 'cost',
+		currency: 'GBP',
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	};
+	const [request] = await Promise.all([
+		scopedPost(projectsPath),
+		dialog.getByRole('button', { name: 'Create project', exact: true }).click()
+	]);
+	expect(request.postDataJSON()).toMatchObject(expected);
+	expect((await request.response())?.status()).toBe(201);
+	await expect(dialog).toBeHidden();
+	const [savedProjects] = await reloadProjectLists(page);
+	expect(savedProjects).toContainEqual(expect.objectContaining({ ...expected, id: projectId }));
+	await expect(main.getByRole('link', { name: projectName, exact: true })).toHaveAttribute(
+		'href',
+		'/projects/' + projectId
+	);
+	expect(writes.map((write) => write.path)).toEqual([projectsPath]);
+});
+
 test('creating a project with an inline client keeps their association after reload', async ({ page, fixture }) => {
 	const clientName = 'Studio North';
 	const projectName = 'Winter brochure';
