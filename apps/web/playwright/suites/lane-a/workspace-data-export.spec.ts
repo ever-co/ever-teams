@@ -443,6 +443,32 @@ test.describe('lane-a · the workspace data export: who is offered it and what r
 
 	// ------------------------------------------------- 3. success: a real archive this spec wrote
 
+	test('retrying a damaged workspace export downloads one complete archive', async ({ page, fixture }) => {
+		const archive = oneStoredFileZip();
+		const requests = recordExportRequests(page);
+		const downloads = recordDownloads(page);
+		await stubExportAnswer(page, archive.subarray(0, Math.floor(archive.length / 2)));
+		await signInAndVisit(page, fixture, SETTINGS_WORKSPACE_PATH, { scenario: OWNER_AND_PERMISSION });
+		await expect(exportButton(page)).toBeVisible();
+		const exportDay = new Date('2027-02-15T12:00:00Z');
+		await page.clock.setFixedTime(exportDay);
+		await exportButton(page).click();
+		await expect(text(page, EXPORT_FAILED)).toBeVisible();
+		expect(downloads).toEqual([]);
+		const expectedUrl = MOCK_API_ORIGIN + EXPORT_PATH + '?organizationId=' + fixture.ids.organizationA;
+		expect(requests).toEqual([expectedUrl]);
+		await stubExportAnswer(page, archive);
+		const [download] = await Promise.all([page.waitForEvent('download'), retryButtons(page).click()]);
+		const stream = await download.createReadStream();
+		if (!stream) throw new Error('The downloaded archive could not be read');
+		const chunks: Buffer[] = [];
+		for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+		expect(Buffer.concat(chunks)).toEqual(archive);
+		await expect(text(page, EXPORT_DONE)).toBeVisible();
+		expect(downloads.map((file) => file.fileName)).toEqual([expectedExportFileName(exportDay)]);
+		expect(requests).toEqual([expectedUrl, expectedUrl]);
+	});
+
 	test('3 · a whole archive: one download under the workspace-and-day name, and the success toast', async ({
 		page,
 		fixture,
