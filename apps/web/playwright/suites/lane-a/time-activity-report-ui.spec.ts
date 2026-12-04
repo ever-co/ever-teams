@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { parseCsv } from '../../../core/lib/utils/csv-parse';
 import { expect, test, type BootstrapFixture, type Page, type Shield } from '../../fixtures';
 import { APP_ORIGIN, devOverlayErrors, signInAndVisit } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
@@ -2232,6 +2233,44 @@ test.describe('lane-a · Reports › Time and activity: what the page shows and 
 	});
 
 	/* ----------------------------------------- 13. labels: the grouping and its notice -------------------------------- */
+
+	test('exporting overlapping labels counts the entry once', async ({ page, fixture }) => {
+		await openReport(page, fixture, {
+			script: (c) => ({ ...servedScript(c, fixture), daily: servedLabels(c, fixture) }),
+			path: `${PAGE_PATH}?groupBy=label`
+		});
+
+		await expect(overlapNotice(page)).toContainText(EN.timer.labels.OVERLAP_MESSAGE);
+		await expect(table(page, LABEL_TITLE)).toContainText('Label ta-a');
+		await expect(table(page, LABEL_TITLE)).toContainText('Label ta-b');
+
+		await exportButton(page).click();
+		const item = page.getByRole('menuitem', { name: TA.export.CSV, exact: true });
+		await expect(item).toHaveCount(1);
+
+		const waiting = page.waitForEvent('download', { timeout: 45_000 });
+		await item.click();
+		const download = await waiting;
+		const path = await download.path();
+		if (!path) throw new Error('the CSV download left no file to read');
+
+		const csv = readFileSync(path, 'utf8');
+		expect(csv).toContain('"Label ta-a, Label ta-b"');
+		const { records, unclosedQuoteRecord } = parseCsv(csv);
+		expect(unclosedQuoteRecord).toBeNull();
+		const [headers, ...entries] = records;
+		expect(headers).toEqual(CSV_HEADER.split(','));
+		expect(entries).toHaveLength(6);
+		for (const row of entries) expect(row).toHaveLength(headers.length);
+		const labeled = entries.filter((row) => row[5] !== '').map((row) => [row[1], row[3], row[5]]);
+		expect(labeled).toHaveLength(2);
+		expect(labeled).toEqual(
+			expect.arrayContaining([
+				[fixture.names.user, 'Task ta-one', 'Label ta-a, Label ta-b'],
+				[fixture.names.teammate, 'Task ta-one', 'Label ta-a']
+			])
+		);
+	});
 
 	test('13 · the Label grouping: rows per label, and the overlap notice when one entry carries two labels', async ({
 		page,
