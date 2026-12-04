@@ -751,6 +751,36 @@ const PAST_PLAN_ID = 'a7a7a7a7-7777-4777-8777-777777777777';
 const TODAY_PLAN_ID = 'f6f6f6f6-6666-4666-8666-666666666666';
 const PAST_TASK_ID = 'b8b8b8b8-8888-4888-8888-888888888888';
 
+function serveOutstandingPlans(
+	page: Page,
+	fixture: BootstrapFixture,
+	employee = {
+		id: fixture.ids.teammateEmployee,
+		fullName: fixture.names.teammate,
+		user: { id: fixture.ids.teammateUser, name: fixture.names.teammate }
+	}
+) {
+	return serveDailyPlans(page, fixture, [
+		{
+			id: PAST_PLAN_ID,
+			date: shiftDay(-1),
+			employeeId: employee.id,
+			employee,
+			taskIds: [PAST_TASK_ID],
+			status: 'open',
+			workTimePlanned: 2
+		},
+		{
+			id: TODAY_PLAN_ID,
+			date: dayKey(),
+			employeeId: fixture.ids.employee,
+			taskIds: [fixture.ids.task],
+			status: 'ready',
+			workTimePlanned: 8
+		}
+	]);
+}
+
 /* ------------------------------------------------------------------ the page's own pieces */
 
 const summaryRow = (page: Page) =>
@@ -1684,46 +1714,74 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 
 	// -------------------------------- 9. outstanding plans: the member's own, and the manager's
 
+	test('dismissing the personal outstanding notice', async ({ page, fixture, mock }) => {
+		await mock.scenario({ manager: true });
+		const { served } = await openHome(page, fixture, (target) => serveOutstandingPlans(target, fixture));
+		await expect
+			.poll(() => notices(page).then((list) => list.some((text) => text.includes(managerTitleText(1)))), {
+				timeout: 25_000
+			})
+			.toBe(true);
+		const manager = noticeOf(page, managerTitleText(1));
+		await expect
+			.poll(() => manager.innerText().then(flat), { timeout: 25_000 })
+			.toBe(`${managerTitleText(1)} ${fixture.names.teammate}`);
+		await expect
+			.poll(() => notices(page).then((list) => list.some((text) => text.includes(outstandingTitleText(1)))), {
+				timeout: 25_000
+			})
+			.toBe(true);
+		const personal = noticeOf(page, outstandingTitleText(1));
+		await expect
+			.poll(() => personal.innerText().then(flat), { timeout: 25_000 })
+			.toBe(`${outstandingTitleText(1)} ${NOTICES.OUTSTANDING_TEXT} ${NOTICES.OUTSTANDING_ACTION}`);
+		await expect(personal.getByRole('link', { name: NOTICES.OUTSTANDING_ACTION, exact: true })).toHaveAttribute(
+			'href',
+			`/profile/${fixture.ids.user}?name=${fixture.names.user}`
+		);
+		await personal.getByRole('button', { name: NOTICES.DISMISS, exact: true }).click();
+		await expect(personal).toHaveCount(0);
+		await expect(manager).toContainText(fixture.names.teammate);
+		const beforeReload = served.calls.length;
+		await page.reload();
+		await expect
+			.poll(() =>
+				served.calls
+					.slice(beforeReload)
+					.some(
+						(call) =>
+							call.method === 'GET' && call.path === `/api/daily-plan/employee/${fixture.ids.employee}`
+					)
+			)
+			.toBe(true);
+		await expect
+			.poll(() => notices(page).then((list) => list.some((text) => text.includes(managerTitleText(1)))), {
+				timeout: 25_000
+			})
+			.toBe(true);
+		await expect
+			.poll(() => noticeOf(page, managerTitleText(1)).innerText().then(flat), { timeout: 25_000 })
+			.toBe(`${managerTitleText(1)} ${fixture.names.teammate}`);
+		await expect(personal).toHaveCount(0);
+		const dismissal = await page.evaluate(() =>
+			JSON.parse(localStorage.getItem('user_outstanding_notification_state') ?? 'null')
+		);
+		expect(dismissal).toMatchObject({ dismissCount: 1, lastTaskHash: expect.stringContaining(PAST_TASK_ID) });
+		expect(served.calls.filter((call) => call.method !== 'GET')).toEqual([]);
+	});
+
 	test('9 · outstanding daily plans: the member notice, its Review plans link, and the manager notice only for a manager', async ({
 		page,
 		fixture,
 		mock,
 		shield
 	}) => {
-		const pastPlanOf = (employeeId: string, employee: ServedPlan['employee']): ServedPlan => ({
-			id: PAST_PLAN_ID,
-			date: shiftDay(-1),
-			employeeId,
-			employee,
-			taskIds: [PAST_TASK_ID],
-			status: 'open',
-			workTimePlanned: 2
-		});
-		const todayPlan: ServedPlan = {
-			id: TODAY_PLAN_ID,
-			date: dayKey(),
-			employeeId: fixture.ids.employee,
-			taskIds: [fixture.ids.task],
-			status: 'ready',
-			workTimePlanned: 8
-		};
-		const teammateEmployee = {
-			id: fixture.ids.teammateEmployee,
-			fullName: fixture.names.teammate,
-			user: { id: fixture.ids.teammateUser, name: fixture.names.teammate }
-		};
 		const selfEmployee = {
 			id: fixture.ids.employee,
 			fullName: fixture.names.user,
 			user: { id: fixture.ids.user, name: fixture.names.user }
 		};
-		const plansForAManager = async (target: Page) => {
-			const served = await serveDailyPlans(target, fixture, [
-				pastPlanOf(fixture.ids.teammateEmployee, teammateEmployee),
-				{ ...todayPlan, employee: undefined }
-			]);
-			return served;
-		};
+		const plansForAManager = (target: Page) => serveOutstandingPlans(target, fixture);
 
 		// The manager branch, driven from both sides of the switch with the same served plans.
 		await mock.scenario({ manager: true });
@@ -1861,12 +1919,7 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 
 		// Where the action leads: that person's profile, with the Outstanding tab chosen for the next visit. The console
 		// is not read again after this click, because the click leaves the home page.
-		await openHome(page, fixture, async (target) =>
-			serveDailyPlans(target, fixture, [
-				pastPlanOf(fixture.ids.employee, selfEmployee),
-				{ ...todayPlan, employee: undefined }
-			])
-		);
+		await openHome(page, fixture, (target) => serveOutstandingPlans(target, fixture, selfEmployee));
 		await expect
 			.poll(() => notices(page).then((list) => list.some((text) => text.includes(outstandingTitleText(1)))), {
 				timeout: 25_000
