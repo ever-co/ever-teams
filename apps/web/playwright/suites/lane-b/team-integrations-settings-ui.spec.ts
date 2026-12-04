@@ -940,6 +940,59 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 		expectAllowedHosts(traffic, 'replacing a linked repository');
 	});
 
+	test('retrying a refused repository replacement persists rollback and succeeds after clearing refusal', async ({
+		page,
+		fixture
+	}) => {
+		const ids = githubIds(fixture);
+		const store = newStore(ids, {
+			customFields: { repository: { repositoryId: REPO_A.id, fullName: REPO_A.full_name } }
+		});
+		const served = await serveStore(page, ids, store);
+		const traffic = await guardHosts(page.context());
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		const trigger = panel(page).getByRole('combobox');
+		const settingPath = `/api/organization-projects/setting/${ids.project}`;
+		const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+		const replace = async () => {
+			await trigger.click();
+			const [response] = await Promise.all([
+				page.waitForResponse(
+					(r) => r.url().split('?')[0] === MOCK_API_ORIGIN + settingPath && r.request().method() === 'PUT'
+				),
+				page.getByRole('option', { name: REPO_B.full_name, exact: true }).click()
+			]);
+			return response.status();
+		};
+		const writes = () =>
+			served.calls
+				.filter((c) => c.method !== 'GET')
+				.map(({ method, path, body }) => ({ method, path, body: JSON.parse(body ?? 'null') }));
+		const pair = [
+			{ method: 'POST', path: SYNC_PATH, body: { ...scope, installationId: '900000001', repository: REPO_B } },
+			{ method: 'PUT', path: settingPath, body: { ...scope, customFields: { repositoryId: REPO_B.id } } }
+		];
+
+		await expect(trigger).toHaveText(REPO_A.full_name, { timeout: 45_000 });
+		store.failProjectPut = 400;
+		expect(await replace()).toBe(400);
+		await expect(trigger).toHaveText(REPO_A.full_name);
+		expect(writes()).toEqual(pair);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(trigger).toHaveText(REPO_A.full_name, { timeout: 45_000 });
+		store.failProjectPut = null;
+
+		expect(await replace()).toBe(200);
+		await expect(trigger).toHaveText(REPO_B.full_name);
+		expect(writes()).toEqual([...pair, ...pair]);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(trigger).toHaveText(REPO_B.full_name, { timeout: 45_000 });
+		expectAllowedHosts(traffic, 'retrying a repository replacement');
+	});
+
 	test('unlinking sends repositoryId null with both switches off, and the reload shows an empty select and no sync rows', async ({
 		page,
 		fixture,
