@@ -428,6 +428,42 @@ test('retrying a partial restore restores only the remaining archived project', 
 	expect(writes).toHaveLength(3);
 });
 
+test('sorts project grid by start date and keeps undated last', async ({ page, fixture }) => {
+	const { projects, putRequests } = await installProjectApi(page, fixture);
+	projects.get(IDs.design)!.startDate = '2026-01-10T12:00:00.000Z';
+	projects.get(IDs.rollout)!.startDate = '2026-02-10T12:00:00.000Z';
+	await signInAndVisit(page, fixture, '/projects');
+	const design = { name: 'Launch design', href: `/projects/${IDs.design}` };
+	const rollout = { name: 'Launch rollout', href: `/projects/${IDs.rollout}` };
+	const office = { name: 'Office support', href: `/projects/${IDs.office}` };
+	const display = page.getByRole('button', { name: 'Display' });
+	const assertOrder = async (expected: { name: string; href: string }[]) => {
+		const cards = page.locator('main').locator('article');
+		await expect(cards).toHaveCount(3);
+		for (let i = 0; i < expected.length; i += 1) {
+			const link = cards.nth(i).locator('header').getByRole('link', { name: expected[i].name, exact: true });
+			await expect(link).toBeVisible();
+			await expect(link).toHaveAttribute('href', expected[i].href);
+		}
+	};
+	await display.click();
+	await page.getByRole('tablist', { name: 'View' }).getByRole('tab', { name: 'Grid' }).click();
+	await page.getByText('Ordering', { exact: true }).locator('..').getByRole('combobox').click();
+	await page.getByRole('option', { name: 'Start date', exact: true }).click();
+	await expect(page.getByRole('button', { name: 'Ascending', exact: true })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await assertOrder([design, rollout, office]);
+	await display.click();
+	await page.getByRole('button', { name: 'Ascending', exact: true }).click();
+	await page.keyboard.press('Escape');
+	await assertOrder([rollout, design, office]);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await assertOrder([rollout, design, office]);
+	await display.click();
+	await expect(page.getByRole('button', { name: 'Descending', exact: true })).toBeVisible();
+	expect(putRequests).toHaveLength(0);
+});
+
 test('keeps the project grid and descending name order when returning to the list', async ({ page, fixture }) => {
 	await installProjectApi(page, fixture);
 	await signInAndVisit(page, fixture, '/projects');
