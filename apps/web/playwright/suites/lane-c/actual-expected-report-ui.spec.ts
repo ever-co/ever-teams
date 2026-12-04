@@ -191,7 +191,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * members, so `showsNoMembers` is not reachable through this mock; the `UPDATING` bar and both page skeletons
  * (`isLoading` / `isUpdating`, which need a read slow enough to watch, `delays` not armed here); the PDF's bytes (only
  * its file name is checked); `ActualExpectedTable` and `ActualExpectedFigures` (finding 5 — nothing imports them, so
- * there is nothing for a browser to reach); `useChartSlider`'s hover path (only the keyboard path is measured, test 8);
+ * there is nothing for a browser to reach);
  * the workspace date-format variants `report-workspace-locale.test.ts` pins (the fixture organization carries no
  * workspace format, `mock-gauzy-server.mjs:86-96`, so the browser's own `Intl` is what prints here); and what other
  * specs already pin for this page.
@@ -1407,6 +1407,54 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 	});
 
 	// --------------------------------- 8. the variance chart: its name, its rows, its keyboard
+
+	test('pointing to different report days', async ({ page, fixture }) => {
+		const calls = await serveWeeklyReport(page, {
+			rows: [
+				{
+					employeeId: fixture.ids.employee,
+					fullName: 'Served Manager',
+					dates: { [dayKey(-1)]: 9 * HOUR, [dayKey(-2)]: 3 * HOUR }
+				}
+			]
+		});
+		await serveDailyPlans(page, [
+			{ date: dayKey(-1), employeeId: fixture.ids.employee, workTimePlanned: 8, status: 'ready' },
+			{ date: dayKey(-2), employeeId: fixture.ids.employee, workTimePlanned: 8, status: 'ready' }
+		]);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect.poll(() => calls.length).toBeGreaterThanOrEqual(1);
+		await periodTrigger(page).click();
+		await presetList(page).getByRole('button', { name: C.FILTER_LAST_7_DAYS }).click();
+
+		const chart = chartSlider(page);
+		const rect = chart.locator('rect[fill="transparent"]');
+		const tooltip = chart.locator('div.pointer-events-none.absolute.z-10');
+		const tooltipRow = (label: string) => tooltip.getByText(label, { exact: true }).locator('..');
+		await expect(rect).toBeVisible();
+		await expect(chart).toHaveAttribute('aria-valuemax', '6');
+		const bounds = await rect.boundingBox();
+		if (!bounds) throw new Error('The daily chart has no plot area');
+		const { width, height } = bounds;
+
+		await rect.hover({ position: { x: (width * 5.5) / 7, y: height / 2 } });
+		await expect(tooltip).toBeVisible();
+		await expect(chart).toHaveAttribute('aria-valuenow', '5');
+		await expect(tooltip).toContainText(chartDayLabelOf(-1));
+		await expect(tooltipRow(A.TRACKED)).toContainText(durationShort(9 * HOUR));
+		await expect(tooltipRow(A.PLANNED)).toContainText(hoursLabel(8 * HOUR));
+		await expect(tooltipRow(A.OVER_PLAN)).toContainText(differenceOver(hoursLabel(HOUR)));
+
+		await rect.hover({ position: { x: (width * 4.5) / 7, y: height / 2 } });
+		await expect(chart).toHaveAttribute('aria-valuenow', '4');
+		await expect(tooltip).toContainText(chartDayLabelOf(-2));
+		await expect(tooltipRow(A.TRACKED)).toContainText(durationShort(3 * HOUR));
+		await expect(tooltipRow(A.PLANNED)).toContainText(hoursLabel(8 * HOUR));
+		await expect(tooltipRow(A.UNDER_PLAN)).toContainText(differenceUnder(hoursLabel(5 * HOUR)));
+
+		await periodTrigger(page).hover();
+		await expect(tooltip).toBeHidden();
+	});
 
 	test('8 · the chart is a slider with a table behind it', async ({ page, fixture, shield }) => {
 		const calls = await serveWeeklyReport(page, {
