@@ -809,6 +809,17 @@ function taskOf(
 
 /* ------------------------------------------------------------------ locators ------------------------------------------------------------------ */
 
+function expectedTeamCsv() {
+	return [
+		`\ufeff${[T.export.DATE, T.table.MEMBER, T.export.PROJECT, T.export.TRACKED_HOURS, T.export.ACTIVITY_PERCENT].join(',')}`,
+		`${dayKey(2)},${SERVED_A.name},${EN.dashboard.NO_TEAM_GROUP},2:00,90`,
+		`${dayKey(2)},${SERVED_B.name},${T.projects.NONE},0:15,30`,
+		`${dayKey(1)},${SERVED_A.name},${PROJECT_ONE.name},0:30,50`,
+		`${dayKey(0)},${SERVED_A.name},${PROJECT_ONE.name},1:00,80`,
+		`${dayKey(0)},${SERVED_B.name},${PROJECT_TWO.name},1:30,40`
+	];
+}
+
 const pagePathOf = (teamId: string) => `/dashboard/team-dashboard/${teamId}`;
 
 const card = (page: Page, title: string) => page.locator(`section[aria-label="${title}"]`);
@@ -1727,6 +1738,60 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		});
 	});
 
+	test('the team dashboard CSV follows the selected teammate and restores all rows after clearing', async ({
+		page,
+		fixture
+	}) => {
+		const clock = clockOf();
+		await serveReport(page, fixture);
+		const reads = recordReads(page, [DAILY]);
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === DAILY,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const ids = Array.from(new URL(route.request().url()).searchParams)
+					.filter(([key]) => /^employeeIds\[\d+\]$/.test(key))
+					.map(([, value]) => value);
+				if (!ids.length) return route.fallback();
+				const rows = SERVED_ROWS.filter((row) => ids.includes(fixture.ids[row.member]));
+				return route.fulfill({ headers: CORS_HEADERS, json: dailyReportOf(rows, fixture) });
+			}
+		);
+		await signInAndVisit(page, fixture, pagePathOf(fixture.ids.teamA));
+		const figure = card(page, T.figures.THIS_PERIOD);
+		await expect(figure).toContainText('5h 15m');
+		await filterTrigger(page).click();
+		await page.getByRole('menuitem', { name: EN.common.MEMBERS, exact: true }).first().hover();
+		await page.getByRole('menuitemcheckbox', { name: fixture.names.teammate }).first().click();
+		await closeFilterMenu(page);
+		await expect
+			.poll(() =>
+				Object.entries(reads.paramsOf(DAILY).at(-1) ?? {})
+					.filter(([key]) => key.startsWith('employeeIds'))
+					.map(([, id]) => id)
+			)
+			.toEqual([fixture.ids.teammateEmployee]);
+		await expect(figure).toContainText('1h 45m');
+		const downloadLines = async () => {
+			await exportButton(page).click();
+			const [download] = await Promise.all([
+				page.waitForEvent('download'),
+				page.getByRole('menuitem', { name: T.export.CSV, exact: true }).click()
+			]);
+			expect(download.suggestedFilename()).toBe(`team-report-${clock.fromKey}-${clock.todayKey}.csv`);
+			return readFileSync(await download.path(), 'utf8').split(/\r?\n/);
+		};
+		const [header, ...data] = expectedTeamCsv();
+		const teammateLines = data.filter((line) => line.split(',')[1] === SERVED_B.name);
+		expect(teammateLines).toHaveLength(2);
+		expect(await downloadLines()).toEqual([header, ...teammateLines]);
+		await page.keyboard.press('Escape');
+		await page.getByRole('button', { name: EN.common.CLEAR_FILTERS, exact: true }).first().click();
+		await expect.poll(() => chipsOf(page)).toEqual([]);
+		await expect(figure).toContainText('5h 15m');
+		expect(await downloadLines()).toEqual([header, ...data]);
+	});
+
 	test('13 · export: the CSV name, its header and its rows, and the PDF name', async ({ page, fixture }) => {
 		test.setTimeout(120_000);
 		const clock = clockOf();
@@ -1743,17 +1808,7 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		expect(csv.suggestedFilename()).toBe(`team-report-${clock.fromKey}-${clock.todayKey}.csv`);
 
 		const lines = readFileSync(await csv.path(), 'utf8').split(/\r?\n/);
-		expect(lines[0]).toBe(
-			`\ufeff${[T.export.DATE, T.table.MEMBER, T.export.PROJECT, T.export.TRACKED_HOURS, T.export.ACTIVITY_PERCENT].join(',')}`
-		);
-		expect(lines.length).toBe(6);
-		expect(lines.slice(1)).toEqual([
-			`${dayKey(2)},${SERVED_A.name},${EN.dashboard.NO_TEAM_GROUP},2:00,90`,
-			`${dayKey(2)},${SERVED_B.name},${T.projects.NONE},0:15,30`,
-			`${dayKey(1)},${SERVED_A.name},${PROJECT_ONE.name},0:30,50`,
-			`${dayKey(0)},${SERVED_A.name},${PROJECT_ONE.name},1:00,80`,
-			`${dayKey(0)},${SERVED_B.name},${PROJECT_TWO.name},1:30,40`
-		]);
+		expect(lines).toEqual(expectedTeamCsv());
 
 		await page.keyboard.press('Escape');
 		await exportButton(page).click();
