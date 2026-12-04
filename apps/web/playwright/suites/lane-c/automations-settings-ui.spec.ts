@@ -179,7 +179,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   is the app's answer to it, not the platform's reason.
  * - Dry-run condition and action detail lines for every supported rule type.
  * - Writes across an organization switch (`WriteScope`, `use-task-automations.ts:119-131`), the platform's loop guard and
- *   rate limiting, and saving `MERGED_ONLY` (unit test `automation-rule-editor.test.tsx:95-120`).
+ *   rate limiting.
  */
 
 const MOCK_API_ORIGIN = new URL(MOCK_ORIGIN).origin;
@@ -2099,5 +2099,77 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 			consoleFindings(shield, [armedHttpError('POST', `${LOGGED_ROUTE}/${rule.id}/test`, 500)]),
 			'besides its own HTTP error line the page logged a console error'
 		).toEqual([]);
+	});
+
+	test('restricting a linked pull request rule to merges persists in the list and reopened editor', async ({
+		page,
+		fixture
+	}) => {
+		await turnAutomationsOnHere(page);
+
+		const rule = ruleOf('bbbb0000-0000-4000-8000-000000000084', 'Review landed work', {
+			trigger: { type: 'LINK_CLOSED', mergedOnly: false },
+			actions: [{ type: 'NOTIFY_ASSIGNEES', message: 'Ready for release' }],
+			position: 0
+		});
+
+		const served = await serveAutomations(page, { templates: [], rules: [rule] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		await expect(rulesHeading(page)).toBeVisible();
+		await rowButton(page, T.EDIT, rule.name).click();
+
+		const editor = dialogOf(page);
+		const mergedOnly = editor.getByTestId('automation-merged-only');
+
+		await expect(mergedOnly).toBeVisible();
+		await expect(mergedOnly).not.toBeChecked();
+		await mergedOnly.click();
+
+		await editor.getByRole('button', { name: T.SAVE, exact: true }).click();
+		await expect(editor).toBeHidden();
+
+		const putCalls = served.calls.filter((call) => call.method === 'PUT' && call.path === served.pathOf(rule.id));
+		expect(putCalls).toHaveLength(1);
+
+		expect(JSON.parse(String(putCalls[0].body))).toMatchObject({
+			organizationId: organizationIdOf(fixture),
+			trigger: { type: 'LINK_CLOSED', mergedOnly: true },
+			actions: [{ type: 'NOTIFY_ASSIGNEES', message: 'Ready for release' }]
+		});
+
+		await expect.poll(() => ruleNames(page)).toEqual([rule.name]);
+		let newDocument = false;
+		page.once('framenavigated', (frame) => {
+			newDocument = frame === page.mainFrame();
+		});
+		const read = page.waitForRequest(
+			(req) =>
+				newDocument &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				new URL(req.url()).origin === MOCK_API_ORIGIN &&
+				new URL(req.url()).pathname === ROUTE
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await read).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([
+			expect.objectContaining({
+				id: rule.id,
+				trigger: { type: 'LINK_CLOSED', mergedOnly: true },
+				actions: rule.actions
+			})
+		]);
+		await expect(rulesHeading(page)).toBeVisible();
+
+		const row = ruleRows(page).filter({ hasText: rule.name });
+		await expect(row).toContainText(`${T.triggers.LINK_CLOSED} · ${T.MERGED_ONLY} → ${T.actions.NOTIFY_ASSIGNEES}`);
+
+		await rowButton(page, T.EDIT, rule.name).click();
+		await expect(dialogOf(page).getByTestId('automation-merged-only')).toBeChecked();
+		expect(served.calls.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))).toEqual(
+			putCalls
+		);
 	});
 });
