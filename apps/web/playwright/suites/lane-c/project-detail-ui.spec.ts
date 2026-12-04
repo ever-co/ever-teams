@@ -1101,6 +1101,44 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 
 	// ------------- 4. the People tab: the rows, the rates as printed, and what saving a rate sends
 
+	test('downloads only this project’s dated tasks as all-day calendar events', async ({ page, fixture }) => {
+		const { ids, names } = fixture;
+		const dueDate = '2027-01-31T12:00:00.000Z';
+		const [dated, undated, elsewhere] = servedTasks(fixture, dueDate);
+		await serveProject(page, ids, names, {
+			tasks: [dated, { ...undated, dueDate: null }, { ...elsewhere, projectId: uuidOf('0000000000ab') }]
+		});
+		await signInAndVisit(page, fixture, `${PROJECTS_PATHNAME(ids.project)}?tab=tasks`);
+		await expect(pageRows(page)).toHaveCount(2);
+		await expect(pageRows(page).filter({ hasText: TASK_RUNNING })).toBeVisible();
+
+		await page.clock.setFixedTime(new Date(dueDate));
+		await layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true }).click();
+		const calendar = page.getByTestId('project-tasks-calendar');
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			calendar.getByRole('button', { name: TEAM_TASKS.CALENDAR_EXPORT, exact: true }).click()
+		]);
+		expect(download.suggestedFilename()).toBe('ever-teams-due-dates.ics');
+		const path = await download.path();
+		if (!path) throw new Error('Chrome returned no calendar download path');
+		const file = readFileSync(path, 'utf8');
+		// cspell:ignore VCALENDAR VEVENT DTEND DTSTART
+		expect(file).toMatch(/^BEGIN:VCALENDAR\r\n/);
+		expect(file).toMatch(/\r\nEND:VCALENDAR\r\n$/);
+		const events = [...file.matchAll(/BEGIN:VEVENT\r\n([\s\S]*?)\r\nEND:VEVENT/g)];
+		expect(events).toHaveLength(1);
+		const lines = events[0][1].split('\r\n');
+		expect(lines).toEqual(
+			expect.arrayContaining([
+				`UID:task-${dated.id}@ever-teams`,
+				`SUMMARY:${TASK_OPEN}`,
+				'DTSTART;VALUE=DATE:20270131',
+				'DTEND;VALUE=DATE:20270201'
+			])
+		);
+	});
+
 	test('4 · the People tab prints each rate, and saving the project rate and a member rate is two PUTs', async ({
 		page,
 		fixture
