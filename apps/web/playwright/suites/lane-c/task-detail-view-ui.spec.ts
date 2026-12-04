@@ -2299,3 +2299,80 @@ test('14 · stopping the other team’s timer from task detail keeps this team�
 	const selectionWrites = await mock.calls(`/api/organization-team-employee/${ids.member}/active-task`);
 	expect(selectionWrites.filter((call) => call.method === 'PUT' && call.startMs >= stops[0].startMs)).toEqual([]);
 });
+
+test('replying by keyboard on a task keeps the reply under its original comment after reload', async ({
+	page,
+	fixture
+}) => {
+	const { ids } = fixture;
+	const [other, seed] = commentsServed(ids);
+	const target = { ...seed, parentId: null, comment: 'Review the minutes for Thursday' };
+	const postedText = 'Confirmed the meeting time.';
+	const replyId = uuid('000000000a67');
+	const served = await serveTaskDetail(page, ids, { comments: [other, target] });
+	const writes: Array<Record<string, unknown>> = [];
+	const isComment = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/comment';
+	await page.route(isComment, async (route) => {
+		const req = route.request();
+		if (req.method() !== 'POST') return route.fallback();
+		const body = req.postDataJSON() as Record<string, unknown>;
+		writes.push(body);
+		const saved = { ...other, ...body, id: replyId, createdAt: new Date().toISOString() };
+		served.store.comments.push(saved);
+		return route.fulfill({ status: 201, headers: CORS_HEADERS, json: saved });
+	});
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const activity = sectionByHeading(page, C.ACTIVITY);
+	await activity.scrollIntoViewIfNeeded();
+	const thread = (label: string) =>
+		activity.getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
+	const chosen = thread(target.comment);
+	const untouched = thread(other.comment);
+	await chosen.getByRole('button', { name: EN.taskDrawer.REPLY, exact: true }).click();
+	const field = chosen.getByRole('combobox', { name: EN.taskDrawer.REPLY, exact: true });
+	await field.fill('  ' + postedText + '  ');
+	const response = page.waitForResponse(
+		(resp) => isComment(new URL(resp.url())) && resp.request().method() === 'POST'
+	);
+	await field.press('Control+Enter');
+	expect((await response).status()).toBe(201);
+	const expected = {
+		comment: postedText,
+		entity: 'Task',
+		entityId: ids.task,
+		entityName: TASK_TITLE,
+		parentId: target.id,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA
+	};
+	expect(writes).toEqual([expected]);
+	await expect(field).toHaveCount(0);
+	await expect(chosen.getByRole('paragraph').and(page.getByText(postedText, { exact: true }))).toBeVisible();
+	await expect(untouched.getByText(postedText, { exact: true })).toHaveCount(0);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.method() === 'GET' &&
+					req.frame() === page.mainFrame() &&
+					isComment(url) &&
+					url.searchParams.get('where[entityId]') === ids.task &&
+					url.searchParams.get('where[organizationId]') === ids.organizationA &&
+					url.searchParams.get('where[tenantId]') === ids.tenantA
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await activity.scrollIntoViewIfNeeded();
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect((await read!.json()).items).toEqual(
+		expect.arrayContaining([expect.objectContaining({ id: replyId, comment: postedText, parentId: target.id })])
+	);
+	await expect(chosen.getByRole('paragraph').and(page.getByText(postedText, { exact: true }))).toBeVisible();
+	await expect(untouched.getByText(other.comment, { exact: true })).toBeVisible();
+	await expect(untouched.getByText(postedText, { exact: true })).toHaveCount(0);
+	expect(writes).toEqual([expected]);
+});
