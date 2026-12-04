@@ -1,11 +1,10 @@
-import { expect, test } from '../../fixtures';
+import { expect, test, type Page } from '../../fixtures';
 import { overrideRuntimeEnv } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
-test('a member can rebind the Team tasks shortcut and restore its default', async ({ app, page }) => {
-	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+async function serveShortcutPreferences(page: Page, initial: Record<string, string> = {}) {
 	const writes: unknown[] = [];
-	let bindings: Record<string, string> = {};
+	let bindings = { ...initial };
 	await page.route(
 		(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/user/ui-preferences',
 		async (route) => {
@@ -17,9 +16,10 @@ test('a member can rebind the Team tasks shortcut and restore its default', asyn
 				'Access-Control-Allow-Headers': request.headers()['access-control-request-headers'] ?? 'Content-Type'
 			};
 			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-			if (request.method() !== 'PUT') return route.fallback();
+			if (request.method() === 'GET' || request.method() === 'HEAD') return route.fallback();
 			const body = request.postDataJSON();
 			writes.push(body);
+			if (request.method() !== 'PUT') return route.fallback();
 			bindings = body.keyboard.bindings;
 			return route.fulfill({ headers, json: { keyboard: { bindings } } });
 		}
@@ -37,6 +37,56 @@ test('a member can rebind the Team tasks shortcut and restore its default', asyn
 		}
 	);
 
+	return writes;
+}
+
+function readPreferences(page: Page) {
+	return page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return response.request().method() === 'GET' && url.origin === MOCK_ORIGIN && url.pathname === '/api/user/me';
+	});
+}
+
+test('a shortcut already used by Team tasks keeps both navigation commands working', async ({ app, page }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const saved = { goTasks: 'b t' };
+	const writes = await serveShortcutPreferences(page, saved);
+	await app('/work-diary', { scenario: { manager: false } });
+	const diary = page.getByRole('heading', { level: 1, name: 'Work diary' });
+	await diary.click();
+	await page.keyboard.press('h');
+	const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+	const teamCommand = "Go to the team's tasks";
+	const teamRow = dialog.getByText(teamCommand, { exact: true }).locator('..');
+	await expect(teamRow.locator('kbd')).toHaveText(['B', 'T']);
+	const viewsRow = dialog.getByText('Go to the views', { exact: true }).locator('..');
+	await expect(viewsRow.locator('kbd')).toHaveText(['G', 'V']);
+	expect(writes).toEqual([]);
+
+	await viewsRow.getByRole('button', { name: 'Change', exact: true }).click();
+	await page.keyboard.press('b');
+	await page.keyboard.press('t');
+	await expect(page.getByText('Already used by ' + teamCommand + '.', { exact: true })).toBeVisible();
+	await expect(viewsRow.locator('kbd')).toHaveText(['G', 'V']);
+	expect(writes).toEqual([]);
+	const [response] = await Promise.all([readPreferences(page), page.reload()]);
+	expect(response.ok()).toBe(true);
+	expect((await response.json()).uiPreferences.keyboard.bindings).toEqual(saved);
+	await diary.click();
+	await page.keyboard.press('b');
+	await page.keyboard.press('t');
+	await expect(page.getByRole('grid', { name: "Team's tasks", exact: true })).toBeVisible();
+	await expect(page).toHaveURL(APP_ORIGIN + '/team/tasks');
+	await page.keyboard.press('g');
+	await page.keyboard.press('v');
+	await expect(page.getByTestId('views-new')).toBeVisible();
+	await expect(page).toHaveURL(APP_ORIGIN + '/views');
+	expect(writes).toEqual([]);
+});
+
+test('a member can rebind the Team tasks shortcut and restore its default', async ({ app, page }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const writes = await serveShortcutPreferences(page);
 	await app('/work-diary', { scenario: { manager: false } });
 	const diary = page.getByRole('heading', { level: 1, name: 'Work diary' });
 	const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
@@ -52,14 +102,7 @@ test('a member can rebind the Team tasks shortcut and restore its default', asyn
 	await expect(reset).toBeVisible();
 	expect(writes).toEqual([{ keyboard: { bindings: { goTasks: 'b t' } } }]);
 
-	const readPreferences = () =>
-		page.waitForResponse((response) => {
-			const url = new URL(response.url());
-			return (
-				response.request().method() === 'GET' && url.origin === MOCK_ORIGIN && url.pathname === '/api/user/me'
-			);
-		});
-	const [rebound] = await Promise.all([readPreferences(), page.reload()]);
+	const [rebound] = await Promise.all([readPreferences(page), page.reload()]);
 	expect((await rebound.json()).uiPreferences.keyboard.bindings).toEqual({ goTasks: 'b t' });
 	await expect(diary).toBeVisible();
 	await diary.click();
@@ -71,7 +114,7 @@ test('a member can rebind the Team tasks shortcut and restore its default', asyn
 	await reset.click();
 	await expect(row.getByRole('button', { name: 'Change', exact: true })).toBeVisible();
 	await expect(reset).toHaveCount(0);
-	const [restored] = await Promise.all([readPreferences(), page.goto(APP_ORIGIN + '/work-diary')]);
+	const [restored] = await Promise.all([readPreferences(page), page.goto(APP_ORIGIN + '/work-diary')]);
 	expect((await restored.json()).uiPreferences.keyboard.bindings).toEqual({});
 	await expect(diary).toBeVisible();
 	await diary.click();
