@@ -1805,6 +1805,63 @@ test('the toolbar search and the property filter menu narrow the board without a
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('canceling a new card in one lane creates nothing before adding a card to another lane', async ({
+	page,
+	fixture
+}) => {
+	const script = boardScript(fixture);
+	const api = await openBoard(page, fixture, script);
+	await openLaneReady(page);
+	const first = script.statuses[0];
+	const second = script.statuses[1];
+	const cancelTitle = 'Abandoned outline';
+	const createTitle = 'Review the design';
+
+	await laneAddButton(page, laneLabel(first.name)).click();
+	const cancelModal = page.getByRole('dialog');
+	const cancelField = page.getByRole('textbox', { name: F.TASK_INPUT_PLACEHOLDER });
+	await cancelField.fill(cancelTitle);
+	await cancelModal.getByRole('button', { name: 'Close', exact: true }).click({ timeout: 15_000 });
+	await expect(cancelField).toHaveCount(0);
+	await expect(cancelModal).toHaveCount(0);
+	expect(api.writesOf('POST', TASKS_ROUTE)).toHaveLength(0);
+
+	await laneAddButton(page, laneLabel(second.name)).click({ timeout: 15_000 });
+	const modal = page.getByRole('dialog');
+	const titleField = page.getByRole('textbox', { name: F.TASK_INPUT_PLACEHOLDER });
+	const submit = modal.getByRole('button', { name: C.CREATE_TASK });
+	await expect(titleField).toHaveValue('');
+	await expect(submit).toBeDisabled();
+	await titleField.fill(createTitle);
+	const [createdResponse] = await Promise.all([
+		page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === TASKS_ROUTE),
+		submit.click()
+	]);
+
+	expect(createdResponse.ok()).toBe(true);
+	const writes = api.writesOf('POST', TASKS_ROUTE);
+	expect(writes).toHaveLength(1);
+	const payload = writes[0].body;
+	expect(payload).toMatchObject({
+		title: createTitle,
+		status: second.name,
+		taskStatusId: second.id,
+		teams: [{ id: fixture.ids.teamA }]
+	});
+	expect(JSON.stringify(payload)).not.toContain(cancelTitle);
+
+	const created = api.tasks[api.tasks.length - 1];
+	await expect(cardOf(page, created.id)).toContainText(createTitle);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await openLaneReady(page);
+	await expect(laneSection(page, laneLabel(second.name)).locator(`[data-task-id="${created.id}"]`)).toContainText(
+		createTitle
+	);
+	await expect(page.getByText(cancelTitle, { exact: true })).toHaveCount(0);
+	await expect(laneCards(page, laneLabel(first.name))).toHaveCount(servedLaneIds(script, first.id).length);
+	await expect(laneCards(page, laneLabel(second.name))).toHaveCount(servedLaneIds(script, second.id).length + 1);
+});
+
 test('the lane Create task button posts a task into that lane, and the card appears without a reload', async ({
 	page,
 	fixture,
