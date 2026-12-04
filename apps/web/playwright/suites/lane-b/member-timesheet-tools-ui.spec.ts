@@ -2149,9 +2149,11 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		await expect(sheetCellInput(page, fixture.names.user, COPY_TASK_A_TITLE, monday, zone)).toHaveValue(
 			durationOf(3_600)
 		);
-		const billableRows = sheetTable(page, fixture.names.user).getByRole('row').filter({
-			has: page.getByRole('img', { name: 'Billable', exact: true })
-		});
+		const billableRows = sheetTable(page, fixture.names.user)
+			.getByRole('row')
+			.filter({
+				has: page.getByRole('img', { name: 'Billable', exact: true })
+			});
 		const wednesdayCell = sheetCellInput(page, fixture.names.user, fixture.names.task, wednesday, zone);
 		await expect(wednesdayCell.and(billableRows.getByRole('textbox'))).toHaveValue(durationOf(2_700));
 		expect(api.writes()).toHaveLength(1);
