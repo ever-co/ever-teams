@@ -409,7 +409,9 @@ async function stubDocs(page: Page, fixture: BootstrapFixture, stub: DocsStub = 
 					index: body.index ?? 0,
 					visibility: body.visibility ?? 'ORGANIZATION',
 					updatedAt: '2026-01-10T09:00:00.000Z',
-					...PAGE_CONTENT
+					...(body.icon ? { icon: body.icon } : {}),
+					contentJson: body.contentJson ?? PAGE_CONTENT.contentJson,
+					contentHtml: body.contentHtml ?? PAGE_CONTENT.contentHtml
 				});
 				state.created = created;
 				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: created });
@@ -1719,5 +1721,101 @@ test.describe('lane-c · the Docs trash (docs-trash.tsx, use-docs-tree.ts:70-81)
 		).toHaveCount(0);
 		expect(await docsWritesLogged(mock), 'nothing was written').toEqual([]);
 		expect(shield.pageErrors(), `the page threw: ${shield.pageErrors().join(' | ')}`).toEqual([]);
+	});
+
+	test('creating meeting notes from a template keeps the agenda and action checklist after reopening', async ({
+		page,
+		fixture
+	}) => {
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true, create: true });
+		const name = 'Meeting notes';
+		const create = page.waitForResponse(
+			(resp) => resp.url() === MOCK_API_ORIGIN + DOCS_BASE && resp.request().method() === 'POST'
+		);
+		await docsPane(page)
+			.getByRole('button', { name: /Meeting notes/ })
+			.click();
+		const response = await create;
+		expect(response.status()).toBe(201);
+		const posted = response.request().postDataJSON();
+		expect(posted).toMatchObject({
+			name,
+			icon: '🗓️',
+			visibility: 'ORGANIZATION',
+			parentId: null,
+			kind: 'PAGE',
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		const headings = ['Attendees', 'Agenda', 'Notes', 'Action items'];
+		const paragraph = { type: 'paragraph' };
+		const bullets = { type: 'bulletList', content: [{ type: 'listItem', content: [paragraph] }] };
+		const todo = {
+			type: 'taskList',
+			content: [{ type: 'taskItem', attrs: { checked: false }, content: [paragraph] }]
+		};
+		const blocks = [bullets, bullets, paragraph, todo];
+		expect(posted.contentJson).toEqual({
+			type: 'doc',
+			content: headings.flatMap((heading, index) => [
+				{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: heading }] },
+				blocks[index]
+			])
+		});
+		const html = await page.evaluate((fragment) => {
+			const template = new DOMParser().parseFromString(fragment, 'text/html');
+			return {
+				headings: [...template.querySelectorAll('h2')].map((heading) => heading.textContent),
+				unchecked: template.querySelectorAll(
+					'ul[data-type="taskList"] li[data-type="taskItem"][data-checked="false"]'
+				).length
+			};
+		}, posted.contentHtml);
+		expect(html).toEqual({ headings, unchecked: 1 });
+		const editor = editableEditor(page);
+		const checkEditor = async () => {
+			await expect(titleField(page).first()).toHaveValue(name);
+			await expect(editor.getByRole('heading', { level: 2 })).toHaveText(headings);
+			const structures = await editor.getByRole('heading', { level: 2 }).evaluateAll((nodes) =>
+				nodes.map((node) => {
+					const next = node.nextElementSibling;
+					return [node.textContent, next?.tagName, next?.querySelectorAll('li').length];
+				})
+			);
+			expect(structures).toEqual([
+				['Attendees', 'UL', 1],
+				['Agenda', 'UL', 1],
+				['Notes', 'P', 0],
+				['Action items', 'UL', 1]
+			]);
+			const check = editor.getByRole('checkbox');
+			await expect(check).toHaveCount(1);
+			await expect(check).not.toBeChecked();
+		};
+		await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + CREATED_ID);
+		await checkEditor();
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						new URL(req.url()).origin === MOCK_API_ORIGIN &&
+						new URL(req.url()).pathname === DOCS_BASE + '/' + CREATED_ID
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const read = await (await fresh).response();
+		expect(read?.status()).toBe(200);
+		expect(await read!.json()).toMatchObject({
+			id: CREATED_ID,
+			name,
+			contentJson: posted.contentJson,
+			contentHtml: posted.contentHtml
+		});
+		await checkEditor();
+		expect(docsWrites(requests).map((request) => [request.method, request.path])).toEqual([['POST', DOCS_BASE]]);
 	});
 });
