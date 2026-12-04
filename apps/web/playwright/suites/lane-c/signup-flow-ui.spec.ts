@@ -275,6 +275,33 @@ const openStep2 = async (view: Page, email: string) => {
 };
 
 test.describe('lane-c · the rest of the sign-up page', () => {
+	test('switching from a named team to solo registers the personal team', async ({ anon }) => {
+		const view = await anon('/auth/signup');
+		const calls = watchAppApi(view);
+		await openStep2(view, SOLO_EMAIL);
+		await view.keyboard.press('2');
+		await expect(view.getByRole('radio', { name: SIGN_UP.TEAM })).toBeChecked();
+		const teamField = view.locator('#signup-team');
+		await teamField.fill('Abandoned Studio');
+		await teamField.press('Tab');
+		await expect(teamField).not.toBeFocused();
+		await view.keyboard.press('1');
+		await expect(view.getByRole('radio', { name: SIGN_UP.SOLO })).toBeChecked();
+		await expect(view.locator('aside').getByText(soloTeamOf(NAME), { exact: true }).first()).toBeVisible();
+		const [response] = await Promise.all([
+			view.waitForResponse((r) => r.url() === APP_ORIGIN + REGISTER_PATH && r.request().method() === 'POST'),
+			view.getByRole('button', { name: SIGN_UP.GET_STARTED }).click()
+		]);
+		expect(response.status()).toBe(200);
+		expect(response.request().postDataJSON()).toMatchObject({
+			name: NAME,
+			email: SOLO_EMAIL,
+			team: soloTeamOf(NAME)
+		});
+		await expect(view).toHaveURL(APP_ORIGIN + '/auth/passcode');
+		expect(asksFor(calls(), REGISTER_PATH)).toHaveLength(1);
+	});
+
 	test('the solo path sends a team named after the person, and the loading state names it', async ({
 		anon,
 		shield
