@@ -2,7 +2,11 @@ import { expect, test, type Page } from '../../fixtures';
 import { signInAndVisit, type BootstrapFixture } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
-async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
+async function serveGoalPeriods(
+	page: Page,
+	ids: BootstrapFixture['ids'],
+	weeklyClients?: Array<{ id: string; name: string }>
+) {
 	const employeeId = ids.employee;
 	const listPath = '/api/time-goals';
 	const progressPath = `${listPath}/progress`;
@@ -10,7 +14,14 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 	const goals = [
 		{ id: 'daily-focus', name: 'Focus day', period: 'DAY', targetHours: 4 },
 		{ id: 'weekly-training', name: 'Training week', period: 'WEEK', targetHours: 8 }
-	].map((goal) => ({ ...goal, scope: 'EMPLOYEE', comparison: 'AT_LEAST', employeeId, isArchived: false }));
+	].map((goal) => ({
+		...goal,
+		scope: 'EMPLOYEE',
+		comparison: 'AT_LEAST',
+		employeeId,
+		isArchived: false,
+		...(goal.id === 'weekly-training' && weeklyClients ? { organizationContacts: [...weeklyClients] } : {})
+	}));
 
 	const currentProgress = () =>
 		goals
@@ -102,6 +113,11 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 						}
 						if (goal && !action && typeof body.targetHours === 'number') {
 							goal.targetHours = body.targetHours;
+							const contactIds = body.organizationContactIds;
+							if (Array.isArray(contactIds) && weeklyClients)
+								goal.organizationContacts = weeklyClients.filter((contact) =>
+									contactIds.includes(contact.id)
+								);
 							return route.fulfill({ headers, json: goal });
 						}
 					}
@@ -113,6 +129,112 @@ async function serveGoalPeriods(page: Page, ids: BootstrapFixture['ids']) {
 	);
 	return { mutations, unexpectedCalls };
 }
+
+test('removing a former client from a weekly goal persists its new scope', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const former = { id: 'client-former', name: 'Former client' };
+	const active = {
+		id: 'client-current',
+		name: 'Current Studio',
+		contactType: 'CLIENT',
+		organizationId: ids.organizationA,
+		tenantId: ids.tenantA
+	};
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, ids, [former]);
+	const origin = new URL(MOCK_ORIGIN).origin;
+	const contactsPath = '/api/organization-contact/pagination';
+	await page.route(
+		(url) => url.origin === origin && url.pathname === contactsPath,
+		async (route) => {
+			const req = route.request();
+			if (req.method() !== 'GET') return route.fallback();
+			const q = new URL(req.url()).searchParams;
+			const isScoped =
+				q.get('where[organizationId]') === ids.organizationA &&
+				q.get('where[tenantId]') === ids.tenantA &&
+				q.get('where[contactType]') === 'CLIENT';
+			return route.fulfill({
+				status: isScoped ? 200 : 400,
+				headers: { 'access-control-allow-origin': APP_ORIGIN, 'access-control-allow-credentials': 'true' },
+				json: isScoped ? { items: [active], total: 1 } : {}
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, '/goals');
+	const weekly = page
+		.getByRole('region', { name: 'Your goals' })
+		.getByRole('listitem')
+		.filter({ hasText: 'Training week' });
+	const dialog = page.getByRole('dialog', { name: 'Edit goal' });
+	const open = async () => {
+		await weekly.getByRole('button', { name: 'Actions for Training week', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Edit goal', exact: true }).click();
+	};
+	const reloadGoal = async () => {
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const u = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						u.origin === origin &&
+						u.pathname === '/api/time-goals' &&
+						u.searchParams.get('includeArchived') === 'true' &&
+						u.searchParams.get('organizationId') === ids.organizationA &&
+						u.searchParams.get('tenantId') === ids.tenantA
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await read).response();
+		expect(response?.ok()).toBe(true);
+		const data = (await response!.json()) as {
+			items: Array<{ id: string; organizationContacts: Array<{ id: string; name: string }> }>;
+		};
+		return data.items.find((goal) => goal.id === 'weekly-training');
+	};
+	await expect(weekly).toContainText(former.name);
+	await open();
+	const remove = dialog.getByRole('button', { name: 'Remove Former client', exact: true });
+	await expect(remove).toBeVisible();
+	await dialog.getByRole('button', { name: 'Add clients', exact: true }).click();
+	const options = page.getByRole('listbox');
+	await expect(options.getByRole('option', { name: /Current Studio/ })).toBeVisible();
+	await expect(options.getByRole('option', { name: /Former client/ })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	await dialog.getByLabel('Number of hours', { exact: true }).fill('10');
+	const save = dialog.getByRole('button', { name: 'Save changes', exact: true });
+	await save.click();
+	await expect(dialog).toHaveCount(0);
+	const rule = {
+		name: 'Training week',
+		comparison: 'AT_LEAST',
+		targetHours: 10,
+		period: 'WEEK',
+		billableOnly: false,
+		organizationId: ids.organizationA,
+		tenantId: ids.tenantA
+	};
+	const firstWrite = { method: 'PUT', path: '/api/time-goals/weekly-training', body: rule };
+	expect(mutations).toEqual([firstWrite]);
+	expect(await reloadGoal()).toMatchObject({ targetHours: 10, organizationContacts: [former] });
+	await expect(weekly).toContainText('8h 0m / 10h');
+	await expect(weekly).toContainText(former.name);
+	await open();
+	await remove.click();
+	await expect(dialog.getByText('Any client', { exact: true })).toBeVisible();
+	await save.click();
+	await expect(dialog).toHaveCount(0);
+	expect(await reloadGoal()).toMatchObject({ targetHours: 10, organizationContacts: [] });
+	await expect(weekly).not.toContainText(former.name);
+	await open();
+	await expect(dialog.getByText('Any client', { exact: true })).toBeVisible();
+	await expect(remove).toHaveCount(0);
+	expect(mutations).toEqual([firstWrite, { ...firstWrite, body: { ...rule, organizationContactIds: [] } }]);
+	expect(unexpectedCalls).toEqual([]);
+});
 
 test('raising a weekly goal target keeps the tracked time and mutations the percentage', async ({
 	page,
