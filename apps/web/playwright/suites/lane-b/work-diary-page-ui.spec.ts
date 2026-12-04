@@ -1316,6 +1316,66 @@ test('2 · the reads the day sends, each range as sent, computed in the zone the
 
 /* ------------------------------------------------------------------ 3. a slot's own sheet */
 
+test('choosing the second diary screenshot changes the full image and switching back restores the first', async ({
+	page,
+	fixture
+}) => {
+	const store = newStore(fixture);
+	await serveDiaryApi(page, store);
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`);
+
+	const own = fixture.ids.employee;
+	const ownSlots = store.slots.filter((slot) => slot.employeeId === own);
+	const first = ownSlots[0];
+	const shots = shotsRegionOf(page);
+	const sheet = page.getByRole('dialog');
+	const slotButtonOf = (slot: typeof first) =>
+		`button[aria-label="${copy(D.SLOT_LABEL, {
+			start: clockOf(new Date(slot.startedAt)),
+			end: clockOf(new Date(slot.stoppedAt))
+		})}"]`;
+
+	await shots.locator(slotButtonOf(first)).first().click({ timeout: 15_000 });
+	await expect(sheet.first()).toBeVisible({ timeout: 15_000 });
+	await expect.poll(() => sheet.count()).toBe(1);
+
+	const firstShot = copy(D.SHOT_OF, { index: 1, count: 2 });
+	const secondShot = copy(D.SHOT_OF, { index: 2, count: 2 });
+	const firstFull = shotAddress('slot-a-1', 'full');
+	const secondFull = shotAddress('slot-a-2', 'full');
+
+	const firstButton = sheet.getByRole('button', { name: firstShot, exact: true });
+	const secondButton = sheet.getByRole('button', { name: secondShot, exact: true });
+	const fullSizeLink = sheet.getByRole('link').filter({ hasText: D.OPEN_FULL });
+
+	await expect(firstButton).toHaveAttribute('aria-pressed', 'true');
+	await expect(secondButton).toHaveAttribute('aria-pressed', 'false');
+	await expect(fullSizeLink).toHaveAttribute('href', firstFull);
+	await expect
+		.poll(() => imagesOf(fullSizeLink))
+		.toContainEqual(expect.stringContaining(encodeURIComponent(firstFull)));
+
+	await secondButton.focus();
+	await page.keyboard.press('Space');
+
+	await expect(secondButton).toHaveAttribute('aria-pressed', 'true');
+	await expect(firstButton).toHaveAttribute('aria-pressed', 'false');
+	await expect(fullSizeLink).toHaveAttribute('href', secondFull);
+	await expect
+		.poll(() => imagesOf(fullSizeLink))
+		.toContainEqual(expect.stringContaining(encodeURIComponent(secondFull)));
+
+	await firstButton.focus();
+	await page.keyboard.press('Space');
+
+	await expect(firstButton).toHaveAttribute('aria-pressed', 'true');
+	await expect(secondButton).toHaveAttribute('aria-pressed', 'false');
+	await expect(fullSizeLink).toHaveAttribute('href', firstFull);
+	await expect
+		.poll(() => imagesOf(fullSizeLink))
+		.toContainEqual(expect.stringContaining(encodeURIComponent(firstFull)));
+});
+
 test('3 · a slot card opens its own sheet, and the sheet closes', async ({ page, fixture, shield }) => {
 	const store = newStore(fixture);
 	await serveDiaryApi(page, store);
