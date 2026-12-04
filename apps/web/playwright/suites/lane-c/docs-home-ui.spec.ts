@@ -335,6 +335,7 @@ const PAGE_CONTENT = {
 };
 
 type DocsStub = {
+	pages?: Array<Record<string, unknown>>;
 	/** The availability count: a number, `404`/`500` (answered here), or unset = let the read reach the mock. */
 	count?: number | 404 | 500;
 	/** Answer the two list reads at all; unset leaves every docs read to the mock. */
@@ -362,7 +363,7 @@ async function stubDocs(page: Page, fixture: BootstrapFixture, stub: DocsStub = 
 	const state: StubState = { restored: new Set(), created: null };
 
 	const treeRows = (): Array<Record<string, unknown>> => [
-		...TREE_ROWS(fixture),
+		...(stub.pages ?? TREE_ROWS(fixture)),
 		...(state.created ? [state.created] : []),
 		...TRASH_ROWS(fixture)
 			.filter((row) => state.restored.has(String(row.id)))
@@ -1080,6 +1081,86 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 });
 
 test.describe('lane-c · the page tree on the Docs home (docs-tree.tsx, use-docs-tree.ts:37-67)', () => {
+	test('moving a document under another page keeps its subpage with it after reload', async ({ page, fixture }) => {
+		const pages = TREE_ROWS(fixture);
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true, pages });
+		const movePath = DOCS_BASE + '/' + PARENT_ID + '/move';
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === movePath,
+			async (route) => {
+				if (route.request().method() !== 'POST') return route.fallback();
+				const parent = pages.find((row) => row.id === PARENT_ID);
+				if (!parent) throw new Error('Missing fixture parent');
+				const { parentId, index } = route.request().postDataJSON();
+				Object.assign(parent, { parentId, index });
+				return route.fulfill({ headers: CORS_HEADERS, json: parent });
+			}
+		);
+		const parentItem = treeItem(page, PARENT_ID);
+		await parentItem.hover();
+		await parentItem.getByRole('button', { name: 'Page actions', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Move to…', exact: true }).click();
+		const dialog = page.getByRole('dialog', { name: 'Move to…' });
+		const choices = dialog.getByRole('list', { name: 'Move to…' }).getByRole('button');
+		await expect(choices).toHaveText([NAMES[SIBLING_ID]]);
+		const [moved] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' &&
+					response.url().split('?')[0] === MOCK_API_ORIGIN + movePath
+			),
+			choices.getByText(NAMES[SIBLING_ID], { exact: true }).click()
+		]);
+		expect(moved.ok()).toBe(true);
+		expect(moved.request().postDataJSON()).toEqual({
+			parentId: SIBLING_ID,
+			index: 0,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		await expect(dialog).toBeHidden();
+		const expand = async (id: string) => {
+			const item = treeItem(page, id);
+			await expect(item).toBeVisible();
+			if ((await item.getAttribute('aria-expanded')) === 'false') await treeRow(page, id).press('ArrowRight');
+			await expect(item).toHaveAttribute('aria-expanded', 'true');
+		};
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.method() === 'GET' &&
+						request.frame() === page.mainFrame() &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === DOCS_BASE &&
+						url.searchParams.get('archived') === 'exclude' &&
+						url.searchParams.get('where[organizationId]') === fixture.ids.organizationA &&
+						url.searchParams.get('where[tenantId]') === fixture.ids.tenantA
+					);
+				})
+			);
+		const [request] = await Promise.all([read, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const stored = await request.response();
+		expect(stored?.status()).toBe(200);
+		expect((await stored!.json()).items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: SIBLING_ID, parentId: null }),
+				expect.objectContaining({ id: PARENT_ID, parentId: SIBLING_ID, index: 0 }),
+				expect.objectContaining({ id: CHILD_ID, parentId: PARENT_ID, index: 0 })
+			])
+		);
+		await expand(SIBLING_ID);
+		await expand(PARENT_ID);
+		for (const [index, id] of [SIBLING_ID, PARENT_ID, CHILD_ID].entries()) {
+			await expect(treeItem(page, id)).toHaveAttribute('aria-level', String(index + 1));
+			await expect(treeRow(page, id)).toHaveText(NAMES[id]);
+		}
+		expect(docsWrites(requests).map((request) => [request.method, request.path])).toEqual([['POST', movePath]]);
+	});
+
 	test('creating a subpage from its parent preserves its place in the document tree after reload', async ({
 		page,
 		fixture
