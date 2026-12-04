@@ -723,6 +723,37 @@ test.describe('lane-a · /shared-report and /embed/authorize: what a person sees
 
 	// --------------------------------- 3. a valid token, the report it opens
 
+	test('a shared report keeps euro and dollar earnings separate for tasks on the same project', async ({ page }) => {
+		const body = sharedReport({ includeAmounts: true });
+		const employeeLog = body.days[0].logs[0].employeeLogs[0];
+		const task = employeeLog.tasks[0];
+		const homePage = { ...task, duration: 3600, billRateValue: 40, billRateCurrency: 'EUR' };
+		const contactPage = {
+			...task,
+			task: { ...task.task, id: 't2', title: 'Contact page' },
+			duration: 1800,
+			billRateValue: 30,
+			billRateCurrency: 'USD'
+		};
+		employeeLog.tasks = [homePage, contactPage];
+		const stub = await stubMockRoutes(page, { [`GET ${SHARED_READ_PATH}`]: [{ status: 200, body }] });
+		const watched = await visitFresh(page, `${SHARED_PATH}#token=${SHARED_TOKEN}`);
+		const sheet = page.getByRole('region', { name: SHEET_LABEL });
+		const earnings = sheet
+			.locator('dl div')
+			.filter({ has: page.getByText(COLUMN_EARNINGS, { exact: true }) })
+			.locator('dd');
+		const breakdown = page.getByRole('table', { name: 'Time by project', exact: true });
+		const rowFor = (name: string) => breakdown.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
+		const amounts = /^(?:€40\.00 · \$15\.00|\$15\.00 · €40\.00)$/;
+		await expect(earnings).toHaveText(amounts);
+		await expect(rowFor('Website').getByRole('cell', { name: amounts })).toBeVisible();
+		await expect(rowFor('Home page').getByRole('cell', { name: '€40.00', exact: true })).toBeVisible();
+		await expect(rowFor('Contact page').getByRole('cell', { name: '$15.00', exact: true })).toBeVisible();
+		expect(stub.countOf(SHARED_READ_PATH)).toBe(1);
+		expect(watched.shapes()).toEqual([`GET ${SHARED_READ_PATH}`]);
+	});
+
 	test('a shared report shows the rate stored on the entry in its earnings and breakdown', async ({ page }) => {
 		const base = sharedReport();
 		const day = base.days[0];
