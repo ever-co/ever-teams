@@ -116,6 +116,77 @@ async function serveInvoices(page: Page, fixture: BootstrapFixture, invoices: ty
 
 test.describe('Invoice ledger on a phone', () => {
 	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+	test('returning from an invoice on a phone restores the overdue ledger filter', async ({ page, fixture }) => {
+		const target = { ...overdue, id: '797e867f-7973-4580-827f-727540404040' };
+		const detailPath = '/api/invoices/' + target.id;
+		await serveInvoices(page, fixture, [target, futureOpen]);
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === detailPath,
+			async (route) => {
+				const headers = {
+					'access-control-allow-origin': APP_ORIGIN,
+					'access-control-allow-credentials': 'true',
+					'access-control-allow-methods': 'GET, OPTIONS',
+					'access-control-allow-headers':
+						'authorization,content-type,tenant-id,organization-id,organization-team-id'
+				};
+				if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+				if (route.request().method() !== 'GET') return route.fallback();
+				return route.fulfill({
+					status: 200,
+					headers,
+					json: {
+						...target,
+						tenantId: fixture.ids.tenantA,
+						organizationId: fixture.ids.organizationA,
+						updatedAt: '2026-01-05T09:00:00.000Z',
+						invoiceItems: [],
+						terms: '',
+						invoiceType: 'BY_PROJECT_HOURS'
+					}
+				});
+			}
+		);
+		const writes: string[] = [];
+		page.on('request', (req) => {
+			const url = new URL(req.url());
+			if (
+				url.origin === MOCK_ORIGIN &&
+				url.pathname.startsWith('/api/invoices') &&
+				['PUT', 'POST', 'DELETE', 'PATCH'].includes(req.method())
+			)
+				writes.push(req.method() + ' ' + url.pathname);
+		});
+		await signInAndVisit(page, fixture, '/invoices', { scenario: { extraPermissions: ['INVOICES_VIEW'] } });
+		const tab = page.getByRole('tab', { name: /^Overdue/ });
+		const invoiceLink = (id: string) => page.getByRole('listitem').locator('a[href="/invoices/' + id + '"]');
+		await expect(invoiceLink(futureOpen.id)).toBeVisible();
+		await tab.tap();
+		await expect(tab).toHaveAttribute('aria-selected', 'true');
+		await expect(invoiceLink(futureOpen.id)).toHaveCount(0);
+		const [detail] = await Promise.all([
+			page.waitForResponse(
+				(r) =>
+					r.request().method() === 'GET' &&
+					new URL(r.url()).origin + new URL(r.url()).pathname === MOCK_ORIGIN + detailPath
+			),
+			invoiceLink(target.id).tap()
+		]);
+		expect(detail.ok()).toBe(true);
+		expect(await detail.json()).toMatchObject({ id: target.id, invoiceNumber: target.invoiceNumber });
+		await expect(page.getByRole('heading', { level: 1 })).toContainText(String(target.invoiceNumber));
+		await expect(page.getByRole('link', { name: target.toContact.name, exact: true }).first()).toHaveAttribute(
+			'href',
+			'/clients/' + target.toContactId
+		);
+		await page.goBack({ waitUntil: 'domcontentloaded' });
+		await expect(page).toHaveURL(/[?&]standing=overdue/);
+		await expect(tab).toHaveAttribute('aria-selected', 'true');
+		await expect(invoiceLink(target.id)).toBeVisible();
+		await expect(invoiceLink(futureOpen.id)).toHaveCount(0);
+		expect(writes).toEqual([]);
+	});
+
 	test('downloads the selected invoice from its row menu on a phone', async ({ page, fixture }) => {
 		const other = { ...futureOpen, status: 'VOID' };
 		const downloadPath = '/api/invoices/download/' + overdue.id;
