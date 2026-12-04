@@ -90,6 +90,76 @@ test('distinguishes hosted meetings from invitations on the same agenda', async 
 	expect(writes).toEqual([]);
 });
 
+test('an open invitee agenda follows a moved invitation after polling', async ({ page, fixture }) => {
+	const root = '/api/employee-appointment';
+	const invited = root + '/invited';
+	const newTitle = 'Moved invitation';
+	const seed = await page.request.post(MOCK_ORIGIN + root, {
+		data: {
+			...ownMeeting,
+			employeeId: fixture.ids.employee,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		}
+	});
+	expect(seed.ok()).toBe(true);
+
+	await page.clock.install({ time: new Date('2027-01-15T12:00:00Z') });
+	const calls: Array<{ method: string; path: string }> = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_ORIGIN &&
+			(url.pathname === root || url.pathname.startsWith(root + '/')) &&
+			req.method() !== 'OPTIONS'
+		)
+			calls.push({ method: req.method(), path: url.pathname });
+	});
+
+	let moved = false;
+	const updatedGuest = {
+		...guestMeeting,
+		agenda: newTitle,
+		startDateTime: '2027-01-16T16:00:00Z',
+		endDateTime: '2027-01-16T17:00:00Z'
+	};
+	const invitedGets = () => calls.filter((call) => call.method === 'GET' && call.path === invited).length;
+
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === invited,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			return route.fulfill({ response, status: 200, json: moved ? [updatedGuest] : [guestMeeting] });
+		}
+	);
+	await signInAndVisit(page, fixture, '/meet', { requireShell: false });
+
+	const agenda = page.getByTestId('meetings-agenda-day');
+	const hostCard = agenda.getByTestId('scheduled-meeting').filter({ hasText: OWN_TITLE });
+	const guestCard = agenda.getByTestId('scheduled-meeting').filter({ hasText: GUEST_TITLE });
+	await expect(hostCard).toBeVisible();
+	await expect(guestCard.getByText('Host: ' + GUEST_HOST, { exact: true })).toBeVisible();
+
+	const beforeInvitedGets = invitedGets();
+	moved = true;
+	await page.clock.fastForward(60_000);
+	await expect(guestCard).toHaveCount(0);
+	await expect(hostCard).toBeVisible();
+	expect(invitedGets()).toBeGreaterThan(beforeInvitedGets);
+	expect(calls.filter((call) => call.method !== 'GET')).toEqual([]);
+
+	const movedCard = agenda.getByTestId('scheduled-meeting').filter({ hasText: newTitle });
+	await expect(movedCard).toHaveCount(0);
+	await page.getByRole('button', { name: /next day/i }).click();
+	await expect(guestCard).toHaveCount(0);
+	await expect(hostCard).toHaveCount(0);
+	await expect(movedCard).toHaveCount(1);
+	await expect(movedCard.getByText('Invited', { exact: true })).toBeVisible();
+	await expect(movedCard.getByText('Host: ' + GUEST_HOST, { exact: true })).toBeVisible();
+	expect(calls.filter((call) => call.method !== 'GET')).toEqual([]);
+});
+
 test('retrying failed invitations keeps the hosted meeting on the agenda', async ({ page, fixture }) => {
 	await page.clock.setFixedTime(new Date('2027-01-15T10:00:00Z'));
 	const root = '/api/employee-appointment';
