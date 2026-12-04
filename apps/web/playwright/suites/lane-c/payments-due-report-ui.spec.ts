@@ -1856,6 +1856,90 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 		);
 	});
 
+	test('exporting a filtered payments statement waits for the selected member', async ({ page, fixture }) => {
+		const member = fixture.names.teammate;
+		await serveReport(page, {
+			honourIds: true,
+			days: [
+				{
+					offset: 0,
+					entries: [
+						{ employeeId: fixture.ids.employee, seconds: 3600, amount: 40, rate: 40, currency: 'USD' },
+						{
+							employeeId: fixture.ids.teammateEmployee,
+							seconds: 7200,
+							amount: 60,
+							rate: 30,
+							currency: 'EUR'
+						}
+					]
+				}
+			]
+		});
+		const selectedMember = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === REPORT_PATH &&
+			url.searchParams.get('employeeIds[0]') === fixture.ids.teammateEmployee &&
+			!url.searchParams.has('employeeIds[1]');
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(selectedMember, async (route) => {
+			if (route.request().method() === 'GET') await held;
+			await route.fallback();
+		});
+		const downloads: string[] = [];
+		page.on('download', (file) => downloads.push(file.suggestedFilename()));
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const managerCard = memberCard(page, fixture.names.user);
+		const selectedCard = memberCard(page, member);
+		await expect(managerCard).toContainText(moneyOf(40, 'USD'));
+		await expect(selectedCard).toContainText(moneyOf(60, 'EUR'));
+		await expect(exportButton(page)).toBeEnabled();
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: C.MEMBERS, exact: true }).click();
+		const read = page.waitForRequest(
+			(request) => request.method() === 'GET' && selectedMember(new URL(request.url()))
+		);
+		try {
+			await memberOption(page, member).click();
+			const query = new URL((await read).url()).searchParams;
+			expect(query.get('tenantId')).toBe(fixture.ids.tenantA);
+			expect(query.get('organizationId')).toBe(fixture.ids.organizationA);
+			await page.keyboard.press('Escape');
+			await page.keyboard.press('Escape');
+			await expect(removeMemberFilter(page, member)).toBeVisible();
+			await expect(managerCard).toContainText(moneyOf(40, 'USD'));
+			await expect(selectedCard).toContainText(moneyOf(60, 'EUR'));
+			await expect(exportButton(page)).toBeDisabled();
+			expect(downloads).toEqual([]);
+		} finally {
+			release();
+		}
+		expect((await (await read).response())?.status()).toBe(200);
+		await expect(managerCard).toHaveCount(0);
+		await expect(selectedCard).toContainText(moneyOf(60, 'EUR'));
+		await expect(exportButton(page)).toBeEnabled();
+		await exportButton(page).click();
+		const [file] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click()
+		]);
+		expect(downloads).toEqual([
+			`payments-due-${localDayKeyOf(monthPeriod().from)}-${localDayKeyOf(monthPeriod().to)}.csv`
+		]);
+		const path = await file.path();
+		if (!path) throw new Error('The selected member statement was not downloaded');
+		const csv = readFileSync(path, 'utf8');
+		expect(csv.codePointAt(0)).toBe(UTF8_BOM);
+		expect(csv.slice(1).split('\r\n')).toEqual([
+			`${C.MEMBER},${C.DATE},${P.export.DURATION_HOURS},${P.export.RATE_PER_HOUR},${P.export.CURRENCY},${P.COLUMN_OWED}`,
+			`${member},${localDayKeyOf(localDay(0))},2,30,EUR,60`,
+			`${member},${C.TOTAL},2,30,EUR,60`
+		]);
+	});
+
 	test('19 · clearing an empty member filter restores the owed statement in By day', async ({ page, fixture }) => {
 		await serveReport(page, {
 			honourIds: true,
