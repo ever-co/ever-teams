@@ -954,7 +954,21 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 		await paragraph.click();
 		await page.keyboard.press('Home');
 		await page.keyboard.press('Control+ArrowRight');
+		// Wait for Chrome to deliver the final selection to the editor before invoking a separate command.
+		const selectionChanged = page.evaluate(
+			(expected) =>
+				new Promise<void>((resolve) => {
+					const onChange = () => {
+						if (document.getSelection()?.toString() !== expected) return;
+						document.removeEventListener('selectionchange', onChange);
+						resolve();
+					};
+					document.addEventListener('selectionchange', onChange);
+				}),
+			word
+		);
 		for (let i = 0; i < word.length; i++) await page.keyboard.press('Shift+ArrowRight');
+		await selectionChanged;
 		expect(await page.evaluate(() => getSelection()?.toString())).toBe(word);
 		await page.keyboard.press('Control+Alt+m');
 		const panel = page.getByRole('complementary', { name: EN_DOCS.COMMENTS, exact: true });
@@ -1378,4 +1392,65 @@ test.describe('lane-c · a platform that never answered canWrite refuses the sav
 			TYPED_INTO_BODY
 		);
 	});
+});
+
+test('the document outline jumps to the correct section after an empty heading', async ({ page, fixture }) => {
+	await page.setViewportSize({ width: 1500, height: 900 });
+	const sections = [
+		{ label: 'Start', level: 1 },
+		{ label: '', level: 2 },
+		{ label: 'Delivery notes', level: 2 }
+	];
+	const paragraphs = Array.from({ length: 45 }, (_, i) => 'Document paragraph ' + (i + 1));
+	const contentJson = {
+		type: 'doc',
+		content: sections.flatMap(({ label, level }) => [
+			{ type: 'heading', attrs: { level }, content: label ? [{ type: 'text', text: label }] : [] },
+			...paragraphs.map((text) => ({ type: 'paragraph', content: [{ type: 'text', text }] }))
+		])
+	};
+	const contentHtml = sections
+		.map(
+			({ label, level }) =>
+				'<h' +
+				level +
+				'>' +
+				label +
+				'</h' +
+				level +
+				'>' +
+				paragraphs.map((text) => '<p>' + text + '</p>').join('')
+		)
+		.join('');
+	await stubDocsPage(page, fixture, { canWrite: false });
+	const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	await page.route(
+		(url) => url.origin + url.pathname === documentUrl,
+		(route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({
+				status: 200,
+				headers: CORS_HEADERS,
+				json: { ...stubPageOf(fixture, { canWrite: false }), contentJson, contentHtml }
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const outline = page.getByRole('navigation', { name: 'On this page', exact: true });
+	await expect(outline.getByRole('button')).toHaveText(['Start', 'Delivery notes']);
+	const article = page.getByRole('article');
+	const start = article.getByRole('heading', { name: 'Start', exact: true });
+	const target = article.getByRole('heading', { name: 'Delivery notes', exact: true });
+	const unnamed = article.getByRole('heading', { level: 2, name: '', exact: true });
+	await expect(unnamed).toHaveCount(1);
+	await expect(start).toBeInViewport();
+	await expect(target).not.toBeInViewport();
+	await outline.getByRole('button', { name: 'Delivery notes', exact: true }).click();
+	await expect(target).toBeInViewport({ ratio: 1 });
+	await expect(start).not.toBeInViewport();
+	await expect(unnamed).not.toBeInViewport();
+	await outline.getByRole('button', { name: 'Start', exact: true }).click();
+	await expect(start).toBeInViewport({ ratio: 1 });
+	await expect(target).not.toBeInViewport();
+	await expect(page).toHaveURL(new RegExp('/docs/' + PAGE_ID + '$'));
 });
