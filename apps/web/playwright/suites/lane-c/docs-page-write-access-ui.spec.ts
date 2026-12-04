@@ -527,6 +527,161 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 		expect(shield.consoleErrors()).toEqual([]);
 	});
 
+	test('a comment on selected text reopens from its highlight after reload', async ({ page, fixture }) => {
+		const threadId = '71000000-0000-4000-8000-000000000003';
+		const word = 'paragraph';
+		const message = 'Could we clarify this wording?';
+		const commentsPath = '/api/comment';
+		const documentPath = `${DOCS_BASE}/${PAGE_ID}`;
+		const anchorsPath = `${documentPath}/comment-anchors`;
+		const rangePath = `${documentPath}/comments/${threadId}/anchor`;
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		const commentsRead = (url: URL) =>
+			url.pathname === commentsPath &&
+			url.searchParams.get('where[entity]') === 'Document' &&
+			url.searchParams.get('where[entityId]') === PAGE_ID &&
+			url.searchParams.get('where[tenantId]') === scope.tenantId &&
+			url.searchParams.get('where[organizationId]') === scope.organizationId;
+		const anchorsRead = (url: URL) =>
+			url.pathname === anchorsPath &&
+			url.searchParams.get('tenantId') === scope.tenantId &&
+			url.searchParams.get('organizationId') === scope.organizationId;
+		const comments: Record<string, unknown>[] = [];
+		const anchors: Record<string, unknown>[] = [];
+		const writes: Array<{ method: string; path: string; body: unknown }> = [];
+		const stamp = { employeeId: fixture.ids.employee, createdByUserId: fixture.ids.user, parentId: null };
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [commentsPath, anchorsPath, rangePath].includes(url.pathname),
+			async (route) => {
+				const request = route.request();
+				const method = request.method();
+				const url = new URL(request.url());
+				const path = url.pathname;
+				if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (method === 'GET' && commentsRead(url)) {
+					return route.fulfill({ headers: CORS_HEADERS, json: { items: comments, total: comments.length } });
+				}
+				if (method === 'GET' && anchorsRead(url)) {
+					return route.fulfill({
+						headers: CORS_HEADERS,
+						json: { documentId: PAGE_ID, revision: 1, live: false, items: anchors }
+					});
+				}
+				if (path === commentsPath && method === 'POST') {
+					const body = request.postDataJSON();
+					writes.push({ method, path, body });
+					const comment = { ...body, ...stamp, id: threadId, createdAt: '2026-01-05T10:00:00Z' };
+					comments.push(comment);
+					return route.fulfill({ status: 201, headers: CORS_HEADERS, json: comment });
+				}
+				if (path === rangePath && method === 'PUT') {
+					const body = request.postDataJSON();
+					writes.push({ method, path, body });
+					const { blockId, start, end, quote, prefix, suffix } = body;
+					const anchor = {
+						commentId: threadId,
+						documentId: PAGE_ID,
+						blockId,
+						start,
+						end,
+						quote,
+						prefix,
+						suffix,
+						position: { status: 'exact', method: 'offsets', blockId, start, end, text: quote }
+					};
+					anchors.push(anchor);
+					return route.fulfill({ headers: CORS_HEADERS, json: anchor });
+				}
+				return route.fallback();
+			}
+		);
+		await openDocsPage(page, fixture, { canWrite: true });
+		const paragraph = blockAnchor(page, BLOCK_PARAGRAPH);
+		await expect(paragraph).toHaveText(TEXT.paragraph);
+		await paragraph.click();
+		await page.keyboard.press('Home');
+		await page.keyboard.press('Control+ArrowRight');
+		for (let i = 0; i < word.length; i++) await page.keyboard.press('Shift+ArrowRight');
+		expect(await page.evaluate(() => getSelection()?.toString())).toBe(word);
+		await page.keyboard.press('Control+Alt+m');
+		const panel = page.getByRole('complementary', { name: EN_DOCS.COMMENTS, exact: true });
+		await expect(panel.getByText(word, { exact: true })).toBeVisible();
+		const composer = panel.getByPlaceholder(EN_DOCS.COMMENT_ON_SELECTION_PLACEHOLDER);
+		await composer.fill(message);
+		const [posted, placed] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + commentsPath
+			),
+			page.waitForResponse(
+				(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + rangePath
+			),
+			composer.press('Control+Enter')
+		]);
+		expect(posted.status()).toBe(201);
+		expect(placed.ok()).toBe(true);
+		const highlight = paragraph.locator(`[data-thread-range="${threadId}"]`);
+		await expect(highlight).toHaveText(word);
+		const range = { blockId: BLOCK_PARAGRAPH, start: 6, end: 15, quote: word, prefix: 'Probe ', suffix: ' text.' };
+		const otherMessage = 'A separate point about the whole block';
+		const otherId = '71000000-0000-4000-8000-000000000004';
+		// Another member opens a newer thread on this block while the first member reloads.
+		comments.push({
+			id: otherId,
+			entity: 'Document',
+			entityId: PAGE_ID,
+			comment: `[[block:${BLOCK_PARAGRAPH}]]\n${otherMessage}`,
+			employeeId: fixture.ids.teammateEmployee,
+			createdByUserId: fixture.ids.teammateUser,
+			parentId: null,
+			createdAt: '2026-01-05T10:01:00Z'
+		});
+		const readFromDocument = async (matches: (url: URL) => boolean) => {
+			const request = await page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					matches(url)
+				);
+			});
+			const response = await request.response();
+			if (!response?.ok()) throw new Error(`The reloaded document could not read ${request.url()}`);
+			return response.json();
+		};
+		const [[read, threads]] = await Promise.all([
+			page
+				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+				.then(() => Promise.all([readFromDocument(anchorsRead), readFromDocument(commentsRead)])),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		expect(read).toMatchObject({ documentId: PAGE_ID, items: [{ commentId: threadId, ...range }] });
+		expect(threads).toMatchObject({ items: [{ id: threadId }, { id: otherId }] });
+		await expect(highlight).toHaveText(word);
+		await expect(panel).toBeHidden();
+		await highlight.click();
+		const selected = panel.locator(`[data-thread-id="${threadId}"]`);
+		await expect(selected.getByText(message, { exact: true })).toBeVisible();
+		await expect(selected.getByText(word, { exact: true })).toBeVisible();
+		await expect(panel.getByText(otherMessage, { exact: true })).toBeVisible();
+		await expect(highlight).toHaveClass(/\bdocs-comment-range-active\b/);
+		expect(writes).toEqual([
+			{
+				method: 'POST',
+				path: commentsPath,
+				body: {
+					...scope,
+					entity: 'Document',
+					entityId: PAGE_ID,
+					entityName: PAGE_NAME,
+					comment: `[[block:${BLOCK_PARAGRAPH}]]\n${message}`
+				}
+			},
+			{ method: 'PUT', path: rangePath, body: { ...scope, ...range } }
+		]);
+	});
+
 	test('reopening a resolved document discussion keeps its reply with the original thread', async ({
 		page,
 		fixture,
