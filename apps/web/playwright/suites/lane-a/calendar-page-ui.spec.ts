@@ -1576,6 +1576,137 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		);
 	});
 
+	test('retrying a refused calendar label removal updates only the selected entry', async ({ page, fixture }) => {
+		const ids = fixture.ids;
+		const state = servedFor(fixture);
+		const log = state.logs.find((entry) => entry.id === 'own-manual')!;
+		const keep = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000ec7', name: 'Client visit', color: '#118844' };
+		const drop = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000ec8', name: 'Follow-up', color: '#4466aa' };
+		const labels = [keep, drop];
+		log.tags = [...labels];
+		await serveCalendarApi(page, state);
+		const origin = MOCK_API_ORIGIN;
+		const listPath = '/api/task-metadata/bootstrap';
+		const suffix = '/tags';
+		const entryPath = LOGS_PATH + '/' + log.id + suffix;
+		const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+		const writes: Array<{ path: string; body: unknown }> = [];
+		await page.route(
+			(url) =>
+				url.origin === origin &&
+				(url.pathname === listPath ||
+					(url.pathname.startsWith(LOGS_PATH + '/') && url.pathname.endsWith(suffix))),
+			async (route) => {
+				const req = route.request();
+				const url = new URL(req.url());
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() === 'GET' && url.pathname === listPath) {
+					const q = url.searchParams;
+					const matches =
+						q.get('organizationId') === ids.organizationA &&
+						q.get('organizationTeamId') === ids.teamA &&
+						q.get('include')?.split(',').includes('taskLabels');
+					if (!matches) return route.fallback();
+					const response = await route.fetch();
+					const metadata = await response.json();
+					return route.fulfill({
+						response,
+						json: {
+							...metadata,
+							taskLabels: {
+								items: labels.map((label) => ({ ...label, ...scope, organizationTeamId: ids.teamA })),
+								total: labels.length
+							}
+						}
+					});
+				}
+				if (req.method() !== 'PUT') return route.fallback();
+				const body = req.postDataJSON();
+				writes.push({ path: url.pathname, body });
+				if (url.pathname !== entryPath || !Array.isArray(body.tags))
+					return route.fulfill({ status: 400, headers: CORS_HEADERS, json: {} });
+				if (writes.length === 1)
+					return route.fulfill({
+						status: 409,
+						headers: CORS_HEADERS,
+						json: { message: 'The entry changed' }
+					});
+				log.tags = labels.filter((label) => body.tags.includes(label.id));
+				return route.fulfill({ status: 200, headers: CORS_HEADERS, json: log });
+			}
+		);
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await weekView(page);
+		const details = popoverOf(page);
+		await entryOf(page, fixture.names.task).click();
+		const chooser = details.getByRole('button', { name: LABELS.LABELS, exact: true });
+		await expect(chooser).toContainText(keep.name);
+		await expect(chooser).toContainText(drop.name);
+		await chooser.click();
+		const choices = page.getByRole('list', { name: LABELS.LABELS, exact: true });
+		const check = (name: string) =>
+			choices
+				.getByRole('listitem')
+				.filter({ has: page.getByText(name, { exact: true }) })
+				.getByRole('checkbox');
+		const kept = check(keep.name);
+		const removed = check(drop.name);
+		await expect(kept).toBeChecked();
+		await expect(removed).toBeChecked();
+		const toggle = () =>
+			Promise.all([
+				page.waitForResponse((res) => res.request().method() === 'PUT' && res.url() === origin + entryPath),
+				removed.click()
+			]);
+		const [refused] = await toggle();
+		expect(refused.status()).toBe(409);
+		await expect(page.locator('[data-sonner-toast]').filter({ hasText: LABELS.SAVE_FAILED })).toBeVisible();
+		await expect(removed).toBeChecked();
+		await expect(kept).toBeChecked();
+		const expected = { path: entryPath, body: { tags: [keep.id], ...scope } };
+		expect(writes).toEqual([expected]);
+		const isOwnEntriesRead = (req: import('@playwright/test').Request) => {
+			const url = new URL(req.url());
+			return (
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				url.origin === origin &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('employeeIds[0]') === ids.employee &&
+				url.searchParams.get('organizationId') === ids.organizationA &&
+				url.searchParams.get('tenantId') === ids.tenantA
+			);
+		};
+		const readAfterRetry = page.waitForRequest((req) => writes.length === 2 && isOwnEntriesRead(req));
+		const [saved] = await toggle();
+		expect(saved.ok()).toBe(true);
+		expect(await saved.json()).toMatchObject({ id: log.id, tags: [keep] });
+		const expectedRead = expect.arrayContaining([expect.objectContaining({ id: log.id, tags: [keep] })]);
+		const refreshed = await (await readAfterRetry).response();
+		expect(refreshed?.ok()).toBe(true);
+		expect(await refreshed!.json()).toEqual(expectedRead);
+		await expect(removed).not.toBeChecked();
+		await expect(kept).toBeChecked();
+		await page.keyboard.press('Escape');
+		await expect(choices).toBeHidden();
+		await expect(chooser).toContainText(keep.name);
+		await expect(chooser).not.toContainText(drop.name);
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() => page.waitForRequest(isOwnEntriesRead));
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await read).response();
+		expect(response?.ok()).toBe(true);
+		expect(await response!.json()).toEqual(expectedRead);
+		await entryOf(page, fixture.names.task).click();
+		await expect(chooser).toContainText(keep.name);
+		await expect(chooser).not.toContainText(drop.name);
+		expect(writes).toEqual([expected, expected]);
+		await page.unrouteAll({ behavior: 'wait' });
+	});
+
 	test('4 · an entry under a click: the details the block opens, and the dialog its Edit button opens', async ({
 		page,
 		fixture
@@ -2411,10 +2542,9 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		measure('first hour 8', late);
 		expect(late.styleTop).toBe('144px');
 		expect(late.styleHeight).toBe('144px');
-		const gutter = await textOf(rowHeadersOf(page).first());
-		measure('hour gutter', gutter);
-		expect(gutter).toContain(hourLabelOf(dayOfEntry, 8));
-		expect(gutter).not.toContain(hourLabelOf(dayOfEntry, 0));
+		const gutter = rowHeadersOf(page).first();
+		await expect(gutter.getByText(hourLabelOf(dayOfEntry, 8), { exact: true })).toBeVisible();
+		await expect(gutter.getByText(hourLabelOf(dayOfEntry, 0), { exact: true })).toHaveCount(0);
 
 		/* Reset puts all four settings back and then hides itself */
 		await popoverOf(page).getByRole('button', { name: CAL.SETTINGS.RESET, exact: true }).click({ timeout: 15_000 });
