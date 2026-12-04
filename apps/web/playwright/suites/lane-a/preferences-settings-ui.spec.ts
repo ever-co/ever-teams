@@ -9,6 +9,7 @@ import {
 	APP_ORIGIN,
 	hardVisit,
 	overrideRuntimeEnv,
+	signInAndVisit,
 	signInWithFixture,
 	stubNextAuthSession,
 	waitForShellReady
@@ -1148,6 +1149,73 @@ test.describe('Settings › Personal › Preferences', () => {
 			]),
 			'the refused language save printed a console error nobody named'
 		).toEqual([]);
+	});
+
+	test('changing the profile time zone preserves Monday working hours after reload', async ({ fixture, page }) => {
+		const path = '/settings/personal/working-hours';
+		const served = await servePreferences(page, {
+			profile: profileOf(fixture.ids, fixture.names, { timeZone: 'UTC' }),
+			languages: [{ code: 'en', name: 'English' }]
+		});
+		await signInAndVisit(page, fixture, path);
+
+		const monday = page
+			.locator('#working-hours .min-h-14')
+			.filter({ has: page.getByRole('switch', { name: 'Monday', exact: true }) });
+		const start = monday.getByRole('textbox', { name: 'Monday, start of range 1', exact: true });
+		const end = monday.getByRole('textbox', { name: 'Monday, end of range 1', exact: true });
+		const total = monday.getByText('5h 30m', { exact: true }).and(page.locator(':visible'));
+		await start.fill('10:15 AM');
+		await end.fill('3:45 PM');
+		await end.press('Tab');
+		await expect(total).toBeVisible();
+
+		const changeZone = page.getByRole('link', { name: 'Change it in Preferences', exact: true });
+		const note = changeZone.locator('..');
+		await expect(note).toContainText('Times follow your time zone, UTC.');
+		await changeZone.click();
+		await expect(page).toHaveURL(APP_ORIGIN + PREFERENCES_PATH);
+		await openZonePicker(page);
+		const saved = await pickZoneRow(page, ['UTC']);
+		await saved.item.click();
+		await expect(zoneTrigger(page)).toContainText(saved.label);
+		await expect
+			.poll(() => served.profileWrites().map((call) => JSON.parse(String(call.body))))
+			.toEqual([
+				{
+					timeZone: saved.value,
+					id: fixture.ids.user,
+					tenantId: fixture.ids.tenantA,
+					organizationId: fixture.ids.organizationA
+				}
+			]);
+
+		await page.goBack();
+		await expect(page).toHaveURL(APP_ORIGIN + path);
+		const zoneSentence = 'Times follow your time zone, ' + saved.label + '.';
+		await expect(note).toContainText(zoneSentence);
+
+		const profileRead = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === USER_ME_PATH
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await profileRead).response();
+		expect(response?.ok()).toBe(true);
+		expect(await response!.json()).toMatchObject({ id: fixture.ids.user, timeZone: saved.value });
+		await expect(note).toContainText(zoneSentence);
+		await expect(start).toHaveValue('10:15 AM');
+		await expect(end).toHaveValue('3:45 PM');
+		await expect(total).toBeVisible();
 	});
 
 	test('6 time zone: the row, the picker, its search, a saved zone, the shell notice after', async ({
