@@ -2,6 +2,61 @@ import { expect, test } from '../../fixtures';
 import { stubNextAuthSession } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
+test('retrying product updates in the open panel marks the recovered update as seen', async ({ app, page }) => {
+	const entry = {
+		id: 'diary-update',
+		title: 'Work diary improvements',
+		content: 'Open your recorded time from the calendar.',
+		date: '2026-10-03',
+		platform: 'ever-teams',
+		isFeature: false
+	};
+	let available = false;
+	const feed = (url: URL) =>
+		url.origin === MOCK_ORIGIN &&
+		url.pathname === '/api/changelog' &&
+		url.searchParams.get('platform') === entry.platform &&
+		url.searchParams.get('isFeature') === String(entry.isFeature);
+	await page.route(feed, async (route) => {
+		const request = route.request();
+		const headers = {
+			'Access-Control-Allow-Origin': APP_ORIGIN,
+			'Access-Control-Allow-Credentials': 'true',
+			'Access-Control-Allow-Methods': 'GET, OPTIONS',
+			'Access-Control-Allow-Headers': request.headers()['access-control-request-headers'] ?? 'Content-Type'
+		};
+		if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+		if (request.method() !== 'GET') return route.fallback();
+		if (!available) return route.fulfill({ status: 503, headers, json: { message: 'Updates unavailable' } });
+		return route.fulfill({ headers, json: { items: [entry] } });
+	});
+	const read = (status: number) =>
+		page.waitForResponse(
+			(response) =>
+				feed(new URL(response.url())) && response.request().method() === 'GET' && response.status() === status
+		);
+	await Promise.all([read(503), app('/')]);
+	const trigger = page.getByRole('button', { name: "What's new", exact: true });
+	await trigger.click();
+	const panel = page.getByRole('dialog', { name: "What's new" });
+	await expect(panel.getByText('The latest updates could not be loaded.', { exact: true })).toBeVisible();
+	available = true;
+	await Promise.all([read(200), panel.getByRole('button', { name: 'Try again', exact: true }).click()]);
+	const item = panel
+		.getByRole('listitem')
+		.filter({ has: page.getByRole('heading', { name: entry.title, exact: true }) });
+	await expect(item.getByText(entry.content, { exact: true })).toBeVisible();
+	await expect(item.getByText('New', { exact: true })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(panel).toBeHidden();
+	await Promise.all([read(200), page.reload({ waitUntil: 'domcontentloaded' })]);
+	await expect(trigger).toBeVisible();
+	await expect(trigger.getByTestId('whats-new-unseen-dot')).toHaveCount(0);
+	await trigger.click();
+	await expect(item.getByText(entry.content, { exact: true })).toBeVisible();
+	await expect(item.getByText('New', { exact: true })).toHaveCount(0);
+});
+
 test('reading a product update clears the other tab and flags only newer entries on reload', async ({
 	app,
 	page,
