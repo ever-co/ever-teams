@@ -722,6 +722,119 @@ const settleToasts = async (page: Page) => {
 };
 
 test.describe('Settings Workspace General', () => {
+	test('changing the workspace week start moves the Calendar week and its time-log query', async ({
+		page,
+		fixture
+	}) => {
+		const orgId = fixture.ids.organizationA;
+		const orgPath = organizationPathOf(fixture.ids);
+		const served = await serveWorkspaceApi(page, orgId, { organization: ADMIN_FIELDS });
+		await signInAndVisit(page, fixture, PAGE_PATH, { scenario: OWNER_SCENARIO });
+		const weekCombo = combo(page, msg('settings.workspace.WEEK_START_LABEL'));
+		await expect(weekCombo).toHaveText(weekdayName(0), { timeout: 40_000 });
+		await page.clock.setFixedTime(new Date('2026-12-02T12:00:00Z'));
+
+		const bounds = await page.evaluate(() => ({
+			timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+			sunday: {
+				start: new Date(2026, 10, 28).toISOString(),
+				end: new Date(2026, 11, 6, 23, 59, 59, 999).toISOString()
+			},
+			monday: {
+				start: new Date(2026, 10, 29).toISOString(),
+				end: new Date(2026, 11, 7, 23, 59, 59, 999).toISOString()
+			}
+		}));
+		const waitForLogs = (range: { start: string; end: string }) =>
+			page
+				.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.method() === 'GET' &&
+						request.frame() === page.mainFrame() &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === '/api/timesheet/time-log' &&
+						url.searchParams.get('employeeIds[0]') === fixture.ids.employee &&
+						Array.from(url.searchParams.keys()).filter((key) => key.startsWith('employeeIds[')).length ===
+							1 &&
+						url.searchParams.get('organizationId') === orgId &&
+						url.searchParams.get('tenantId') === fixture.ids.tenantA &&
+						url.searchParams.get('timeZone') === bounds.timeZone &&
+						url.searchParams.get('startDate') === range.start &&
+						url.searchParams.get('endDate') === range.end
+					);
+				})
+				.then((request) => request.response());
+		const waitForOrg = () =>
+			page
+				.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === orgPath
+					);
+				})
+				.then((request) => request.response());
+		const calendarUrl = APP_ORIGIN + '/calendar';
+		const visibleDays = () =>
+			page
+				.locator('[role="gridcell"][data-calendar-day]:visible')
+				.evaluateAll((cells) => cells.map((cell) => cell.getAttribute('data-calendar-day')));
+		const sunday = [
+			'2026-11-29',
+			'2026-11-30',
+			'2026-12-01',
+			'2026-12-02',
+			'2026-12-03',
+			'2026-12-04',
+			'2026-12-05'
+		];
+		const monday = [...sunday.slice(1), '2026-12-06'];
+		const [originalOrg] = await Promise.all([
+			page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()).then(waitForOrg),
+			page.goto(calendarUrl, { waitUntil: 'domcontentloaded' })
+		]);
+		expect(originalOrg?.ok()).toBe(true);
+		expect(await originalOrg?.json()).toMatchObject({ id: orgId, startWeekOn: 'SUNDAY' });
+		const weekTab = page.getByRole('tab', { name: 'Week', exact: true });
+		const [originalLogs] = await Promise.all([waitForLogs(bounds.sunday), weekTab.click()]);
+		expect(originalLogs?.ok()).toBe(true);
+		await expect.poll(visibleDays, { timeout: 20_000 }).toEqual(sunday);
+
+		await page.goto(APP_ORIGIN + PAGE_PATH, { waitUntil: 'domcontentloaded' });
+		await expect(weekCombo).toHaveText(weekdayName(0));
+		await pickOptionMatching(page, weekCombo, asAnchor(weekdayName(1)));
+		const write = await waitForWrite(served, 'PUT', orgPath);
+		expect(ownFieldsOf(write.body)).toMatchObject({
+			name: served.storedOrganization().name,
+			startWeekOn: 'MONDAY'
+		});
+		await expectSaveToast(
+			page,
+			msg('settings.workspace.WEEK_START_SAVED'),
+			msg('settings.workspace.EVERY_PAGE_OUTCOME')
+		);
+		await expect(weekCombo).toHaveText(weekdayName(1));
+
+		const verifyMonday = async (navigate: () => Promise<unknown>) => {
+			const reads = page
+				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+				.then(() => Promise.all([waitForOrg(), waitForLogs(bounds.monday)]));
+			await navigate();
+			const [organization, logs] = await reads;
+			expect(organization?.ok()).toBe(true);
+			expect(await organization?.json()).toMatchObject({ id: orgId, startWeekOn: 'MONDAY' });
+			expect(logs?.ok()).toBe(true);
+			await expect(weekTab).toHaveAttribute('aria-selected', 'true');
+			await expect.poll(visibleDays, { timeout: 20_000 }).toEqual(monday);
+		};
+		await verifyMonday(() => page.goto(calendarUrl, { waitUntil: 'domcontentloaded' }));
+		await verifyMonday(() => page.reload({ waitUntil: 'domcontentloaded' }));
+		expect(served.writes().filter((call) => call.method === 'PUT' && call.path === orgPath)).toHaveLength(1);
+	});
+
 	test('1 every section and row as printed, with every field served', async ({ page, mock, fixture, shield }) => {
 		const path = organizationPathOf(fixture.ids);
 		const served = await serveWorkspaceApi(page, fixture.ids.organizationA, { organization: ADMIN_FIELDS });
