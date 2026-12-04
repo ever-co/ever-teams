@@ -9,6 +9,55 @@ type AppointmentPost = {
 	endDateTime: string;
 };
 
+test.describe('meeting time on the Madrid agenda', () => {
+	test.use({ timezoneId: 'Europe/Madrid' });
+	test('scheduling after midnight in Kathmandu puts the meeting on the preceding Madrid agenda day', async ({
+		app,
+		page,
+		fixture
+	}) => {
+		const title = 'Morning handover';
+		const collection = MOCK_ORIGIN + '/api/employee-appointment';
+		await page.clock.setFixedTime(new Date('2027-01-15T10:00:00Z'));
+		await app('/meet', { requireShell: false });
+		await page.getByTestId('meetings-schedule').click();
+		const dialog = page.getByRole('dialog');
+		await dialog.locator('#meeting-title').fill(title);
+		await dialog.getByTestId('meeting-time-zone').click();
+		await page.locator('input[placeholder="Search by city or region"]').fill('Asia/Kat');
+		await page.getByRole('option', { name: /^Asia\/Kat\S+ UTC \+05:45$/ }).click();
+		await dialog.locator('#meeting-date').fill('2027-01-16');
+		await dialog.locator('#meeting-time').fill('00:15');
+		const expectedStart = '2027-01-15T18:30:00.000Z';
+		const localTime = await page.evaluate(
+			(iso) => new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(iso)),
+			expectedStart
+		);
+		await expect(dialog.getByTestId('meeting-local-time')).toHaveText('Where you are: ' + localTime);
+		const [created] = await Promise.all([
+			page.waitForResponse((r) => r.url() === collection && r.request().method() === 'POST'),
+			dialog.getByRole('button', { name: 'Schedule', exact: true }).click()
+		]);
+		expect(created.ok()).toBe(true);
+		const expected = {
+			agenda: title,
+			employeeId: fixture.ids.employee,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			startDateTime: expectedStart,
+			endDateTime: '2027-01-15T19:00:00.000Z'
+		};
+		expect(created.request().postDataJSON()).toMatchObject(expected);
+		expect(await created.json()).toMatchObject({ ...expected, id: expect.any(String) });
+		await expect(page.getByTestId('meeting-scheduled')).toContainText(title);
+		await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+		const card = page.getByTestId('scheduled-meeting').filter({ hasText: title });
+		await expect(card).toBeVisible();
+		await page.getByRole('button', { name: /next day/i }).click();
+		await expect(card).toHaveCount(0);
+	});
+});
+
 test('rejects a skipped spring-forward time, keeps the form, then accepts the corrected time', async ({
 	app,
 	page
