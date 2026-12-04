@@ -1491,6 +1491,48 @@ test.describe('lane-a · Settings › Team › Members: invitations, requests to
 		expect(consoleFindings(shield), 'one clean send logged nothing').toEqual([]);
 	});
 
+	test('correcting the last invitation address with Backspace sends only the intended invitations', async ({
+		page,
+		app,
+		fixture
+	}) => {
+		const first = 'editor@example.test';
+		const removed = 'second.address@example.test';
+		const corrected = 'second.editor@example.test';
+		const harness = await serveInvitations(page, fixture.ids, { invitations: [], requests: [] });
+		await app(PAGE_PATH);
+		const send = await openInviteDialog(page);
+		await typeAddresses(page, [first, removed]);
+		const chips = chipsList(page).locator('li');
+		await expect(chips).toHaveText([first, removed]);
+		const input = emailsField(page);
+		await expect(input).toHaveValue('');
+		await input.press('Backspace');
+		await expect(chips).toHaveText([first]);
+		await typeAddresses(page, [corrected]);
+		await expect(chips).toHaveText([first, corrected]);
+		expect(harness.writesOf(EMAILS_ROUTE)).toHaveLength(0);
+		await send.click();
+		await expect(dialogOf(page)).toHaveCount(0);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const rows = invitationRows(page);
+		await expect(rows).toHaveCount(2);
+		for (const email of [first, corrected]) {
+			await expect(rows.filter({ has: page.getByText(email, { exact: true }) })).toBeVisible();
+		}
+		await expect(rowNamed(rows, removed)).toHaveCount(0);
+		const writes = harness.writesOf(EMAILS_ROUTE);
+		expect(writes).toHaveLength(1);
+		const body = JSON.parse(String(writes[0].body));
+		expect(body.emailIds).toEqual([first, corrected]);
+		expect(body).toMatchObject({
+			teamIds: [fixture.ids.teamA],
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		expect(harness.writesOf(RESEND_ROUTE)).toHaveLength(0);
+	});
+
 	test('18 · several addresses at once: what the dialog says, and exactly what leaves', async ({
 		page,
 		app,
