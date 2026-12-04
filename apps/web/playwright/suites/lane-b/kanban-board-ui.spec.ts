@@ -2003,3 +2003,95 @@ test("a team with no task statuses gets the board's own empty state instead of l
 
 	expect(consoleFindings(shield)).toEqual([]);
 });
+
+test('undoing a partially accepted task update restores only the task that changed', async ({ page, fixture }) => {
+	const script = boardScript(fixture);
+	const [changed, untouched, refused] = script.tasks;
+	const [open, , review] = script.statuses;
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const api = await serveBoard(page, script, fixture.ids.task);
+	type Change = { taskStatusId: string };
+	type Bulk = { items?: Array<{ taskId: string; changes: Change }>; taskIds?: string[]; changes?: Change };
+	const requests: Bulk[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === TASKS_ROUTE + '/bulk-update',
+		async (route) => {
+			const request = route.request();
+			if (request.method() !== 'POST') return route.fallback();
+			const body: Bulk = request.postDataJSON();
+			requests.push(body);
+			const items = body.items ?? (body.taskIds ?? []).map((taskId) => ({ taskId, changes: body.changes }));
+			const results = items.map(({ taskId, changes }) => {
+				const task = api.tasks.find((row) => row.id === taskId);
+				const status = api.statuses.find((row) => row.id === changes?.taskStatusId);
+				if (!task || !status || taskId === refused.id)
+					return { taskId, ok: false, error: 'Task update refused' };
+				const previous = { taskStatusId: task.taskStatusId };
+				task.taskStatusId = status.id;
+				task.status = status.name;
+				return { taskId, ok: true, previous };
+			});
+			const applied = results.filter((result) => result.ok).length;
+			return route.fulfill({
+				status: 200,
+				headers: CORS_HEADERS,
+				json: { applied, refused: results.length - applied, results }
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, '/team/tasks');
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const statusOf = (id: string, name: string) =>
+		grid.locator(`[data-task-id="${id}"]`).getByRole('button', { name: new RegExp('^Status: ' + name + '$', 'i') });
+	await expect(statusOf(changed.id, 'open')).toBeVisible();
+	await expect(statusOf(refused.id, 'in progress')).toBeVisible();
+	for (const task of [changed, refused])
+		await grid.getByRole('checkbox', { name: 'Select ' + task.title, exact: true }).click();
+	await page.getByRole('toolbar').getByRole('button', { name: 'Status', exact: true }).click();
+	await page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(/^code review$/i) })
+		.click();
+	const notice = page.locator('[data-sonner-toast]').filter({ hasText: /1 changed, 1 refused/i });
+	await expect(notice).toBeVisible();
+	const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+	expect(requests).toEqual([
+		{ ...scope, taskIds: expect.arrayContaining([changed.id, refused.id]), changes: { taskStatusId: review.id } }
+	]);
+	expect(requests[0].taskIds).toHaveLength(2);
+	await expect(statusOf(changed.id, 'code review')).toBeVisible();
+	await expect(statusOf(refused.id, 'in progress')).toBeVisible();
+	await notice.getByRole('button', { name: 'Undo', exact: true }).click();
+	await expect(page.getByText('1 task put back.', { exact: true })).toBeVisible();
+	expect(requests[1]).toEqual({ ...scope, items: [{ taskId: changed.id, changes: { taskStatusId: open.id } }] });
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.method() === 'GET' &&
+					request.frame() === page.mainFrame() &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === TEAM_TASKS_ROUTE
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await read).response();
+	expect(response?.status()).toBe(200);
+	const saved = await response!.json();
+	expect(saved.items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: changed.id, taskStatusId: open.id }),
+			expect.objectContaining({ id: refused.id, taskStatusId: script.statuses[1].id }),
+			expect.objectContaining({ id: untouched.id, taskStatusId: open.id })
+		])
+	);
+	await expect(statusOf(changed.id, 'open')).toBeVisible();
+	await expect(statusOf(untouched.id, 'open')).toBeVisible();
+	await expect(statusOf(refused.id, 'in progress')).toBeVisible();
+	expect(requests).toHaveLength(2);
+	expect(api.writes()).toEqual([]);
+});
