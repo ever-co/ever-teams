@@ -992,6 +992,53 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 		).toEqual([]);
 	});
 
+	test('a copied block link highlights the same paragraph when opened with read access', async ({
+		page,
+		context,
+		fixture
+	}) => {
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await openDocsPage(page, fixture, { canWrite: true });
+		const source = blockAnchor(page, BLOCK_PARAGRAPH);
+		await expect(source).toHaveText(TEXT.paragraph);
+		await source.click();
+		await page.keyboard.press('Home');
+		await page.keyboard.press('Shift+End');
+		expect(await page.evaluate(() => getSelection()?.toString())).toBe(TEXT.paragraph);
+		await page.getByRole('button', { name: EN_DOCS.COPY_BLOCK_LINK, exact: true }).click();
+		await expect(page.getByText(EN_DOCS.LINK_COPIED, { exact: true })).toBeVisible();
+		const copied = await page.evaluate(() => navigator.clipboard.readText());
+		expect(
+			copied === `${APP_ORIGIN}/docs/${PAGE_ID}?block=${BLOCK_PARAGRAPH}`,
+			'Clipboard contains the selected paragraph link'
+		).toBe(true);
+
+		const reader = await context.newPage();
+		await stubDocsPage(reader, fixture, { canWrite: false });
+		const documentRead = reader.waitForResponse(
+			(response) =>
+				response.request().method() === 'GET' &&
+				response.url().split('?')[0] === `${MOCK_API_ORIGIN}${DOCS_BASE}/${PAGE_ID}`
+		);
+		await reader.goto(copied, { waitUntil: 'domcontentloaded' });
+		const target = blockAnchor(reader, BLOCK_PARAGRAPH);
+		const highlighted = reader.locator('.docs-active-block[data-block-id], .docs-active-block[data-blockid]');
+		await expect
+			.poll(() =>
+				highlighted.evaluateAll((nodes) =>
+					nodes.map((node) => node.getAttribute('data-block-id') ?? node.getAttribute('data-blockid'))
+				)
+			)
+			.toEqual([BLOCK_PARAGRAPH]);
+		await expect(target).toHaveText(TEXT.paragraph);
+		await expect(target).toBeInViewport();
+		const fresh = await documentRead;
+		expect(fresh.status()).toBe(200);
+		expect(await fresh.json()).toMatchObject({ id: PAGE_ID, canWrite: false });
+		await expect(notice(reader, 'note', TEXT.noWriteAccess)).toBeVisible();
+		await expect(editableEditor(reader)).toHaveCount(0);
+	});
+
 	test('F · canWrite:false with anchored blocks — the read-only body keeps its block links (217661ac8)', async ({
 		page,
 		fixture,
