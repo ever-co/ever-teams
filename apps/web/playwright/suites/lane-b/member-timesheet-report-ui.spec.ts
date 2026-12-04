@@ -2541,6 +2541,102 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		await expect(logRows(page)).toHaveCount(6, { timeout: 20_000 });
 	});
 
+	test('bulk editing continues with the remaining time entry when another session deletes one', async ({
+		page,
+		fixture
+	}) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		const survivingTitle = 'Suite draft task';
+		const removedTitle = fixture.names.task;
+		await rowCheckbox(page, removedTitle).click();
+		await rowCheckbox(page, survivingTitle).click();
+		await selectionBar(page).getByRole('button', { name: C.EDIT, exact: true }).click();
+		const dialog = await openDialog(page, copy(T.BULK_EDIT.TITLE, { count: 2 }));
+		await dialog.getByRole('tab', { name: TIMESHEET_PAGE.BILLABLE.NO, exact: true }).click();
+		await expect(dialog).toContainText(copy(T.BULK_EDIT.WILL_UPDATE, { count: 2 }));
+		const removed = state.logs.find((log) => log.id === 'own-pending')!;
+		const survivor = state.logs.find((log) => log.id === 'own-draft')!;
+		state.logs = state.logs.filter((log) => log.id !== removed.id);
+		const isDayRead = (params: Record<string, string>, entry: ServedLog) =>
+			params['employeeIds[0]'] === fixture.ids.employee &&
+			zoneDayKeyOf(params.startDate, LANE_TIME_ZONE) === servedDayKeyOf(entry) &&
+			zoneDayKeyOf(params.endDate, LANE_TIME_ZONE) === servedDayKeyOf(entry);
+		const removalRead = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				isDayRead(Object.fromEntries(url.searchParams), removed)
+			);
+		});
+		const saved = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + LOGS_PATH + '/own-draft'
+		);
+		const startOfUpdate = api.calls.length;
+		const update = dialog.getByRole('button', { name: copy(T.BULK_EDIT.UPDATE, { count: 2 }), exact: true });
+		await clickDialogButton(page, update.first(), 'bulk update');
+		const checked = await (await removalRead).response();
+		expect(checked?.ok()).toBe(true);
+		expect(await checked!.json()).not.toContainEqual(expect.objectContaining({ id: removed.id }));
+		expect((await saved).ok()).toBe(true);
+		await expect(page.getByText('1 entry updated, 1 not updated', { exact: true })).toBeVisible();
+		await expect(page.getByText('1 entry could not be saved.', { exact: true })).toBeVisible();
+		const [write] = api.writes();
+		expect(write).toMatchObject({ method: 'PUT', path: LOGS_PATH + '/own-draft' });
+		expect(write.body).toEqual({
+			startedAt: survivor.startedAt,
+			stoppedAt: survivor.stoppedAt,
+			employeeId: fixture.ids.employee,
+			isBillable: false,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		expect(
+			api.calls
+				.slice(startOfUpdate, api.calls.indexOf(write))
+				.some((call) => call.method === 'GET' && call.path === LOGS_PATH && isDayRead(call.params, survivor))
+		).toBe(true);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const period = page.getByRole('group', { name: PERIOD.LABEL, exact: true });
+		await period.getByRole('button', { name: C.TODAY, exact: true }).click();
+		await page.getByRole('button', { name: new RegExp('^' + C.THIS_WEEK) }).click();
+		await expect(period.getByRole('button', { name: C.THIS_WEEK, exact: true })).toBeVisible();
+		const reloadedRead = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.frame() === page.mainFrame() &&
+				request.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === week.from &&
+				url.searchParams.get('endDate') === week.to
+			);
+		});
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		const stored = await (await reloadedRead).response();
+		expect(stored?.ok()).toBe(true);
+		const logs = await stored!.json();
+		expect(logs).toContainEqual(expect.objectContaining({ id: survivor.id, isBillable: false }));
+		expect(logs).not.toContainEqual(expect.objectContaining({ id: removed.id }));
+		await expect(rowOf(page, survivingTitle)).toBeVisible();
+		await expect(rowOf(page, removedTitle)).toHaveCount(0);
+		await rowMenuButton(page, survivingTitle).click();
+		await openMenu(page).getByRole('menuitem', { name: T.BILLABLE, exact: true }).click();
+		const options = page.getByRole('menu', { name: T.BILLABLE, exact: true }).getByRole('menuitem');
+		await expect(options).toHaveCount(2);
+		expect(selectedMenuItem(await textsOf(options))).toBe(TIMESHEET_PAGE.BILLABLE.NO);
+		expect(api.writes()).toHaveLength(1);
+	});
+
 	test('15 · canceling a bulk edit keeps the selected entries and clears the billable choice on reopen', async ({
 		page,
 		fixture
