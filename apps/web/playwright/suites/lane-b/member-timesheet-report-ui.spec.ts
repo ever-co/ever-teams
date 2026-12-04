@@ -1220,6 +1220,49 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 
 	// ------------------------------------------------- 2. served logs, in the list view
 
+	test.describe('phone', () => {
+		test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+		test('tapping a timesheet entry on a phone opens that task and returns to the same list', async ({
+			page,
+			fixture
+		}) => {
+			const week = servedWeek();
+			const state = newStore(fixture, week);
+			const api = await serveTimesheetApi(page, state);
+			await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+			await openServedWeek(page, api, week);
+			await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+			await expect(logRows(page)).toHaveCount(6, { timeout: 20_000 });
+			const visibleTaskTitles = logRows(page).locator('a[href*="/task/"]:visible');
+			const originalTitles = await visibleTaskTitles.allTextContents();
+			expect(originalTitles).toContain(fixture.names.task);
+			const taskLink = table(page).getByRole('link', { name: fixture.names.task, exact: true });
+			await expect(taskLink).toBeVisible();
+			await taskLink.tap();
+			const drawer = page.getByRole('dialog');
+			await expect(drawer.getByText(fixture.names.task, { exact: true })).toBeVisible();
+			await expect(drawer.getByRole('link', { name: 'Open full page', exact: true })).toHaveAttribute(
+				'href',
+				'/task/' + fixture.ids.task
+			);
+			await drawer.getByRole('button', { name: 'Close', exact: true }).tap();
+			await expect(drawer).toBeHidden();
+			await expect(logRows(page)).toHaveCount(6);
+			await expect(visibleTaskTitles).toHaveText(originalTitles);
+			await expect(viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true })).toHaveAttribute(
+				'aria-selected',
+				'true'
+			);
+			await expect(taskLink).toBeVisible();
+			expect(
+				api.calls.filter(
+					(call) =>
+						call.path.startsWith(LOGS_PATH) && ['POST', 'PUT', 'DELETE', 'PATCH'].includes(call.method)
+				)
+			).toEqual([]);
+		});
+	});
+
 	test('2 · six served logs in List: each row as printed, the day groups, the status cards, the meta line', async ({
 		page,
 		fixture
