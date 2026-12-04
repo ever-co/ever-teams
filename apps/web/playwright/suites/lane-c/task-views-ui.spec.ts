@@ -1140,6 +1140,90 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 
 	// ---------------------------------------------------------------- 8. a view that cannot open here
 
+	test('Save as opens a personal copy with the shared view definition and manual task order', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const otherId = 'c1100000-0000-4000-8000-000000000045';
+		const source = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000054', 'Shared triage', {
+			visibility: 'shared',
+			version: 3,
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, ordering: 'manual' },
+			filterOptions: { status: [fixture.ids.todoStatus] },
+			queryParams: { scope: 'active', search: 'Fixture' },
+			manualOrder: [otherId, fixture.ids.task]
+		});
+		const original = structuredClone(source);
+		const served = await serveTaskViews(page, { views: [source] });
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/tasks/team',
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const list = await response.json();
+				const task = list.items.find((item: { id: string }) => item.id === fixture.ids.task);
+				if (!task) throw new Error('The active team task is missing');
+				const other = { ...task, id: otherId, title: 'Fixture review task', number: 2, taskNumber: 'FIA-2' };
+				return route.fulfill({ response, json: { ...list, items: [task, other], total: 2 } });
+			}
+		);
+		const rowIds = () =>
+			page
+				.getByRole('grid')
+				.locator('[data-task-id]')
+				.evaluateAll((rows) => rows.map((row) => row.getAttribute('data-task-id')));
+		await signInAndVisit(page, fixture, '/views/' + source.id);
+		await expect(page.getByRole('heading', { name: source.name, level: 1 })).toBeVisible();
+		await expect.poll(rowIds).toEqual(original.manualOrder);
+		await page.getByRole('button', { name: T.ACTIONS, exact: true }).click();
+		await page.getByRole('menuitem', { name: T.SAVE_AS, exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		const copyName = 'My triage sequence';
+		await dialog.getByRole('tab', { name: T.PERSONAL, exact: true }).click();
+		await dialog.getByRole('textbox').fill(copyName);
+		await dialog.getByRole('button', { name: T.CREATE, exact: true }).click();
+		await expect(page.getByRole('heading', { name: copyName, level: 1 })).toBeVisible();
+		const copyId = new URL(page.url()).pathname.split('/').pop();
+		expect(copyId).toBeTruthy();
+		expect(copyId).not.toBe(source.id);
+		const expected = {
+			name: copyName,
+			visibility: 'personal',
+			tenantId: original.tenantId,
+			organizationId: original.organizationId,
+			organizationTeamId: original.organizationTeamId,
+			displayOptions: original.displayOptions,
+			filterOptions: original.filterOptions,
+			queryParams: original.queryParams,
+			manualOrder: original.manualOrder
+		};
+		const writes = () =>
+			served.calls
+				.filter((c) => c.method !== 'GET')
+				.map((c) => ({ method: c.method, path: c.path, body: JSON.parse(String(c.body)) }));
+		expect(writes()).toEqual([{ method: 'POST', path: VIEWS_ROUTE, body: expected }]);
+
+		const [read] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === VIEWS_ROUTE + '/' + copyId
+				);
+			}),
+			page.reload()
+		]);
+		expect(read.ok()).toBe(true);
+		expect(await read.json()).toMatchObject({ ...expected, id: copyId, version: 1 });
+		await expect(page).toHaveURL(APP_ORIGIN + '/views/' + copyId);
+		await expect(page.getByRole('heading', { name: copyName, level: 1 })).toBeVisible();
+		await expect.poll(rowIds).toEqual(original.manualOrder);
+		expect(served.items.find((view) => view.id === source.id)).toEqual(original);
+		expect(writes()).toHaveLength(1);
+	});
+
 	test('8 · a view the member cannot open: an id answered 404, and a view of a team the member is not in', async ({
 		page,
 		fixture,
