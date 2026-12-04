@@ -719,6 +719,76 @@ test.describe('lane-a · the workspace data export: who is offered it and what r
 		});
 	});
 
+	test('the owner can leave workspace settings and return while the same export is running', async ({
+		page,
+		fixture,
+		mock,
+		shield
+	}) => {
+		const archive = oneStoredFileZip();
+		let release: () => void = () => undefined;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === EXPORT_PATH,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				await route.fetch();
+				await held;
+				return route.fulfill({
+					status: 200,
+					headers: { ...CORS_HEADERS, 'content-type': 'application/zip' },
+					body: archive
+				});
+			}
+		);
+		const requests = recordExportRequests(page);
+		const downloads = recordDownloads(page);
+		await signInAndVisit(page, fixture, SETTINGS_WORKSPACE_PATH, { scenario: OWNER_AND_PERMISSION });
+		const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+		const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
+		try {
+			await exportButton(page).click();
+			await expect(exportButton(page)).toHaveText(EXPORTING);
+			await expect.poll(async () => (await mock.calls(EXPORT_PATH)).length).toBe(1);
+
+			await nav.locator('a[href$="/settings/personal/preferences"]').click();
+			await expect(page).toHaveURL(/\/settings\/personal\/preferences\/?$/);
+			await expect(exportButton(page)).toHaveCount(0);
+			await expect(page.getByRole('button', { name: 'Time zone', exact: true })).toBeVisible();
+			expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+			await nav.locator('a[href$="/settings/workspace"]').click();
+			await expect(page).toHaveURL(/\/settings\/workspace\/?$/);
+			await expect(exportButton(page)).toHaveText(EXPORTING);
+			await expect(exportButton(page)).toBeDisabled();
+			await expect(exportButton(page)).toHaveAttribute('aria-busy', 'true');
+			expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+			expect(requests).toHaveLength(1);
+			expect(downloads).toHaveLength(0);
+
+			const downloadEvent = page.waitForEvent('download');
+			release();
+			const download = await downloadEvent;
+			const stream = await download.createReadStream();
+			if (!stream) throw new Error('The downloaded workspace archive could not be opened');
+			const chunks: Buffer[] = [];
+			for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+			expect(Buffer.concat(chunks)).toEqual(archive);
+			await expect(text(page, EXPORT_DONE)).toBeVisible();
+			await expect(exportButton(page)).toHaveText(EXPORT_ACTION);
+			await expect(exportButton(page)).toBeEnabled();
+			expect(downloads.map((file) => file.fileName)).toEqual([expectedExportFileName(new Date())]);
+			expect(await exportCallShapes(await mock.calls(EXPORT_PATH))).toEqual([
+				['GET', EXPORT_PATH, `organizationId=${fixture.ids.organizationA}`, 200]
+			]);
+			expect(requests).toHaveLength(1);
+			expect(shield.pageErrors()).toEqual([]);
+		} finally {
+			release();
+		}
+	});
+
 	// ------------------------------------------------- 7. the delete-organization dialog
 
 	test('7 · the delete dialog offers the export only to the person the page offers it to, and nothing is deleted', async ({
