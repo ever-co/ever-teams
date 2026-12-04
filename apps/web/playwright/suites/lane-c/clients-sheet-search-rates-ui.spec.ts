@@ -1682,3 +1682,71 @@ test.describe('lane-c · the client payment terms, the number /clients does hold
 		]);
 	});
 });
+
+test('expanded client notes can be edited collapsed and read again after reload', async ({ page, fixture }) => {
+	const id = 'cs-cedar',
+		store = await serveClientsStore(page, { ids: [id] }, fixture);
+	const original = [
+		'Delivery checklist',
+		'Confirm the brief',
+		'Review the layouts',
+		'Check the copy',
+		'Prepare the files',
+		'Share the preview',
+		'Collect feedback',
+		'Await approval'
+	].join('\n');
+	const revised = original.replace('Await approval', 'Approved for delivery');
+	store.clients()[0].notes = original;
+	await signInAndVisit(page, fixture, CLIENTS_PATH, { scenario: { extraPermissions: [P_VIEW, P_EDIT] } });
+	await openSheet(page, id);
+	const sheet = sheetOf(page, id),
+		note = sheet.locator('p').filter({ hasText: 'Delivery checklist' });
+	const clipped = () => note.evaluate((element) => element.scrollHeight > element.clientHeight + 1);
+	const more = sheetButton(page, id, key('clients.notes.READ_MORE')),
+		less = sheetButton(page, id, key('clients.notes.SHOW_LESS'));
+	await expect(more).toHaveAttribute('aria-expanded', 'false');
+	await expect.poll(clipped).toBe(true);
+	await more.click();
+	await expect(less).toHaveAttribute('aria-expanded', 'true');
+	await expect.poll(clipped).toBe(false);
+	await sheetButton(page, id, key('clients.facts.EDIT_NOTES')).click();
+	const input = editForm(page).locator('textarea');
+	await expect(input).toHaveValue(original);
+	await input.fill(revised);
+	const putPath = WRITE_PATH + '/' + id;
+	const saved = page.waitForResponse(
+		(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + putPath
+	);
+	await saveButton(page).click();
+	const response = await saved;
+	expect(response.status()).toBe(200);
+	expect(response.request().postDataJSON()).toMatchObject({ notes: revised });
+	expect(await response.json()).toMatchObject({ id, notes: revised });
+	await expect(editForm(page)).toBeHidden();
+	await expect(note).toContainText('Approved for delivery');
+	await expect(less).toHaveAttribute('aria-expanded', 'true');
+	await less.click();
+	await expect(more).toHaveAttribute('aria-expanded', 'false');
+	await expect.poll(clipped).toBe(true);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(request) =>
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					new URL(request.url()).origin === MOCK_API_ORIGIN &&
+					new URL(request.url()).pathname === READ_PATH
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const list = await (await fresh).response();
+	expect(list?.status()).toBe(200);
+	expect((await list!.json()).items).toEqual([expect.objectContaining({ id, notes: revised })]);
+	await openSheet(page, id);
+	await more.click();
+	await expect.poll(() => note.textContent()).toBe(revised);
+	await expect.poll(clipped).toBe(false);
+	expect(store.countOf('PUT', putPath)).toBe(1);
+});
