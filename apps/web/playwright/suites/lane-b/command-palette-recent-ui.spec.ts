@@ -1,6 +1,46 @@
 import { expect, test } from '../../fixtures';
 import { overrideRuntimeEnv } from '../../helpers';
 
+test('typing the Team tasks sequence in Command opens the grid without choosing a result', async ({
+	app,
+	page,
+	fixture
+}) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await app('/work-diary', { scenario: { manager: false } });
+
+	const trigger = page.getByRole('button', { name: 'Command', exact: true });
+	const search = page.getByPlaceholder('Type a command or search');
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+
+	await trigger.click();
+	await expect(search).toBeVisible();
+
+	await search.pressSequentially('gt');
+	await expect(search).toHaveValue('gt');
+	await expect(search).toBeVisible();
+	await expect(page).toHaveURL((url) => url.pathname === '/work-diary');
+
+	await search.fill('');
+	await expect(search).toHaveValue('');
+	await expect(search).toBeFocused();
+
+	await search.press('g');
+	await search.press('Space');
+	await search.press('t');
+
+	await expect(search).toBeHidden();
+	await expect(page).toHaveURL((url) => url.pathname === '/team/tasks');
+
+	const task = grid.locator(`[data-task-id="${fixture.ids.task}"]`);
+	await expect(task).toBeVisible();
+	await expect(task).toContainText(fixture.names.task);
+
+	await trigger.click();
+	await expect(search).toBeVisible();
+	await expect(search).toHaveValue('');
+});
+
 test('opening a teammate from Command keeps their profile in Recently opened', async ({ app, page, mock, fixture }) => {
 	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
 	await app('/work-diary', { scenario: { manager: false } });
