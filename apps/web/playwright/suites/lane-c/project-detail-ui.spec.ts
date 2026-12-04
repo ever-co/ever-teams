@@ -2305,3 +2305,61 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		expect(project.writesAfter(0)).toEqual(['POST ' + DOCS_LINKS_ROUTE]);
 	});
 });
+
+test('paging between project calendar tasks stays within the project and returns to its calendar', async ({
+	page,
+	fixture
+}) => {
+	const { ids, names } = fixture,
+		due = dayIso(0);
+	const [first, second, other] = servedTasks(fixture, due);
+	const tasks = [first, second, { ...other, projectId: uuidOf('0000000000bb') }];
+	const projectPath = PROJECTS_PATHNAME(ids.project) + '?tab=tasks';
+	await serveProject(page, ids, names, { tasks });
+	const details = new Map(tasks.map((task) => ['/api/tasks/' + String(task.id), task]));
+	const opened: string[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && details.has(url.pathname),
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const task = details.get(new URL(route.request().url()).pathname)!;
+			const response = await route.fetch();
+			opened.push(String(task.id));
+			return route.fulfill({ response, json: { ...(await response.json()), ...task } });
+		}
+	);
+	await signInAndVisit(page, fixture, projectPath);
+	await settle(page);
+	await page.clock.setFixedTime(new Date(due));
+	await layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true }).click();
+	const calendar = page.getByTestId('project-tasks-calendar');
+	await expect(calendar.getByText(TASK_OPEN, { exact: true })).toBeVisible();
+	await expect(calendar.getByText(TASK_RUNNING, { exact: true })).toBeVisible();
+	await expect(calendar.getByText(TASK_DONE, { exact: true })).toHaveCount(0);
+	await calendar.getByText(TASK_OPEN, { exact: true }).click();
+	const fullPage = page.getByRole('link', { name: 'Open full page', exact: true });
+	const drawer = page.getByRole('dialog').filter({ has: fullPage });
+	const prev = drawer.getByRole('button', { name: 'Previous task (K)', exact: true });
+	const next = drawer.getByRole('button', { name: 'Next task (J)', exact: true });
+	const checkTask = async (task: ServedTask, position: string) => {
+		await expect(drawer.getByText(String(task.title), { exact: true })).toBeVisible();
+		await expect(drawer.getByText(position, { exact: true })).toBeVisible();
+		await expect(drawer.getByRole('link', { name: 'Open full page', exact: true })).toHaveAttribute(
+			'href',
+			'/task/' + String(task.id)
+		);
+		await expect.poll(() => opened).toContain(String(task.id));
+	};
+	await checkTask(first, '2 / 2');
+	await expect(next).toBeDisabled();
+	await prev.click();
+	await checkTask(second, '1 / 2');
+	await expect(prev).toBeDisabled();
+	await next.click();
+	await checkTask(first, '2 / 2');
+	await drawer.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect(drawer).toBeHidden();
+	await expect(page).toHaveURL(APP_ORIGIN + projectPath);
+	await expect(calendar.getByText(TASK_OPEN, { exact: true })).toBeVisible();
+	expect(opened).not.toContain(String(other.id));
+});
