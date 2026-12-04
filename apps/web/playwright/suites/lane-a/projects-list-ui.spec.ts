@@ -242,6 +242,47 @@ test('retrying the client list loads an existing client after a failed contacts 
 	expect(writes.map((write) => write.path)).toEqual([projectsPath]);
 });
 
+// cspell:ignore nonbillable
+test('creating a project with an explicit nonbillable default keeps that choice after reload', async ({
+	page,
+	fixture
+}) => {
+	const name = 'Internal administration';
+	const { writes, scopedPost } = await installProjectComposerApi(page, fixture);
+	await signInAndVisit(page, fixture, '/projects', {
+		scenario: { extraPermissions: ['ORG_PROJECT_ADD', 'ORG_CONTACT_VIEW'] }
+	});
+	const main = page.getByRole('main');
+	await main.getByRole('button', { name: 'Create project', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByRole('textbox', { name: 'Project title', exact: true }).fill(name);
+	const billable = dialog.getByRole('switch', { name: 'Billable by default', exact: true });
+	await expect(billable).not.toBeChecked();
+	await billable.focus();
+	await page.keyboard.press('Space');
+	await expect(billable).toBeChecked();
+	await page.keyboard.press('Space');
+	await expect(billable).not.toBeChecked();
+	expect(writes).toEqual([]);
+	const [post] = await Promise.all([
+		scopedPost(projectsPath),
+		dialog.getByRole('button', { name: 'Create project', exact: true }).click()
+	]);
+	const expected = {
+		name,
+		billable: false,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	};
+	expect(post.postDataJSON()).toMatchObject(expected);
+	expect((await post.response())?.status()).toBe(201);
+	await expect(dialog).toBeHidden();
+	const [projects] = await reloadProjectLists(page);
+	expect(projects).toContainEqual(expect.objectContaining({ ...expected, id: projectId }));
+	await expect(main.getByRole('link', { name, exact: true })).toHaveAttribute('href', '/projects/' + projectId);
+	expect(writes.map((write) => write.path)).toEqual([projectsPath]);
+});
+
 test('creating a cost budget uses the workspace currency', async ({ page, fixture }) => {
 	const projectName = 'Spring brochure';
 	const { writes, scopedPost } = await installProjectComposerApi(page, fixture);
