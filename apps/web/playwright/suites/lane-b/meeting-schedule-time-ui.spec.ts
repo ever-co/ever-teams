@@ -146,6 +146,64 @@ test('renames a meeting in the later Madrid hour without changing its original i
 	expect(updates).toHaveLength(1);
 });
 
+test('keeps a second meeting draft editable when an earlier booking finishes', async ({ app, page }) => {
+	const firstTitle = 'Design review';
+	const nextTitle = 'Planning follow-up';
+	const collection = MOCK_ORIGIN + '/api/employee-appointment';
+	const posted: string[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === collection,
+		async (route) => {
+			const request = route.request();
+			if (request.method() !== 'POST') return route.fallback();
+			const { agenda } = request.postDataJSON() as { agenda: string };
+			posted.push(agenda);
+			if (agenda === firstTitle) await gate;
+			return route.continue();
+		}
+	);
+	await page.clock.setFixedTime(new Date('2027-03-22T12:00:00Z'));
+	await app('/meet', { requireShell: false });
+	const open = page.getByTestId('meetings-schedule');
+	const dialog = page.getByRole('dialog');
+	const title = dialog.locator('#meeting-title');
+	const schedule = dialog.getByRole('button', { name: 'Schedule', exact: true });
+	const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+	await open.click();
+	await title.fill(firstTitle);
+	try {
+		await schedule.click();
+		await expect.poll(() => posted).toEqual([firstTitle]);
+		await cancel.click();
+		await expect(dialog).toBeHidden();
+		await open.click();
+		await expect(title).toHaveValue('');
+		await title.fill(nextTitle);
+		await expect(schedule).toBeDisabled();
+		const reply = page.waitForResponse(
+			(response) => response.url() === collection && response.request().method() === 'POST'
+		);
+		release();
+		expect((await reply).ok()).toBe(true);
+	} finally {
+		release();
+	}
+	await expect(schedule).toBeEnabled();
+	await expect(title).toHaveValue(nextTitle);
+	await expect(title).toBeEditable();
+	await expect(page.getByTestId('meeting-scheduled')).toHaveCount(0);
+	await cancel.click();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const cards = page.getByTestId('scheduled-meeting');
+	await expect(cards).toHaveCount(1);
+	await expect(cards.getByRole('button', { name: 'Actions for ' + firstTitle, exact: true })).toBeVisible();
+	expect(posted).toEqual([firstTitle]);
+});
+
 test('correcting a guest address keeps the participants already added', async ({ app, page }) => {
 	const title = 'Client review';
 	const first = 'alex@example.test';
