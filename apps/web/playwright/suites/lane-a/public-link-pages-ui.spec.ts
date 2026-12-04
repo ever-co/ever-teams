@@ -744,7 +744,8 @@ test.describe('lane-a · /shared-report and /embed/authorize: what a person sees
 			.filter({ has: page.getByText(COLUMN_EARNINGS, { exact: true }) })
 			.locator('dd');
 		const breakdown = page.getByRole('table', { name: 'Time by project', exact: true });
-		const rowFor = (name: string) => breakdown.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
+		const rowFor = (name: string) =>
+			breakdown.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
 		const amounts = /^(?:€40\.00 · \$15\.00|\$15\.00 · €40\.00)$/;
 		await expect(earnings).toHaveText(amounts);
 		await expect(rowFor('Website').getByRole('cell', { name: amounts })).toBeVisible();

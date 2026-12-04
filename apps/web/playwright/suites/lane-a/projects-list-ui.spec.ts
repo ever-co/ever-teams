@@ -173,6 +173,7 @@ test('creating a cost budget uses the workspace currency', async ({ page, fixtur
 	const dialog = page.getByRole('dialog');
 	await dialog.getByRole('textbox', { name: 'Project title', exact: true }).fill(projectName);
 	await dialog.getByRole('button', { name: 'Budget', exact: true }).click();
+	// cspell:ignore spinbutton
 	const amount = page.getByRole('spinbutton', { name: 'Amount', exact: true });
 	const cost = page.getByRole('radio', { name: /^Cost\b/ });
 	await cost.locator('..').click();
