@@ -2331,6 +2331,121 @@ test.describe('lane-a · Reports › Time and activity: what the page shows and 
 		expect(rows.at(-1)?.join(' ')).toContain(totalsPill('timer.labels.COUNT', 1));
 	});
 
+	test('setting a workspace billing rate from the report prices its unrated hour', async ({
+		page,
+		fixture,
+		mock
+	}) => {
+		const orgPath = '/api/organization/' + fixture.ids.organizationA;
+		let rate: number | null = null;
+		let organization: Record<string, unknown> = {};
+		const writes: Array<Record<string, unknown>> = [];
+		await mock.scenario({
+			roleName: 'SUPER_ADMIN',
+			extraPermissions: ['ALL_ORG_EDIT', 'CHANGE_SELECTED_EMPLOYEE']
+		});
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === orgPath,
+			async (route) => {
+				const req = route.request();
+				if (req.method() === 'GET') {
+					const response = await route.fetch();
+					organization = { ...(await response.json()), currency: 'USD', defaultBillRateValue: rate };
+					return route.fulfill({ response, json: organization });
+				}
+				if (req.method() === 'PUT') {
+					const body = req.postDataJSON() as { defaultBillRateValue: number };
+					writes.push(body);
+					rate = body.defaultBillRateValue;
+					return route.fulfill({
+						status: 200,
+						headers: CORS_HEADERS,
+						json: { ...organization, defaultBillRateValue: rate }
+					});
+				}
+				return route.fallback();
+			}
+		);
+		await openReport(page, fixture, {
+			script: (clock) => {
+				const script = servedScript(clock, fixture);
+				const billableDaily = servedBillable(clock, fixture);
+				const task = billableDaily[0].logs[0].employeeLogs[0].tasks[0];
+				delete task.billRateValue;
+				delete task.billRateCurrency;
+				return { ...script, billableDaily, rates: { billRateValue: null, currency: 'USD', members: [] } };
+			}
+		});
+		const settings = page.getByRole('link', { name: 'Set a default rate', exact: true });
+		await expect(settings).toBeVisible();
+		await expect(
+			page.getByText('1h 0m of billable time has no rate and is left out of the billable amount.', {
+				exact: true
+			})
+		).toBeVisible();
+		await expect(bandValue(page, 0)).toHaveText('5h 15m');
+		await settings.click();
+		await expect(page).toHaveURL(/\/settings\/workspace#formats$/);
+		await page.getByRole('button', { name: 'Default billing rate', exact: true }).click();
+		await page.locator('input[inputmode="decimal"]').fill('60.50');
+		const [saved] = await Promise.all([
+			page.waitForResponse((resp) => {
+				const url = new URL(resp.url());
+				return resp.request().method() === 'PUT' && url.origin === MOCK_API_ORIGIN && url.pathname === orgPath;
+			}),
+			page.getByRole('button', { name: 'Save', exact: true }).click()
+		]);
+		expect(saved.ok()).toBe(true);
+		expect(saved.request().postDataJSON()).toMatchObject({ currency: 'USD', defaultBillRateValue: 60.5 });
+		await expect(page.getByRole('button', { name: /^Default billing rate:/ })).toBeVisible();
+		await page.goBack();
+		await expect(bandValue(page, 3)).toHaveText('$60.50' + billableNote('1h 0m'));
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				Promise.all([
+					page.waitForRequest((req) => {
+						const url = new URL(req.url());
+						return (
+							req.method() === 'GET' &&
+							req.frame() === page.mainFrame() &&
+							url.origin === MOCK_API_ORIGIN &&
+							url.pathname === orgPath
+						);
+					}),
+					page.waitForRequest((req) => {
+						const url = new URL(req.url());
+						return (
+							req.method() === 'GET' &&
+							req.frame() === page.mainFrame() &&
+							url.origin === MOCK_API_ORIGIN &&
+							url.pathname === DAILY_PATH &&
+							url.searchParams.get('withClientRates') === 'true' &&
+							url.searchParams.get('billableOnly') === 'true'
+						);
+					})
+				])
+			);
+		const [[read, logs]] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const bills = await logs.response();
+		expect(bills?.ok()).toBe(true);
+		const days = (await bills!.json()) as ServedDaily[];
+		expect(
+			days.flatMap((day) => day.logs.flatMap((item) => item.employeeLogs.flatMap((employee) => employee.tasks)))
+		).toEqual([{ task: { id: 'ta-task-one', title: 'Task ta-one' }, duration: 3600, description: '' }]);
+		const response = await read.response();
+		expect(response?.ok()).toBe(true);
+		expect(await response!.json()).toMatchObject({
+			id: fixture.ids.organizationA,
+			currency: 'USD',
+			defaultBillRateValue: 60.5
+		});
+		await expect(bandValue(page, 3)).toHaveText('$60.50' + billableNote('1h 0m'));
+		await expect(bandValue(page, 0)).toHaveText('5h 15m');
+		await expect(settings).toHaveCount(0);
+		expect(writes).toHaveLength(1);
+	});
+
 	test('14 · retrying Activity restores the percentage and keeps the date rows collapsed', async ({
 		page,
 		fixture,
