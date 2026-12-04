@@ -1171,6 +1171,60 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 
 	// ---------------------------------------------------------- 10. the fold inside a card, and Expand all
 
+	test('expanding one payment currency leaves the other statement folded for the same member', async ({
+		page,
+		fixture
+	}) => {
+		const manager = fixture.ids.employee;
+		const usdTotal = moneyOf(280, 'USD');
+		const eurTotal = moneyOf(245, 'EUR');
+
+		await serveReport(page, {
+			days: Array.from({ length: 7 }, (_, i) => ({
+				offset: -6 + i,
+				entries: [
+					{ employeeId: manager, seconds: 3600, amount: 40, rate: 40, currency: 'USD' },
+					{ employeeId: manager, seconds: 3600, amount: 35, rate: 40, currency: 'USD', lineCurrency: 'EUR' }
+				]
+			}))
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		const cards = memberCard(page, fixture.names.user);
+		const usdCard = cards.filter({ has: page.getByText(usdTotal, { exact: true }) });
+		const eurCard = cards.filter({ has: page.getByText(eurTotal, { exact: true }) });
+		await expect(usdCard).toHaveCount(1);
+		await expect(eurCard).toHaveCount(1);
+
+		const dates = Array.from({ length: 7 }, (_, i) => lineDayOf(localDay(i - 6)));
+		const verifyDays = async (card: Locator, count: number, amount: string) => {
+			const rows = await rowsOf(card);
+			expect(rows).toHaveLength(count);
+			for (const [index, row] of rows.entries()) {
+				expect(row.startsWith(dates[index])).toBe(true);
+				expect(row.endsWith(amount)).toBe(true);
+			}
+		};
+		const more = copy(STATEMENTS.SHOW_MORE_DAYS, { count: 2 });
+		const showMore = (card: Locator) => card.getByRole('button', { name: more, exact: true });
+		await verifyDays(usdCard, 5, moneyOf(40, 'USD'));
+		await verifyDays(eurCard, 5, moneyOf(35, 'EUR'));
+		await showMore(eurCard).click();
+		await expect(eurCard.getByRole('button', { name: STATEMENTS.SHOW_FEWER, exact: true })).toHaveAttribute(
+			'aria-expanded',
+			'true'
+		);
+		await verifyDays(eurCard, 7, moneyOf(35, 'EUR'));
+		await verifyDays(usdCard, 5, moneyOf(40, 'USD'));
+		await showMore(usdCard).click();
+		await eurCard.getByRole('button', { name: STATEMENTS.SHOW_FEWER, exact: true }).click();
+		await expect(showMore(eurCard)).toHaveAttribute('aria-expanded', 'false');
+		await verifyDays(eurCard, 5, moneyOf(35, 'EUR'));
+		await verifyDays(usdCard, 7, moneyOf(40, 'USD'));
+		expect(await footersOf(usdCard)).toContainEqual(expect.stringContaining(usdTotal));
+		expect(await footersOf(eurCard)).toContainEqual(expect.stringContaining(eurTotal));
+	});
+
 	test('10 · a member with more days than a card shows: the fold, its aria-expanded, and Expand all / Collapse all', async ({
 		page,
 		fixture
