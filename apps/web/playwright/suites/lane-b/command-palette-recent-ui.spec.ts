@@ -31,6 +31,64 @@ test('opening a teammate from Command keeps their profile in Recently opened', a
 	expect((await mock.calls('/api/chat/conversations')).filter((req) => req.method === 'POST')).toEqual([]);
 });
 
+test('opening a seventh item in Command drops only the oldest recent entry', async ({ app, fixture, page }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await app('/work-diary', { scenario: { manager: false } });
+
+	const trigger = page.getByRole('button', { name: 'Command', exact: true });
+	const search = page.getByPlaceholder('Type a command or search');
+	const group = (name: string) => page.getByRole('group', { name, exact: true });
+	const seed = [
+		{ kind: 'page', id: 'work-diary', title: 'Work diary', href: '/work-diary' },
+		{ kind: 'page', id: 'projects', title: 'Projects', href: '/projects' },
+		{ kind: 'page', id: 'calendar', title: 'Calendar', href: '/calendar' },
+		{ kind: 'page', id: 'tasks', title: 'Tasks', href: '/team/tasks' },
+		{ kind: 'page', id: 'task-views', title: 'Task views', href: '/views' },
+		{ kind: 'page', id: 'settings', title: 'Settings', href: '/settings/personal/preferences' }
+	] as const;
+
+	await page.evaluate(({ key, items }) => localStorage.setItem(key, JSON.stringify(items)), {
+		key: `palette:recent:${fixture.ids.user}`,
+		items: seed
+	});
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	const expectRecentTitles = async (titles: readonly string[]) => {
+		const options = group('Recently opened').getByRole('option');
+		await expect(options).toHaveCount(titles.length);
+		for (const [index, title] of titles.entries()) {
+			await expect(options.nth(index).getByText(title, { exact: true })).toBeVisible();
+		}
+	};
+
+	await trigger.click();
+	await expect(search).toHaveValue('');
+	await expectRecentTitles(seed.map((item) => item.title));
+
+	const project = 'Fixture Project';
+	const projectPath = `/projects/${fixture.ids.project}`;
+	await search.fill(project);
+	await group('Projects')
+		.getByRole('option')
+		.filter({ has: page.getByText(project, { exact: true }) })
+		.click();
+	await expect(search).toBeHidden();
+	await expect(page).toHaveURL((url) => url.pathname === projectPath);
+	await expect(page.getByText(project).first()).toBeVisible();
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await trigger.click();
+	await expect(search).toHaveValue('');
+	await expectRecentTitles([project, ...seed.slice(0, 5).map((item) => item.title)]);
+	await group('Recently opened')
+		.getByRole('option')
+		.filter({ has: page.getByText(seed[0].title, { exact: true }) })
+		.click();
+	await expect(search).toBeHidden();
+	await expect(page).toHaveURL((url) => url.pathname === seed[0].href);
+});
+
 test('recently opened in Command remembers the project and moves the reopened task to the top', async ({
 	app,
 	fixture,
