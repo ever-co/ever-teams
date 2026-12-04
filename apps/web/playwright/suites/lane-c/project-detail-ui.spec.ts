@@ -1101,6 +1101,87 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 
 	// ------------- 4. the People tab: the rows, the rates as printed, and what saving a rate sends
 
+	test('the project task calendar keeps the team task grouping and scope', async ({ page, fixture }) => {
+		const { ids, names } = fixture;
+		const dueDate = dayIso(0);
+		const tasks = servedTasks(fixture, dueDate);
+		const otherTask = { ...tasks[2], projectId: uuidOf('0000000000ab') };
+		const projectTasks = tasks.slice(0, 2);
+
+		await serveProject(page, ids, names, { tasks: [...projectTasks, otherTask] });
+
+		const laneUrl = (path: string) => `${APP_ORIGIN}${path}`;
+		const teamTasksUrl = laneUrl('/team/tasks');
+		const projectTasksUrl = laneUrl(`${PROJECTS_PATHNAME(ids.project)}?tab=tasks`);
+
+		await signInAndVisit(page, fixture, '/team/tasks');
+		await settle(page);
+
+		const scopes = page.getByRole('tablist', { name: 'Tasks shown' });
+		const teamGrid = page.getByRole('grid');
+		const displayButton = page.getByRole('button', { name: 'Display', exact: true });
+		const groupingSelect = page.getByText('Grouping', { exact: true }).locator('..').getByRole('combobox');
+		const otherTeamRow = teamGrid.locator(`[data-task-id="${tasks[2].id}"]`);
+		const calendar = page.getByTestId('project-tasks-calendar');
+
+		await expect(scopes).toBeVisible({ timeout: 20_000 });
+
+		await scopes.getByRole('tab', { name: /^All\b/ }).click();
+		await expect(scopes.getByRole('tab', { name: /^All\b/ })).toHaveAttribute('aria-selected', 'true');
+
+		await displayButton.click();
+		await groupingSelect.click();
+		await page.getByRole('option', { name: 'Due date', exact: true }).click();
+		await page.keyboard.press('Escape');
+
+		await expect(teamGrid).toBeVisible({ timeout: 20_000 });
+		await expect(otherTeamRow).toContainText(TASK_DONE);
+
+		await page.goto(projectTasksUrl, { waitUntil: 'domcontentloaded' });
+		await settle(page);
+
+		await expect(layoutTablist(page)).toBeVisible({ timeout: 20_000 });
+
+		await layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true }).click({ timeout: 15_000 });
+
+		await expect(calendar).toBeVisible({ timeout: 20_000 });
+		await expect(layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+
+		await expect(calendar).toContainText(plural(TEAM_TASKS.CALENDAR_DUE_COUNT, projectTasks.length));
+		await expect(calendar.getByText(TASK_OPEN, { exact: true })).toBeVisible();
+		await expect(calendar.getByText(TASK_RUNNING, { exact: true })).toBeVisible();
+		await expect(calendar.getByText(TASK_DONE, { exact: true })).toHaveCount(0);
+
+		await page.goBack();
+		await expect(page).toHaveURL(teamTasksUrl);
+		await settle(page);
+
+		await expect(scopes.getByRole('tab', { name: /^All\b/ })).toHaveAttribute('aria-selected', 'true');
+		await expect(teamGrid).toBeVisible({ timeout: 20_000 });
+		await expect(otherTeamRow).toContainText(TASK_DONE);
+
+		await displayButton.click();
+		await expect(groupingSelect).toHaveText('Due date');
+		await page.keyboard.press('Escape');
+
+		await page.goForward();
+		await settle(page);
+
+		await expect(calendar).toBeVisible({ timeout: 20_000 });
+		await expect(layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+
+		await expect(calendar).toContainText(plural(TEAM_TASKS.CALENDAR_DUE_COUNT, projectTasks.length));
+		await expect(calendar.getByText(TASK_OPEN, { exact: true })).toBeVisible();
+		await expect(calendar.getByText(TASK_RUNNING, { exact: true })).toBeVisible();
+		await expect(calendar.getByText(TASK_DONE, { exact: true })).toHaveCount(0);
+	});
+
 	test('downloads only this project’s dated tasks as all-day calendar events', async ({ page, fixture }) => {
 		const { ids, names } = fixture;
 		const dueDate = '2027-01-31T12:00:00.000Z';
