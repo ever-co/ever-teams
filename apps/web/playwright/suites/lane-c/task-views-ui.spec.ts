@@ -1237,6 +1237,96 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 		expect(served.items.find((view) => view.id === control.id)).toEqual(initialControl);
 	});
 
+	test('a second row move takes effect while the first save is pending and survives reload', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const { otherId, rowIds } = await serveTwoTeamTasks(page, fixture);
+		const original = [fixture.ids.task, otherId];
+		const reversed = [otherId, fixture.ids.task];
+		const view = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000076', 'My review queue', {
+			version: 3,
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, ordering: 'manual' },
+			manualOrder: original
+		});
+		const served = await serveTaskViews(page, { views: [view] });
+		const detail = served.pathOf(view.id);
+		const orderPath = detail + '/order';
+		const orderUrl = MOCK_API_ORIGIN + orderPath;
+		let releaseFirstSave!: () => void;
+		const pending = new Promise<void>((resolve) => {
+			releaseFirstSave = resolve;
+		});
+		let writes = 0;
+		await page.route(orderUrl, async (route) => {
+			if (route.request().method() === 'PUT') {
+				writes++;
+				if (writes === 1) await pending;
+			}
+			await route.fallback();
+		});
+		await signInAndVisit(page, fixture, '/views/' + view.id);
+		const heading = page.getByRole('heading', { name: view.name, level: 1, exact: true });
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(original);
+
+		const task = page
+			.getByRole('grid')
+			.locator(`[data-task-id="${otherId}"]`)
+			.getByText('Fixture review task', { exact: true });
+		const move = async (label: string) => {
+			await task.click({ button: 'right' });
+			await page.getByRole('menuitem', { name: label, exact: true }).click();
+		};
+		const savedVersion = (expectedVersion: number) =>
+			page.waitForResponse(
+				(response) =>
+					response.url() === orderUrl &&
+					response.request().method() === 'PUT' &&
+					response.request().postDataJSON()?.expectedVersion === expectedVersion
+			);
+		const persisted = { id: view.id, manualOrder: original, version: 5 };
+		try {
+			await move('Move to top');
+			await expect.poll(() => writes).toBe(1);
+			await expect.poll(rowIds).toEqual(reversed);
+			await move('Move to bottom');
+			await expect.poll(rowIds).toEqual(original);
+			expect(writes).toBe(1);
+			const [first, second] = await Promise.all([savedVersion(3), savedVersion(4), releaseFirstSave()]);
+			expect(first.status()).toBe(200);
+			expect(await first.json()).toMatchObject({ id: view.id, manualOrder: reversed, version: 4 });
+			expect(second.status()).toBe(200);
+			expect(await second.json()).toMatchObject(persisted);
+		} finally {
+			releaseFirstSave();
+		}
+
+		const [read] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' && url.origin === MOCK_API_ORIGIN && url.pathname === detail
+				);
+			}),
+			page.reload()
+		]);
+		expect(read.ok()).toBe(true);
+		expect(await read.json()).toMatchObject(persisted);
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(original);
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		expect(
+			served.calls
+				.filter((call) => call.method !== 'GET')
+				.map((call) => [call.method, call.path, JSON.parse(String(call.body))])
+		).toEqual([
+			['PUT', orderPath, { ...scope, expectedVersion: 3, taskIds: reversed }],
+			['PUT', orderPath, { ...scope, expectedVersion: 4, taskIds: original }]
+		]);
+	});
+
 	test('a task move preserves a concurrent edit to the shared view order', async ({ page, fixture }) => {
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
 		const { otherId, rowIds } = await serveTwoTeamTasks(page, fixture);
