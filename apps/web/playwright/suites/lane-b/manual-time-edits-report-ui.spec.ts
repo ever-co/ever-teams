@@ -2540,4 +2540,94 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 			expect.stringContaining(`,${fixture.names.teammate},${SHEET.NO_PROJECT},Suite edited task,`)
 		]);
 	});
+
+	test('deleting selected time corrections from the Edited feed preserves the hidden manual entry', async ({
+		page,
+		fixture
+	}) => {
+		const added = {
+			...addedLogs(fixture)[0],
+			id: '14820000-8888-4000-8000-000000000001',
+			startedAt: isoOf(at(0, 8)),
+			stoppedAt: isoOf(at(0, 10))
+		};
+		const edited = {
+			...editedLogs(fixture)[0],
+			id: '14820000-8888-4000-8000-000000000002',
+			employeeId: fixture.ids.employee,
+			startedAt: isoOf(at(0, 10)),
+			stoppedAt: isoOf(at(0, 12, 30)),
+			editedAt: isoOf(at(0, 13))
+		};
+		const store = { added: [added], edited: [edited], honourIds: true };
+		await serveChangedLogs(page, store);
+		await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { raw: { items: [], total: 0 } });
+		const deletes: string[][][] = [];
+		const atLogs = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === LOGS_PATH;
+		await page.route(atLogs, async (route) => {
+			const request = route.request();
+			if (request.method() !== 'DELETE') return route.fallback();
+			const params = new URL(request.url()).searchParams;
+			deletes.push([...params.entries()].sort());
+			const ids = [...params.entries()].filter(([key]) => /^logIds\[\d+\]$/.test(key)).map(([, id]) => id);
+			store.added = store.added.filter((log) => !ids.includes(log.id));
+			store.edited = store.edited.filter((log) => !ids.includes(log.id));
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: { success: true, message: 'Deleted' } });
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const manualRow = feedEntries(page).filter({ hasText: fixture.names.task });
+		const editedRow = feedEntries(page).filter({ hasText: 'Suite edited task' });
+		for (const row of [manualRow, editedRow]) {
+			await row.hover();
+			const pick = row.getByRole('checkbox');
+			await pick.click();
+			await expect(pick).toBeChecked();
+		}
+		await actionTab(page, M.EDITED).click();
+		await expect(manualRow).toHaveCount(0);
+		await expect(editedRow.getByRole('checkbox')).toBeChecked();
+		await feedRegion(page).getByRole('button', { name: C.DELETE, exact: true }).click();
+		const dialog = page
+			.getByRole('dialog')
+			.filter({ has: page.getByRole('heading', { name: C.DELETE_CONFIRMATION }) });
+		await expect(dialog.getByText('1', { exact: true })).toBeVisible();
+		expect(deletes).toEqual([]);
+		const removed = page.waitForResponse(
+			(response) => atLogs(new URL(response.url())) && response.request().method() === 'DELETE'
+		);
+		await dialog.getByRole('button', { name: C.DELETE, exact: true }).click();
+		expect((await removed).status()).toBe(200);
+		await expect(dialog).toBeHidden();
+		const expectedQuery = [
+			['logIds[0]', edited.id],
+			['organizationId', fixture.ids.organizationA],
+			['tenantId', fixture.ids.tenantA]
+		];
+		expect(deletes).toEqual([expectedQuery]);
+		const refreshed = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				Promise.all(
+					['logType[0]', 'isEdited'].map((key) =>
+						page.waitForRequest((request) => {
+							const url = new URL(request.url());
+							return (
+								request.frame() === page.mainFrame() &&
+								request.method() === 'GET' &&
+								atLogs(url) &&
+								url.searchParams.has(key)
+							);
+						})
+					)
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const [manualRead, editedRead] = await refreshed;
+		expect(await (await manualRead.response())?.json()).toEqual([expect.objectContaining({ id: added.id })]);
+		expect(await (await editedRead.response())?.json()).toEqual([]);
+		await expect(manualRow.getByRole('checkbox')).toBeVisible();
+		await expect(editedRow).toHaveCount(0);
+		expect(deletes).toEqual([expectedQuery]);
+	});
 });
