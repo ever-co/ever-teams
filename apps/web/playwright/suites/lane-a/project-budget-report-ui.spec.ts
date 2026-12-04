@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { zipEntriesOf } from '../../../core/lib/utils/workspace-import-zip';
 import { expect, test, type BootstrapFixture, type Page, type Shield } from '../../fixtures';
 import { APP_ORIGIN, hardVisit, signInAndVisit } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
@@ -1499,6 +1500,73 @@ test.describe('lane-a · Reports › Project budget: what the page shows and sen
 			meta: await metaLine(page).innerText(),
 			selected: await laneCards(page, B.RISK_NEAR).allTextContents(),
 			exportEnabled: await exportButton(page).isEnabled()
+		});
+	});
+
+	test('exporting the period budget to Excel keeps hours and costs numeric', async ({ page, fixture }) => {
+		const calls = await openReport(page, fixture, { rows: REPORT_ROWS }, { listed: listedProjects(fixture) });
+		const clock = await browserClock(page);
+		await scopeTabs(page).getByRole('tab', { name: B.SCOPE_PERIOD }).click();
+		await expect(metaLine(page)).toContainText(clock.monthText);
+		await expect.poll(() => rangesOf(calls)).toContain(clock.monthFrom + '..' + clock.monthTo);
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: EN.common.XLSX, exact: true }).click()
+		]);
+		expect(download.suggestedFilename()).toBe(
+			'project-budget-' + clock.monthFromKey + '-' + clock.monthToKey + '.xlsx'
+		);
+		const bytes = readFileSync(await download.path());
+		const archive = zipEntriesOf(Uint8Array.from(bytes).buffer);
+		if (!archive.entries) throw new Error('Invalid Excel archive: ' + archive.problem);
+		const xml = (name: string) => {
+			const entry = archive.entries.find((part) => part.name === name);
+			if (!entry) throw new Error('Missing workbook part: ' + name);
+			return new TextDecoder().decode(entry.bytes);
+		};
+		const cells = await page.evaluate(
+			({ strings, sheet }) => {
+				const parser = new DOMParser();
+				const table = parser.parseFromString(strings, 'application/xml');
+				const worksheet = parser.parseFromString(sheet, 'application/xml');
+				const shared = Array.from(table.querySelectorAll('si'), (item) => item.textContent);
+				return Object.fromEntries(
+					Array.from(worksheet.querySelectorAll('sheetData c'), (cell) => {
+						const type = cell.getAttribute('t') ?? 'n';
+						const raw = cell.querySelector('v')?.textContent;
+						let value: number | string | null | undefined = raw;
+						if (type === 's') value = shared[Number(raw)];
+						if (type === 'inlineStr') value = cell.querySelector('is')?.textContent;
+						if (type === 'n' && raw) value = Number(raw);
+						return [cell.getAttribute('r'), value];
+					})
+				);
+			},
+			{ strings: xml('xl/sharedStrings.xml'), sheet: xml('xl/worksheets/sheet1.xml') }
+		);
+		expect(cells).toMatchObject({
+			A1: B.COLUMN_PROJECT,
+			B1: B.COLUMN_TYPE,
+			C1: B.CSV_CURRENCY,
+			D1: B.COLUMN_BUDGET,
+			E1: B.COLUMN_SPENT,
+			F1: B.COLUMN_REMAINING,
+			G1: B.CSV_USED,
+			H1: EN.common.STATUS,
+			A2: 'Row pb-over-hours',
+			B2: 'Hours',
+			D2: 6,
+			E2: 9.75,
+			F2: -3.75,
+			G2: 162.5,
+			A3: 'Row pb-over-cost',
+			B3: 'Cost',
+			C3: 'EUR',
+			D3: 500,
+			E3: 640,
+			F3: -140,
+			G3: 128
 		});
 	});
 
