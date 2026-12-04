@@ -1701,6 +1701,69 @@ test.describe('lane-c · Reports › Weekly limit: what a manager sees and what 
 
 	// ------------------------------------------- 13. the period steps
 
+	test('switching a Sunday workspace from daily limits to weekly and back keeps the same dates', async ({
+		page,
+		fixture
+	}) => {
+		const period = snappedWeekPeriod(dayPeriod(-7), SUNDAY);
+		const tuesday = shiftDays(period.from, 2);
+		const friday = shiftDays(period.from, 5);
+		const member = { employeeId: fixture.ids.employee, name: fixture.names.user, limit: STANDARD_DAY_LIMIT };
+		await serveOrganization(page, fixture.ids.organizationA, { startWeekOn: 'SUNDAY' });
+		const calls = await serveReport(page, {
+			days: [
+				{ offset: offsetOf(tuesday), entries: [{ ...member, seconds: 2 * HOUR }] },
+				{ offset: offsetOf(friday), entries: [{ ...member, seconds: 4 * HOUR }] }
+			]
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect.poll(() => calls.length).toBeGreaterThan(0);
+		const employees = memberIdsOf(fixture);
+		const expectedParams = {
+			'employeeIds[0]': employees[0],
+			'employeeIds[1]': employees[1],
+			'employeeIds[2]': employees[2],
+			startDate: period.from.toISOString(),
+			endDate: period.to.toISOString(),
+			duration: 'day',
+			timeZone: await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		};
+		const waitForPeriod = () =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === REPORT_PATH &&
+					url.searchParams.get('startDate') === expectedParams.startDate &&
+					url.searchParams.get('endDate') === expectedParams.endDate
+				);
+			});
+		await periodGroup(page).getByRole('button', { name: C.THIS_MONTH, exact: true }).click();
+		const [dailyRead] = await Promise.all([
+			waitForPeriod(),
+			presetColumn(page).getByRole('button', { name: C.LAST_WEEK }).click()
+		]);
+		expect((await dailyRead.response())?.status()).toBe(200);
+		expect(Object.fromEntries(new URL(dailyRead.url()).searchParams)).toEqual(expectedParams);
+		const dailyCells = [
+			`${dayLabelOf(tuesday)} · ${trackedOf(2 * HOUR)} of ${hoursOf(STANDARD_DAY_LIMIT)} · 25%`,
+			`${dayLabelOf(friday)} · ${trackedOf(4 * HOUR)} of ${hoursOf(STANDARD_DAY_LIMIT)} · 50%`
+		];
+		await expect.poll(() => cellsWithTimeOf(page), { timeout: 20_000 }).toEqual(dailyCells);
+		const [weeklyRead] = await Promise.all([waitForPeriod(), durationTab(page, L.DURATION_WEEK).click()]);
+		expect((await weeklyRead.response())?.status()).toBe(200);
+		expect(Object.fromEntries(new URL(weeklyRead.url()).searchParams)).toEqual(expectedParams);
+		await expect
+			.poll(() => cellsWithTimeOf(page), { timeout: 20_000 })
+			.toEqual([`${weekLabelOf(period.from)} · ${trackedOf(6 * HOUR)} of ${hoursOf(STANDARD_WEEK_LIMIT)} · 15%`]);
+		await durationTab(page, L.DURATION_DAY).click();
+		await expect(durationTab(page, L.DURATION_DAY)).toHaveAttribute('aria-selected', 'true');
+		await expect.poll(() => cellsWithTimeOf(page), { timeout: 20_000 }).toEqual(dailyCells);
+	});
+
 	test('13 · Previous period steps by a whole month, Next steps back onto the month already read and costs no read', async ({
 		page,
 		fixture
