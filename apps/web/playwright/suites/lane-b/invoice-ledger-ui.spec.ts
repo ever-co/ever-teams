@@ -113,6 +113,130 @@ async function serveInvoices(page: Page, fixture: BootstrapFixture, invoices: ty
 	return calls;
 }
 
+test.describe('an invoice ledger viewed outside the workspace time zone', () => {
+	test.use({ timezoneId: 'Europe/Madrid' });
+
+	test('an open invoice becomes overdue when the workspace day changes while the ledger stays open', async ({
+		page,
+		fixture
+	}) => {
+		const invoiceWrites: string[] = [];
+		page.on('request', (request) => {
+			const url = new URL(request.url());
+			if (
+				url.origin === MOCK_ORIGIN &&
+				url.pathname.startsWith('/api/invoices') &&
+				!['GET', 'OPTIONS'].includes(request.method())
+			) {
+				invoiceWrites.push(`${request.method()} ${url.pathname}`);
+			}
+		});
+
+		const dueToday = {
+			...overdue,
+			id: 'invoice-due-today',
+			invoiceNumber: 902,
+			invoiceDate: '2027-01-14T12:00:00.000Z',
+			dueDate: '2027-01-15T00:00:00.000Z',
+			toContactId: 'client-due-today',
+			toContact: { id: 'client-due-today', name: 'Acme Studio' }
+		};
+		const orgUrl = MOCK_ORIGIN + '/api/organization/' + fixture.ids.organizationA;
+		await page.route(
+			(url) => url.origin + url.pathname === orgUrl,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+
+				const response = await route.fetch();
+				const organization = await response.json();
+				return route.fulfill({ response, json: { ...organization, timeZone: 'Asia/Tokyo' } });
+			}
+		);
+
+		await serveInvoices(page, fixture, [futureOpen, dueToday]);
+
+		await page.clock.install({ time: new Date('2027-01-15T14:45:00.000Z') });
+		const orgRead = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'GET' &&
+				response.request().frame() === page.mainFrame() &&
+				response.url().split('?')[0] === orgUrl &&
+				response.status() === 200
+		);
+		await signInAndVisit(page, fixture, '/invoices', {
+			scenario: { extraPermissions: ['INVOICES_VIEW'] },
+			requireShell: false
+		});
+		expect(await (await orgRead).json()).toMatchObject({ id: fixture.ids.organizationA, timeZone: 'Asia/Tokyo' });
+
+		const tabs = page.getByRole('tablist', { name: 'Invoices to show' });
+		const rowOf = (id: string) => page.locator('li', { has: page.locator(`a[href="/invoices/${id}"]`) });
+		const dueRow = rowOf(dueToday.id);
+		const futureRow = rowOf(futureOpen.id);
+		const openTab = tabs.getByRole('tab', { name: /^Open/ });
+
+		await expect(openTab).toBeVisible();
+		await openTab.click();
+		await expect(openTab).toHaveAttribute('aria-selected', 'true');
+
+		await expect(dueRow).toBeVisible();
+		await expect(dueRow).toContainText('Acme Studio');
+		await expect(futureRow).toBeVisible();
+
+		const browserDay = () => page.evaluate(() => new Intl.DateTimeFormat('en-CA').format(new Date()));
+		expect(await browserDay()).toBe('2027-01-15');
+		const documentRequests: string[] = [];
+		page.on('request', (request) => {
+			if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+				documentRequests.push(request.url());
+			}
+		});
+
+		// Tokyo crosses midnight while the browser is still on January 15.
+		await page.clock.fastForward(20 * 60_000);
+		expect(await browserDay()).toBe('2027-01-15');
+		await expect(openTab).toHaveAttribute('aria-selected', 'true');
+		await expect(futureRow).toBeVisible();
+		await expect(dueRow).toHaveCount(0);
+		expect(documentRequests).toEqual([]);
+
+		await tabs.getByRole('tab', { name: /^Overdue/ }).click();
+		await expect(tabs.getByRole('tab', { name: /^Overdue/ })).toHaveAttribute('aria-selected', 'true');
+
+		await expect(dueRow).toBeVisible();
+		await expect(dueRow).toContainText('Acme Studio');
+		await expect(dueRow.getByText('Overdue', { exact: true })).toBeVisible();
+		await expect(futureRow).toHaveCount(0);
+
+		const reloadedRead = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					const status = url.searchParams.get('where[status]');
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_ORIGIN &&
+						url.pathname === '/api/invoices/pagination' &&
+						url.searchParams.get('where[organizationId]') === fixture.ids.organizationA &&
+						(status === null || status === 'SENT')
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const ledger = await (await reloadedRead).response();
+		expect(ledger?.ok()).toBe(true);
+		expect((await ledger!.json()).items).toEqual(
+			expect.arrayContaining([expect.objectContaining(dueToday), expect.objectContaining(futureOpen)])
+		);
+		await expect(dueRow.getByText('Overdue', { exact: true })).toBeVisible();
+		expect(invoiceWrites).toEqual([]);
+		// The reloaded shell can still be fetching the organization when the ledger rows first paint.
+		await page.unrouteAll({ behavior: 'wait' });
+	});
+});
+
 test('finds an overdue invoice beyond the first ledger page and keeps the filter on reload', async ({
 	page,
 	fixture
