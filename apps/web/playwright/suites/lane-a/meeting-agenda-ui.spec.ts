@@ -235,6 +235,40 @@ test('copying a hosted meeting invitation and its room link keeps the agenda ope
 	expect(writes).toEqual([]);
 });
 
+test('picking a meeting day from the next month shows its meeting and Today returns to the current agenda', async ({
+	page,
+	fixture
+}) => {
+	const nextMeeting = {
+		...ownMeeting,
+		id: 'february-briefing',
+		agenda: 'February planning',
+		startDateTime: '2027-02-17T14:00:00.000Z',
+		endDateTime: '2027-02-17T15:00:00.000Z'
+	};
+	const writes = await serveAgenda(page, [ownMeeting, nextMeeting]);
+	await signInAndVisit(page, fixture, '/meet', { requireShell: false });
+	const picker = page.getByTestId('meetings-agenda-day-picker');
+	const cards = page.getByTestId('meetings-agenda-day').getByTestId('scheduled-meeting');
+	await expect(cards.filter({ hasText: OWN_TITLE })).toBeVisible();
+	await picker.click();
+	await page.getByRole('button', { name: /next month/i }).click();
+	await expect(page.getByLabel('Month', { exact: true })).toContainText('February');
+	await page.getByRole('gridcell', { name: '17', exact: true }).click();
+	await expect(picker).toHaveText('Wednesday, February 17, 2027');
+	await expect(cards).toHaveCount(1);
+	await expect(cards.getByText(nextMeeting.agenda, { exact: true })).toBeVisible();
+	await page
+		.getByRole('region', { name: 'Agenda', exact: true })
+		.getByRole('button', { name: 'Today', exact: true })
+		.click();
+	await expect(picker).toHaveText('Today, January 15, 2027');
+	await expect(cards.getByText(OWN_TITLE, { exact: true })).toBeVisible();
+	await expect(cards.getByText(GUEST_TITLE, { exact: true })).toBeVisible();
+	await expect(cards.getByText(nextMeeting.agenda, { exact: true })).toHaveCount(0);
+	expect(writes).toEqual([]);
+});
+
 test('the open meeting agenda follows midnight until the member picks a day', async ({ page, fixture }) => {
 	const titles = ['Friday review', 'Saturday planning', 'Sunday handover'];
 	const clock = await page.evaluate(() => new Date(2027, 0, 15, 23, 50).getTime());
