@@ -723,6 +723,67 @@ test.describe('lane-a · /shared-report and /embed/authorize: what a person sees
 
 	// --------------------------------- 3. a valid token, the report it opens
 
+	test('a shared report shows the rate stored on the entry in its earnings and breakdown', async ({ page }) => {
+		const base = sharedReport();
+		const day = base.days[0];
+		const log = day.logs[0];
+		const employeeLog = log.employeeLogs[0];
+
+		const body = {
+			...base,
+			includeAmounts: true,
+			totals: {
+				duration: 5400,
+				amounts: [{ currency: 'EUR', amount: 120 }]
+			},
+			days: [
+				{
+					...day,
+					logs: [
+						{
+							...log,
+							employeeLogs: [
+								{
+									...employeeLog,
+									employee: {
+										...employeeLog.employee,
+										billRateValue: 80,
+										billRateCurrency: 'EUR'
+									},
+									tasks: employeeLog.tasks.map((task) => ({
+										...task,
+										billRateValue: 40,
+										billRateCurrency: 'EUR'
+									}))
+								}
+							]
+						}
+					]
+				}
+			]
+		};
+
+		const stub = await stubMockRoutes(page, { [`GET ${SHARED_READ_PATH}`]: [{ status: 200, body }] });
+		const watched = await visitFresh(page, `${SHARED_PATH}#token=${SHARED_TOKEN}`);
+		const sheet = page.getByRole('region', { name: SHEET_LABEL });
+		const earnings = sheet
+			.locator('dl div')
+			.filter({ has: page.getByText(COLUMN_EARNINGS, { exact: true }) })
+			.locator('dd');
+		const expected = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'EUR' }).format(60);
+		await expect(earnings).toHaveText(expected);
+		const breakdown = page.getByRole('table', { name: 'Time by project', exact: true });
+		const rowFor = (name: string) =>
+			breakdown.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
+		const website = rowFor('Website');
+		await expect(website.getByRole('cell', { name: expected, exact: true })).toBeVisible();
+		await breakdown.getByRole('button', { name: 'Home page', exact: true }).click();
+		const member = rowFor('Ada Lovelace');
+		await expect(member.getByRole('cell', { name: expected, exact: true })).toBeVisible();
+		expect(stub.countOf(SHARED_READ_PATH)).toBe(1);
+		expect(watched.shapes()).toEqual([`GET ${SHARED_READ_PATH}`]);
+	});
+
 	test('3 · a valid token shows the report: name, period, read-only line, figures, chart and table, and exactly one read with the token in its path', async ({
 		page,
 		mock
