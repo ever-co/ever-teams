@@ -684,6 +684,80 @@ test.describe('lane-b · /about as the browser renders it', () => {
 test.describe('lane-b · /about copy buttons (clipboard permissions for this test only)', () => {
 	test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
+	test('copying support details after retry', async ({ page, context, fixture }) => {
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+
+		const traffic = await guardHosts(context);
+		const GOOD_VERSION = { name: 'Ever Gauzy', version: '9.9.9', commit: 'deadbeefcafebabe' };
+		const state = { good: false };
+
+		await serveVersion(page, {
+			mode: () =>
+				state.good
+					? { status: 200, body: GOOD_VERSION }
+					: { status: 500, body: { statusCode: 500, message: 'probe refuses the version' } }
+		});
+
+		await openSignedIn(page, context, fixture);
+		await hardVisit(page, '/about');
+
+		const version = page.locator('section[aria-labelledby="about-version-details"]');
+		await expect(version).toContainText(T.API_UNREACHABLE, { timeout: 60_000 });
+
+		const retry = version.getByRole('button', { name: EN.whatsNew.RETRY });
+		await expect(retry).toBeVisible();
+
+		const versionReads = () => mockCalls(traffic).filter((call) => call.startsWith('GET /api/version')).length;
+		await expect.poll(versionReads, { timeout: 30_000 }).toBeGreaterThan(0);
+
+		const readClipboardText = async () => {
+			const raw = await page.evaluate(() => window.navigator.clipboard.readText());
+			return raw.replace(/\r\n/g, '\n');
+		};
+
+		const copyButton = page
+			.getByTestId('page-scroll-owner')
+			.getByRole('button', { name: T.COPY_DETAILS, exact: true });
+		const expectedApiUnreachableLine = `${T.API}: ${T.API_UNREACHABLE}`;
+
+		await copyButton.click({ timeout: 15_000 });
+		await expect(page.getByText(T.COPIED)).toBeVisible({ timeout: 15_000 });
+
+		await expect.poll(async () => (await readClipboardText()).split('\n')).toContain(expectedApiUnreachableLine);
+		const firstLines = (await readClipboardText()).split('\n');
+		expect(firstLines.filter((line) => line === expectedApiUnreachableLine)).toHaveLength(1);
+		expect(firstLines).toContain(`${T.WEB_APP}: ${WEB_VERSION} (dev)`);
+		state.good = true;
+		const readsBeforeRetry = versionReads();
+		const [freshVersion] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === '/api/version' &&
+					response.request().method() === 'GET'
+				);
+			}),
+			retry.click({ timeout: 15_000 })
+		]);
+		expect(freshVersion.status()).toBe(200);
+		expect(await freshVersion.json()).toMatchObject(GOOD_VERSION);
+
+		await expect.poll(versionReads, { timeout: 30_000 }).toBe(readsBeforeRetry + 1);
+
+		await expect(version).toContainText(`v${GOOD_VERSION.version}`, { timeout: 30_000 });
+		await expect(version).toContainText(shortCommit(GOOD_VERSION.commit));
+		await expect(version).toContainText(T.API_CONNECTED);
+
+		await copyButton.click({ timeout: 15_000 });
+		await expect(page.getByText(T.COPIED, { exact: true }).last()).toBeVisible();
+
+		const freshApiLine = `${T.API}: v${GOOD_VERSION.version} (${GOOD_VERSION.commit})`;
+		const expected = firstLines.map((line) => (line === expectedApiUnreachableLine ? freshApiLine : line));
+		await expect.poll(async () => (await readClipboardText()).split('\n')).toEqual(expected);
+		expect(versionReads()).toBe(readsBeforeRetry + 1);
+	});
+
 	test('Copy details puts exactly the page’s summary on the clipboard; the API-address button puts the address', async ({
 		page,
 		context,
