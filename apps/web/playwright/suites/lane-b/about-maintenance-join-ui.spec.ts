@@ -1177,6 +1177,47 @@ test.describe('lane-b · /team/join', () => {
 		expect(consoleFindings(shield), 'the resend reported a console error').toEqual([]);
 	});
 
+	test('retrying a refused join code request sends the code and starts its cooldown', async ({ page }) => {
+		await page.clock.install();
+		const outcome = { status: 400, body: { statusCode: 400, message: 'Code request refused' } };
+		const posts = await servePost(page, '/api/auth/signin.email', outcome);
+		await page.goto(`${APP_ORIGIN}/team/join`);
+		await page.fill('input[name=email]', JOIN_EMAIL);
+		const send = page.getByRole('button', { name: J.SEND_AGAIN, exact: true });
+		const sendCode = async () => {
+			const [response] = await Promise.all([
+				page.waitForResponse(
+					(response) =>
+						response.url() === MOCK_ORIGIN + '/api/auth/signin.email' &&
+						response.request().method() === 'POST'
+				),
+				send.click()
+			]);
+			return response.status();
+		};
+		expect(await sendCode()).toBe(400);
+		await expect(send).toBeEnabled();
+		expect(posts.count()).toBe(1);
+		outcome.status = 200;
+		outcome.body = { statusCode: 200, message: 'Code sent' };
+		expect(await sendCode()).toBe(200);
+		await expect(
+			page.getByRole('button', { name: filled(J.SEND_AGAIN_IN, { countdown: '01:00' }) })
+		).toBeDisabled();
+		await expect
+			.poll(
+				async () => {
+					await page.clock.fastForward('00:01');
+					return send.count();
+				},
+				{ timeout: 120_000 }
+			)
+			.toBe(1);
+		await expect(page.getByRole('button', { name: J.SEND_AGAIN })).toBeEnabled();
+		expect(posts.bodies()).toHaveLength(2);
+		expect(posts.bodies().map((body) => body.email)).toEqual([JOIN_EMAIL, JOIN_EMAIL]);
+	});
+
 	test('when "Send it again" is refused (400 with a message): nothing shows and no cooldown starts [MEASURED, NOT INTENDED]', async ({
 		page,
 		context,
