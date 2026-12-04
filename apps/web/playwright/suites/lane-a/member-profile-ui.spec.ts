@@ -955,6 +955,56 @@ test('6 Planned: the served plan and its figures, then no plan at all', async ({
 	await expect(noPlan.getByRole('tab', { name: /^Outstanding/ })).toHaveAttribute('aria-selected', 'true');
 });
 
+test('shows only the member’s time on today’s planned task in the Worked figure', async ({ page, app, fixture }) => {
+	const { employee, teammateEmployee, task } = fixture.ids;
+	const planDate = '2026-03-17';
+	const atNoon = planDate + 'T12:00:00.000Z';
+	const logs = [
+		{ employeeId: employee, taskId: task, startedAt: atNoon, duration: 4500 },
+		{ employeeId: teammateEmployee, taskId: task, startedAt: atNoon, duration: 7200 },
+		{ employeeId: employee, taskId: 'other-task', startedAt: atNoon, duration: 1800 },
+		{ employeeId: employee, taskId: task, startedAt: '2026-03-16T12:00:00.000Z', duration: 3600 }
+	];
+	await page.clock.setFixedTime(new Date(atNoon));
+	await app(`/profile/${fixture.ids.user}`, { scenario: { manager: true, planDate }, requireShell: false });
+	const reads: Array<{ employees: string[]; tasks: string[] }> = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/timesheet/time-log',
+		async (route) => {
+			if (route.request().method() === 'OPTIONS') return answerJson(route, 204, undefined);
+			if (route.request().method() !== 'GET') return route.fallback();
+			const query = new URL(route.request().url()).searchParams;
+			const idsFor = (name: string) =>
+				[...query].filter(([key]) => key.startsWith(name + '[')).map(([, value]) => value);
+			const employees = idsFor('employeeIds');
+			const tasks = idsFor('taskIds');
+			reads.push({ employees, tasks });
+			const from = query.get('startDate');
+			const to = query.get('endDate');
+			return answerJson(
+				route,
+				200,
+				logs.filter(
+					(log) =>
+						(!employees.length || employees.includes(log.employeeId)) &&
+						(!tasks.length || tasks.includes(log.taskId)) &&
+						(!from || Date.parse(log.startedAt) >= Date.parse(from)) &&
+						(!to || Date.parse(log.startedAt) <= Date.parse(to))
+				)
+			);
+		}
+	);
+
+	await page
+		.getByRole('tab', { name: /^Planned/ })
+		.first()
+		.click();
+	const main = page.getByRole('main');
+	await expect(main.getByRole('button', { name: 'Planned time: 8h 0m', exact: true })).toBeVisible();
+	await expect(main.getByText('Worked', { exact: true }).locator('+ span')).toHaveText('1h 15m');
+	expect(reads).toContainEqual({ employees: [employee], tasks: [task] });
+});
+
 test('the empty Future plan view survives reload and Today restores the member’s plan', async ({
 	app,
 	fixture,
