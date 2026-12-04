@@ -1458,6 +1458,67 @@ test('12 the link address is only for the visit: after a reload the panel says i
 	expect(served.reports()[0].isShared).toBe(true);
 });
 
+test('renaming a shared report keeps its current link and sharing state', async ({ page, fixture }) => {
+	const reportId = 'rename-shared-link';
+	const originalName = 'Before rename shared';
+	const renamedName = 'After rename shared';
+	const served = await bootServed(page, fixture, {
+		reports: [reportOf(reportId, originalName)]
+	});
+
+	await openReport(page, originalName);
+	await openSharePopover(page);
+	await sharePanel(page).getByRole('button', { name: T.TURN_ON, exact: true }).click();
+	await expect(linkField(page)).toBeVisible();
+
+	const token = served.tokenOf(reportId);
+	const shownUrlBefore = await linkField(page).inputValue();
+	expect(Boolean(token) && shownUrlBefore === `${APP_ORIGIN}/shared-report#token=${token}`).toBe(true);
+	await expect.poll(() => served.countOf('POST', served.sharePathOf(reportId))).toBe(1);
+	await closePopover(page);
+
+	await openMenu(page);
+	await menuItem(page, T.RENAME).click();
+
+	const dialog = page.getByRole('dialog', { name: T.RENAME_TITLE });
+	await expect(dialog).toBeVisible();
+	expect(await nameField(page).inputValue()).toBe(originalName);
+
+	await nameField(page).fill(renamedName);
+	await dialog.getByRole('button', { name: T.RENAME, exact: true }).click();
+
+	await expect.poll(() => served.countOf('PUT', served.reportPathOf(reportId))).toBe(1);
+	expect(served.bodiesOf('PUT', served.reportPathOf(reportId))[0]).toEqual({
+		name: renamedName,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+
+	await expect(dialog).toHaveCount(0);
+	expect(served.reports().map((r) => r.name)).toEqual([renamedName]);
+
+	await openSharePopover(page);
+	await expect(linkField(page)).toBeVisible();
+
+	expect((await linkField(page).inputValue()) === shownUrlBefore).toBe(true);
+	await closePopover(page);
+
+	await page.reload();
+	await expect(menuButton(page)).toBeVisible();
+
+	await openReport(page, renamedName);
+	await openSharePopover(page);
+
+	await expect(page.getByText(T.LINK_HIDDEN, { exact: true })).toBeVisible();
+
+	await expect(linkField(page)).toHaveCount(0);
+	await expect(sharePanel(page).getByRole('button', { name: T.TURN_OFF, exact: true })).toBeVisible();
+	expect(served.reports()).toEqual([expect.objectContaining({ id: reportId, name: renamedName, isShared: true })]);
+	expect(served.countOf('POST', served.sharePathOf(reportId))).toBe(1);
+	expect(served.countOf('PUT', served.reportPathOf(reportId))).toBe(1);
+	expect(served.countOf('DELETE', served.sharePathOf(reportId))).toBe(0);
+});
+
 test('13 the labels probe: what it sends, and that an answer of 200 or 404 keeps the name form', async ({
 	page,
 	fixture,
