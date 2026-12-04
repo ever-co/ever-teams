@@ -1410,6 +1410,37 @@ test.describe('lane-c inbox', () => {
 		await expect(shield.pageErrors()).toEqual([]);
 	});
 
+	test('following a notification email opens its assignment and Back returns to the signed-in home page', async ({
+		page,
+		fixture
+	}) => {
+		const harness = await serveInbox(page, { items: servedItems() });
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INBOX_ENABLED: 'true' });
+		await signInAndVisit(page, fixture, '/');
+		const homeTask = page.getByRole('textbox', { name: 'What are you working on?' });
+		await expect(homeTask).toHaveValue(fixture.names.task);
+		await page.goto(APP_ORIGIN + '/#/pages/inbox?item=probe-assignment');
+		await expect(page).toHaveURL(APP_ORIGIN + '/inbox?item=probe-assignment');
+		await expect(aside(page)).toContainText('Probe task title');
+		await expect(badge(page)).toHaveText(unreadText(5));
+		const changes = () =>
+			harness.writes().map((call) => ({ method: call.method, path: call.path, body: parseBody(call) }));
+		const expected = [
+			{
+				method: 'PATCH',
+				path: INBOX_API + '/items/probe-assignment/state',
+				body: { isRead: true, organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+			}
+		];
+		expect(changes()).toEqual(expected);
+		expect(harness.items().find((item) => item.id === 'probe-assignment')?.recipient?.isRead).toBe(true);
+		expect(harness.items().find((item) => item.id === 'probe-mention')?.recipient?.isRead).toBe(false);
+		await page.goBack();
+		await expect(page).toHaveURL(APP_ORIGIN + '/');
+		await expect(homeTask).toHaveValue(fixture.names.task);
+		expect(changes()).toEqual(expected);
+	});
+
 	test('?item= deep link: an entry in the list opens in the pane; an entry outside it is fetched on its own', async ({
 		page,
 		fixture,
