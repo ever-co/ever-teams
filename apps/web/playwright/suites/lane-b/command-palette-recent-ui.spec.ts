@@ -1,6 +1,36 @@
 import { expect, test } from '../../fixtures';
 import { overrideRuntimeEnv } from '../../helpers';
 
+test('opening a teammate from Command keeps their profile in Recently opened', async ({ app, page, mock, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await app('/work-diary', { scenario: { manager: false } });
+	const trigger = page.getByRole('button', { name: 'Command', exact: true });
+	const search = page.getByPlaceholder('Type a command or search');
+	const name = fixture.names.teammate;
+	const profile = (url: URL) =>
+		url.pathname === '/profile/' + fixture.ids.teammateUser && url.searchParams.get('name') === name;
+	const result = (group: string) =>
+		page
+			.getByRole('group', { name: group, exact: true })
+			.getByRole('option')
+			.filter({ has: page.getByText(name, { exact: true }) });
+	await trigger.click();
+	await search.fill(name);
+	await result('People').click();
+	await expect(page).toHaveURL(profile);
+	await expect(search).toBeHidden();
+	await expect(page.getByRole('tab', { name: /^Unassigned/ }).first()).toBeVisible();
+	await page.goBack();
+	await expect(page).toHaveURL((url) => url.pathname === '/work-diary');
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await trigger.click();
+	await expect(search).toHaveValue('');
+	await result('Recently opened').click();
+	await expect(page).toHaveURL(profile);
+	await expect(page.getByRole('tab', { name: /^Unassigned/ }).first()).toBeVisible();
+	expect((await mock.calls('/api/chat/conversations')).filter((req) => req.method === 'POST')).toEqual([]);
+});
+
 test('recently opened in Command remembers the project and moves the reopened task to the top', async ({
 	app,
 	fixture,
