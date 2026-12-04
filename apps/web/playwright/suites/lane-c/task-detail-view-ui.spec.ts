@@ -1309,6 +1309,28 @@ test('2 · the description: the rich body as rendered, the link the view hardens
 
 // --------------------------------------------------------------------------- 3. child issues and related issues
 
+test('copying a child issue number from its detail page replaces the parent number on the clipboard', async ({
+	page,
+	context,
+	fixture
+}) => {
+	await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await serveTaskDetail(page, fixture.ids, { ...relativesOf(fixture.ids) });
+	await signInAndLoad(page, fixture, taskPage(fixture.ids.task));
+	const copyNumber = (number: number) =>
+		page.getByRole('button', { name: fill(TD.header.COPY_NUMBER, { number }), exact: true });
+	const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+	await copyNumber(TASK_NUMBER).click();
+	await expect.poll(clipboard).toBe(String(TASK_NUMBER));
+	await sectionByHeading(page, C.CHILD_ISSUES).getByRole('link').filter({ hasText: CHILD_TITLE }).click();
+	await expect(page).toHaveURL(APP_ORIGIN + taskPage(CHILD_ID));
+	await expect(page.getByRole('heading', { name: CHILD_TITLE, level: 1 })).toBeVisible();
+	await copyNumber(CHILD_NUMBER).focus();
+	await page.keyboard.press('Enter');
+	await expect.poll(clipboard).toBe(String(CHILD_NUMBER));
+});
+
 test('3 · child issues and related issues: the rows as printed, where their links go, and neither section with nothing in it', async ({
 	page,
 	fixture,
