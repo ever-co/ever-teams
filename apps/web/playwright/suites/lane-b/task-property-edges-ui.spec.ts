@@ -1101,6 +1101,52 @@ test('the same refusal on sizes and on issue types, each with its own title', as
 	}
 });
 
+test('changing a priority hue with the keyboard', async ({ page, fixture }) => {
+	const rows = listFixture(fixture, 'priority');
+	const api = await serveAndOpen(page, fixture, 'priority', rows);
+	const high = rows[1];
+	const neighbor = rows[0];
+	await openEditorOf(page, high.id, 'priority');
+	const before = await hexFieldOf(page, 'priority').inputValue();
+	await customColorOf(page, 'priority').click({ timeout: 15_000 });
+	await expect(page.locator('.react-colorful')).toHaveCount(1, { timeout: 20_000 });
+	const hue = page.getByRole('slider', { name: 'Hue' });
+	const neighborGlyph = await rowIconOf(page, neighbor.id).getAttribute('style');
+	await hue.press('ArrowRight');
+	await expect(hexFieldOf(page, 'priority')).not.toHaveValue(before, { timeout: 15_000 });
+	const after = await hexFieldOf(page, 'priority').inputValue();
+	expect(after).toMatch(/^#[0-9A-Fa-f]{6}$/);
+	await page.keyboard.press('Escape');
+	await expect(page.locator('.react-colorful')).toHaveCount(0, { timeout: 15_000 });
+	await expect(editorOf(page, 'priority')).toHaveCount(1);
+	await saveButtonOf(page, 'priority').click({ timeout: 15_000 });
+	await expect.poll(() => api.writesOf('PUT').length, { timeout: 30_000 }).toBe(1);
+	const put = api.writesOf('PUT')[0];
+	expect(put.path).toBe(`/api/task-priorities/${high.id}`);
+	expect(put.body).toEqual({
+		name: high.name,
+		color: after,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+	await expect
+		.poll(async () => rowIconOf(page, high.id).getAttribute('style'), { timeout: 30_000 })
+		.toContain(glyphStyle(after));
+	const highGlyph = await rowIconOf(page, high.id).getAttribute('style');
+	const beforeReload = api.calls.length;
+	await page.reload();
+	await expect.poll(() => api.calls.slice(beforeReload).some((call) => call.method === 'GET')).toBe(true);
+	await expect
+		.poll(async () => (await rowIconOf(page, high.id).getAttribute('style')) ?? '', { timeout: 30_000 })
+		.toBe(highGlyph);
+	await expect
+		.poll(async () => rowIconOf(page, neighbor.id).getAttribute('style'), { timeout: 30_000 })
+		.toBe(neighborGlyph);
+	await openEditorOf(page, high.id, 'priority');
+	await expect(hexFieldOf(page, 'priority')).toHaveValue(after);
+	expect(api.writesOf('PUT')).toHaveLength(1);
+});
+
 test('the custom colour: the entry, its picker, a hex accepted, and the save that carries it', async ({
 	page,
 	fixture,
