@@ -1946,6 +1946,121 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 
 	// --------------------------------- 6. `Copy last week`, and the sheet row tools it pairs with
 
+	test('copying last week keeps an entry added after the preview', async ({ page, fixture }) => {
+		const weeks = servedWeeks();
+		const state = newStore(fixture, weeks);
+		// The two open destinations are Monday and Wednesday. Omit last week's Tuesday entry on the locked day.
+		state.logs = state.logs.filter((log) => log.id !== 'last-copy-b');
+		const api = await serveTimesheetApi(page, state);
+		await dialogFooterViewport(page);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION] }
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const zone = await browserZoneOf(page);
+		const [monday, , wednesday] = dayKeysOf(weeks.shown);
+		await page.getByRole('button', { name: T.SHEET.COPY.MENU, exact: true }).click();
+		await pickMenuItem(page, T.SHEET.COPY.ROWS_AND_TIME_HINT);
+		const confirm = dialogOf(page, T.SHEET.COPY.CONFIRM_TITLE);
+		const total = durationOf(5_400 + 2_700);
+		await expect(confirm).toContainText(copy(T.SHEET.COPY.CONFIRM_BODY, { total, count: 2 }));
+		expect(api.writes()).toEqual([]);
+
+		// Another session files one hour for Monday after the member has seen the two-cell preview.
+		const external = {
+			...state.logs.find((log) => log.id === 'last-copy-a'),
+			id: 'external-monday',
+			timesheetId: 'external-sheet',
+			timesheet: { id: 'external-sheet', status: 'PENDING' },
+			startedAt: isoOf(atOn(monday, 17)),
+			stoppedAt: isoOf(atOn(monday, 18)),
+			duration: 3_600
+		};
+		state.logs.push(external);
+		const isShownWeekRead = (call: ServedCall) =>
+			call.method === 'GET' &&
+			call.path === LOGS_PATH &&
+			call.params.startDate === weeks.shown.from &&
+			call.params.endDate === weeks.shown.to &&
+			call.params['employeeIds[0]'] === fixture.ids.employee &&
+			!call.params['employeeIds[1]'];
+		const beforeConfirm = api.calls.length;
+		await clickDialogButton(
+			confirm.getByRole('button', {
+				name: copy(T.SHEET.COPY.CONFIRM_ACTION, { total }),
+				exact: true
+			})
+		);
+		await expect
+			.poll(() => dialogHasToast(page, copy(T.SHEET.COPY.LEFT_OUT, { count: 1 })), { timeout: 30_000 })
+			.toBe(true);
+		await expect
+			.poll(() => dialogHasToast(page, copy(T.SHEET.COPY.DONE, { total: durationOf(2_700), count: 1 })), {
+				timeout: 30_000
+			})
+			.toBe(true);
+		expect(api.writes()).toEqual([
+			expect.objectContaining({
+				method: 'POST',
+				path: LOGS_PATH,
+				body: expect.objectContaining({
+					employeeId: fixture.ids.employee,
+					taskId: fixture.ids.task,
+					isBillable: true
+				})
+			})
+		]);
+		const [post] = api.writes();
+		expect(api.calls.slice(beforeConfirm, api.calls.indexOf(post)).some(isShownWeekRead)).toBe(true);
+		const from = new Date(String(post.body?.startedAt));
+		const to = new Date(String(post.body?.stoppedAt));
+		expect(zoneDayKeyOf(from, zone)).toBe(wednesday);
+		expect(to.getTime() - from.getTime()).toBe(2_700_000);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const refreshed = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				response.ok() &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === weeks.shown.from &&
+				url.searchParams.get('endDate') === weeks.shown.to
+			);
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const logs: ServedLog[] = await (await refreshed).json();
+		expect(logs).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					id: external.id,
+					employeeId: fixture.ids.employee,
+					taskId: COPY_TASK_A,
+					duration: 3_600,
+					startedAt: external.startedAt,
+					stoppedAt: external.stoppedAt
+				}),
+				expect.objectContaining({
+					employeeId: fixture.ids.employee,
+					taskId: fixture.ids.task,
+					duration: 2_700,
+					startedAt: post.body?.startedAt,
+					stoppedAt: post.body?.stoppedAt
+				})
+			])
+		);
+		await expect(sheetCellInput(page, fixture.names.user, COPY_TASK_A_TITLE, monday, zone)).toHaveValue(
+			durationOf(3_600)
+		);
+		const billableRows = sheetTable(page, fixture.names.user).getByRole('row').filter({
+			has: page.getByRole('img', { name: 'Billable', exact: true })
+		});
+		const wednesdayCell = sheetCellInput(page, fixture.names.user, fixture.names.task, wednesday, zone);
+		await expect(wednesdayCell.and(billableRows.getByRole('textbox'))).toHaveValue(durationOf(2_700));
+		expect(api.writes()).toHaveLength(1);
+	});
+
 	test('6 · Copy last week: rows without time, rows with time, and Remove row on a draft row', async ({
 		page,
 		fixture
