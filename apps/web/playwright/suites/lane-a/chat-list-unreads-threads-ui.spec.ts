@@ -663,6 +663,47 @@ const openChat = async (
 };
 
 test.describe('lane-a chat list, unreads and threads', () => {
+	test('Unreads shows a new mention when the open page refreshes its list', async ({ page, fixture }) => {
+		const general = channelOf(ID_GENERAL, 'general', { state: stateOf(ID_GENERAL, { unreadCount: 4 }) });
+		const random = channelOf(ID_RANDOM, 'random');
+		const served = await serveChat(page, { conversations: [general, random] });
+		await page.clock.install();
+		await openChat(page, fixture, '/chat/unreads', { requireShell: false });
+		const card = (id: string) => chatPane(page).locator(`a[href="/chat/${id}"]`);
+		await expect(card(ID_GENERAL)).toContainText(plural('UNREAD_COUNT', 4));
+		await expect(card(ID_RANDOM)).toHaveCount(0);
+
+		const documentStart = await page.evaluate(() => performance.timeOrigin);
+		random.state = stateOf(ID_RANDOM, { unreadCount: 2, mentionCount: 1 });
+		const read = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === '/api/chat/conversations' &&
+				request.method() === 'GET'
+			);
+		});
+		await page.clock.fastForward(31_000);
+		const response = await (await read).response();
+		if (!response) throw new Error('The conversation list refresh received no response.');
+		expect(response.status()).toBe(200);
+		const refreshed = await response.json();
+		expect(refreshed.conversations).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					id: ID_RANDOM,
+					state: expect.objectContaining({ unreadCount: 2, mentionCount: 1 })
+				})
+			])
+		);
+		await expect(card(ID_RANDOM)).toContainText(plural('UNREAD_COUNT', 2));
+		await expect(card(ID_RANDOM).getByTitle(plural('MENTION_COUNT', 1), { exact: true })).toBeVisible();
+		await expect(card(ID_GENERAL)).toContainText(plural('UNREAD_COUNT', 4));
+		await expect(page).toHaveURL((url) => url.pathname === '/chat/unreads');
+		expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+		expect(served.writes()).toEqual([]);
+	});
+
 	test('with the deployment flag off, /chat, /chat/unreads and /chat/threads send the reader to / and ask the chat API nothing', async ({
 		page,
 		app,
