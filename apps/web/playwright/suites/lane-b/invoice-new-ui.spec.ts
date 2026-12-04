@@ -2538,6 +2538,85 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 
 	// ------------------------------------------------ 14 · replacing a void invoice, and taking its time again
 
+	test('a new invoice uses the organization day when its month is ahead of the browser', async ({
+		page,
+		fixture
+	}) => {
+		const zone = 'Pacific/Kiritimati';
+		const organizationUrl = MOCK_API_ORIGIN + '/api/organization/' + ORG_ID;
+		await page.route(
+			(url) => url.origin + url.pathname === organizationUrl,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const organization = await response.json();
+				return route.fulfill({ response, json: { ...organization, timeZone: zone } });
+			}
+		);
+		const script = baseScript();
+		script.logs = [{ ...logsOf()[0], dayIndex: 5 }];
+		const store = await serveNewInvoice(page, script);
+		await signInAndVisit(page, fixture, INVOICES_PATH, { scenario: FULL_SET });
+		const newInvoice = page.getByRole('link', { name: T.NEW_INVOICE, exact: true });
+		await expect(newInvoice).toBeVisible();
+		await page.clock.setFixedTime(new Date('2026-11-30T10:05:00Z'));
+		expect(await page.evaluate(() => [new Date().getMonth() + 1, new Date().getDate()])).toEqual([11, 30]);
+		await newInvoice.click();
+		await pickClient(page, CLIENT_A_NAME);
+		await expect(saveButton(page)).toBeVisible();
+		await dateFieldValue(page, NEW.details.ISSUE_DATE, '2026-12-01');
+		await dateFieldValue(page, NEW.details.DUE_DATE, '2026-12-15');
+		await expect(contentRegion(page).getByText(messageOf(NEW.terms.CLIENT, { days: 14 }))).toBeVisible();
+		await saveButton(page).click();
+		const dates = messageOf(NEW.confirm.DATES, { issueDate: 'Dec 1', dueDate: 'Dec 15' });
+		await expect(dialog(page).getByText(dates, { exact: true })).toBeVisible();
+		await primaryButton(page, NEW.SAVE).click();
+		await expect(page).toHaveURL(APP_ORIGIN + INVOICES_PATH);
+		const draft = {
+			invoiceNumber: NUMBER,
+			status: 'DRAFT',
+			toContactId: CLIENT_A,
+			organizationId: ORG_ID,
+			tenantId: TENANT_ID,
+			invoiceDate: '2026-11-30T10:00:00.000Z',
+			dueDate: '2026-12-15T09:59:59.999Z'
+		};
+		expect(store.created()).toEqual([
+			expect.objectContaining({
+				...draft,
+				terms: expect.stringContaining('2026-10-01 to 2026-10-31'),
+				invoiceItems: [expect.objectContaining({ timeLogIds: [LOG_ONE] })]
+			})
+		]);
+		const id = String((store.created()[0] as Record<string, unknown>).id);
+		const ledgerRead = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === '/api/invoices/pagination'
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await ledgerRead).response();
+		expect(response?.ok()).toBe(true);
+		expect((await response!.json()).items).toEqual(
+			expect.arrayContaining([expect.objectContaining({ ...draft, id })])
+		);
+		const link = page.getByRole('link', { name: filled(T.NUMBER, { number: NUMBER }), exact: true });
+		await expect(link).toHaveAttribute('href', INVOICES_PATH + '/' + id);
+		const row = page.getByRole('listitem').filter({ has: link });
+		await expect(row).toContainText(T.status.DRAFT);
+		await expect(row).toContainText(filled(T.ISSUED_ON, { date: 'Dec 1' }));
+		await expect(row).toContainText(filled(T.DUE_ON, { date: 'Dec 15' }));
+		expect(store.writesOf().map(({ method, path }) => [method, path])).toEqual([['POST', '/invoices']]);
+	});
+
 	test('saving a replacement draft keeps the void invoice and assigns the copied lines to the new invoice', async ({
 		page,
 		fixture
