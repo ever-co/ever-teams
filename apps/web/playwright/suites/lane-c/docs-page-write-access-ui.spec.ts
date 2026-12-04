@@ -368,6 +368,111 @@ async function docsWritesLogged(mock: {
 	);
 }
 
+async function openAutosavedDocument(page: Page, fixture: BootstrapFixture) {
+	const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	const contentUrl = documentUrl + '/content';
+	const initialPage = stubPageOf(fixture, { canWrite: true });
+	let stored = initialPage;
+	const saves: Array<Record<string, unknown>> = [];
+	await openDocsPage(page, fixture, { canWrite: true });
+	const editor = editableEditor(page);
+	await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await page.route(
+		(url) => [documentUrl, contentUrl].includes(url.origin + url.pathname),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (request.method() === 'PUT' && url.origin + url.pathname === contentUrl) {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				saves.push(body);
+				stored = {
+					...stored,
+					contentJson: body.contentJson,
+					contentHtml: body.contentHtml,
+					version: Number(stored.version) + 1,
+					updatedAt: '2026-01-05T09:00:01.000Z'
+				};
+				return route.fulfill({ status: 200, headers: CORS_HEADERS, json: stored });
+			}
+			if (request.method() === 'GET' && url.origin + url.pathname === documentUrl) {
+				return route.fulfill({ status: 200, headers: CORS_HEADERS, json: stored });
+			}
+			return route.fallback();
+		}
+	);
+	return { documentUrl, contentUrl, initialPage, editor, saves };
+}
+
+test.describe('Docs on a touch screen', () => {
+	test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+	test('a writer taps Bold and reopens the saved paragraph with only its new words bold', async ({
+		page,
+		fixture
+	}) => {
+		const { documentUrl, contentUrl, initialPage, saves } = await openAutosavedDocument(page, fixture);
+		const paragraph = blockAnchor(page, BLOCK_PARAGRAPH);
+		const toolbar = page.locator('[data-docs-mobile-format-bar]');
+		const bold = toolbar.getByRole('button', { name: 'Bold', exact: true });
+		const suffix = ' Review approved.';
+		await paragraph.tap();
+		await page.keyboard.press('End');
+		await expect(toolbar).toHaveAccessibleName(EN_DOCS.FORMATTING);
+		await expect(bold).toHaveAttribute('aria-pressed', 'false');
+		// The dev indicator overlaps the button's center on this viewport. Its lower-left corner is exposed.
+		await bold.tap({ position: { x: 6, y: 31 }, timeout: 15_000 });
+		await expect(bold).toHaveAttribute('aria-pressed', 'true');
+		await expect(editableEditor(page)).toBeFocused();
+		const [save] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return response.request().method() === 'PUT' && url.origin + url.pathname === contentUrl;
+			}),
+			page.keyboard.insertText(suffix)
+		]);
+		expect(save.status()).toBe(200);
+		expect(saves).toHaveLength(1);
+		expect(saves[0].expectedUpdatedAt).toBe(initialPage.updatedAt);
+		const expectedParagraph = expect.objectContaining({
+			type: 'paragraph',
+			attrs: expect.objectContaining({ blockId: BLOCK_PARAGRAPH }),
+			content: [
+				{ type: 'text', text: TEXT.paragraph },
+				{ type: 'text', text: suffix, marks: [{ type: 'bold' }] }
+			]
+		});
+		expect(saves[0].contentJson).toMatchObject({ content: expect.arrayContaining([expectedParagraph]) });
+		const savedStatus = page.getByRole('status').filter({ hasText: EN_DOCS.SAVED });
+		await expect(savedStatus).toHaveText(EN_DOCS.SAVED);
+		await expect(savedStatus.locator('svg')).toBeVisible();
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.method() === 'GET' &&
+						req.frame() === page.mainFrame() &&
+						url.origin + url.pathname === documentUrl
+					);
+				})
+			);
+		const [request] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const read = await request.response();
+		expect(read?.ok()).toBe(true);
+		const reloaded = await read!.json();
+		expect(reloaded).toMatchObject({
+			version: Number(initialPage.version) + 1,
+			contentJson: { content: expect.arrayContaining([expectedParagraph]) }
+		});
+		await expect(paragraph).toHaveText(TEXT.paragraph + suffix);
+		await expect(paragraph.locator('strong')).toHaveCount(1);
+		await expect(paragraph.locator('strong')).toHaveText(suffix.trim());
+		await expect(blockAnchor(page, BLOCK_HEADING)).toHaveText(TEXT.heading);
+		expect(saves).toHaveLength(1);
+	});
+});
+
 test.describe('lane-c · a page the person may read and not change (docs-page-access → docs-page-view.tsx:600,798,1001)', () => {
 	test('A · canWrite:false — read-only body, the no-write notice, and typing changes nothing', async ({
 		page,
@@ -584,37 +689,7 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 	});
 
 	test('an autosaved paragraph and its heading reopen from the saved document', async ({ page, fixture, shield }) => {
-		const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
-		const contentUrl = documentUrl + '/content';
-		const initialPage = stubPageOf(fixture, { canWrite: true });
-		let stored = initialPage;
-		const saves: Array<Record<string, unknown>> = [];
-		await openDocsPage(page, fixture, { canWrite: true });
-		const editor = editableEditor(page);
-		await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
-		await page.route(
-			(url) => [documentUrl, contentUrl].includes(url.origin + url.pathname),
-			async (route) => {
-				const request = route.request();
-				const url = new URL(request.url());
-				if (request.method() === 'PUT' && url.origin + url.pathname === contentUrl) {
-					const body = request.postDataJSON() as Record<string, unknown>;
-					saves.push(body);
-					stored = {
-						...stored,
-						contentJson: body.contentJson,
-						contentHtml: body.contentHtml,
-						version: Number(stored.version) + 1,
-						updatedAt: '2026-01-05T09:00:01.000Z'
-					};
-					return route.fulfill({ status: 200, headers: CORS_HEADERS, json: stored });
-				}
-				if (request.method() === 'GET' && url.origin + url.pathname === documentUrl) {
-					return route.fulfill({ status: 200, headers: CORS_HEADERS, json: stored });
-				}
-				return route.fallback();
-			}
-		);
+		const { documentUrl, initialPage, editor, saves } = await openAutosavedDocument(page, fixture);
 
 		const addition = ' Ready for review.';
 		const paragraph = TEXT.paragraph + addition;
