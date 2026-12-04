@@ -1647,6 +1647,40 @@ test.describe('lane-a · Settings › Personal › Working hours: what the page 
 
 	// ---------------------------------- 9. a save the browser refuses
 
+	test('a later working hours edit saves despite a failed first write', async ({ page, fixture }) => {
+		const calls = recordBrowserCalls(page);
+		await signInAndVisit(page, fixture, PAGE);
+		await page.evaluate(() => {
+			const prefix = 'ever-teams:working-hours:';
+			let failed = false;
+			const originalSet = window.localStorage.setItem.bind(window.localStorage);
+			window.localStorage.setItem = function (name: string, value: string) {
+				if (!failed && String(name).startsWith(prefix)) {
+					failed = true;
+					throw new Error('first working-hours save refused');
+				}
+				return originalSet(name, value);
+			};
+		});
+		const key = storageKeyOf(fixture.ids.user);
+		const expected = ['false', 'false', ...defaultAriaChecked().slice(2)];
+		expect((await storedWeek(page, key)).raw).toBeNull();
+		await switchOf(page, DAY_ORDER[0]).click();
+		await expect(text(section(page), T.SAVE_FAILED_TITLE)).toBeVisible();
+		expect((await storedWeek(page, key)).raw).toBeNull();
+		await switchOf(page, DAY_ORDER[1]).click();
+		await expect(text(section(page), T.SAVE_FAILED_TITLE)).toHaveCount(0);
+		const afterSecondEdit = await readWeek(page);
+		expect(afterSecondEdit.rows.map((row) => row.ariaChecked)).toEqual(expected);
+		expect((await storedShapes(page, key)).map((day) => String(day.isWorking))).toEqual(expected);
+		await reloadWeek(page);
+		const afterReload = await readWeek(page);
+		expect(afterReload.rows.map((row) => row.ariaChecked)).toEqual(expected);
+		expect((await storedShapes(page, key)).map((day) => String(day.isWorking))).toEqual(expected);
+		expect(calls.ownWrites()).toEqual([]);
+		expect(calls.scheduleCalls()).toEqual([]);
+	});
+
 	test('9 · a save the browser refuses: the notice, the edit still on screen, nothing kept, and gone on reload', async ({
 		page,
 		fixture,
