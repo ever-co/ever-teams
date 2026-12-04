@@ -9,6 +9,7 @@ import moment from 'moment-timezone';
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { hardVisit, mockReset, signInAndVisit } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
+import { reloadAndReadTimerStatus } from '../../timer-status';
 
 /**
  * What a signed-in member sees on **My work › Work diary** (`/work-diary`,
@@ -2028,6 +2029,98 @@ test('10 · typing a time into an empty cell writes exactly that log', async ({ 
 
 	expect(consoleFindings(shield)).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
+});
+
+test('continuing a diary task starts work with its latest entry notes and billable choice', async ({
+	page,
+	fixture
+}) => {
+	const ids = fixture.ids;
+	const log = (id: string, startHour: number, seconds: number, description: string, isBillable: boolean) => ({
+		...logOf({
+			id,
+			startHour,
+			seconds,
+			employeeId: ids.employee,
+			userId: ids.user,
+			fullName: fixture.names.user,
+			taskId: ids.task,
+			taskTitle: fixture.names.task,
+			offset: DAY,
+			fixture
+		}),
+		description,
+		isBillable
+	});
+	const morning = log('diary-morning', 9, 600, 'Planning', false);
+	const latest = log('diary-latest', 15, 1800, 'Review with the client', true);
+	const midday = log('diary-midday', 12, 1200, 'Draft preparation', false);
+	const history = [morning, latest, midday];
+	await serveDiaryApi(page, newStore(fixture, { logs: structuredClone(history) }));
+	const origin = new URL(MOCK_ORIGIN).origin;
+	const startPath = '/api/timesheet/timer/start';
+	const starts: unknown[] = [];
+	const entryWrites: string[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (url.origin !== origin || ['GET', 'OPTIONS'].includes(req.method())) return;
+		if (url.pathname === startPath && req.method() === 'POST') starts.push(req.postDataJSON());
+		if (url.pathname === LOGS_PATH || url.pathname.startsWith(LOGS_PATH + '/'))
+			entryWrites.push(req.method() + ' ' + url.pathname);
+	});
+	await page.setViewportSize({ width: 1280, height: 1100 });
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+	const row = tasksRegionOf(page)
+		.getByRole('listitem')
+		.filter({ has: page.getByRole('link', { name: fixture.names.task, exact: true }) });
+	await expect(row).toContainText(durationOf(3600));
+	await expect(page.getByRole('button', { name: 'Billable', exact: true })).toHaveAttribute('aria-pressed', 'false');
+	await row.getByRole('button', { name: 'Actions for ' + fixture.names.task, exact: true }).click();
+	const [started] = await Promise.all([
+		page.waitForResponse((res) => res.request().method() === 'POST' && res.url() === origin + startPath),
+		page.getByRole('menuitem', { name: 'Continue', exact: true }).click()
+	]);
+	expect(started.ok()).toBe(true);
+	const expected = expect.objectContaining({
+		taskId: ids.task,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		organizationTeamId: ids.teamA,
+		source: 'TEAMS',
+		logType: 'TRACKED',
+		description: latest.description,
+		isBillable: true
+	});
+	expect(starts).toEqual([expected]);
+	const stop = page.getByRole('button', { name: 'Stop timer', exact: true });
+	await expect(stop).toBeVisible();
+	const historyRead = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === origin &&
+					url.pathname === LOGS_PATH &&
+					url.searchParams.get('employeeIds[0]') === ids.employee &&
+					Date.parse(url.searchParams.get('startDate') ?? '') <= Date.parse(morning.startedAt) &&
+					Date.parse(url.searchParams.get('endDate') ?? '') >= Date.parse(latest.stoppedAt)
+				);
+			})
+		);
+	const status = await reloadAndReadTimerStatus(page);
+	expect(status).toMatchObject({ running: true, lastLog: { taskId: ids.task } });
+	const response = await (await historyRead).response();
+	expect(response?.ok()).toBe(true);
+	expect(await response!.json()).toEqual(history);
+	await expect(stop).toBeVisible();
+	await expect(row).toContainText(durationOf(3600));
+	expect(starts).toEqual([expected]);
+	expect(entryWrites).toEqual([]);
 });
 
 test('duplicates a task’s whole diary day with the latest entry’s notes and billing choice', async ({
