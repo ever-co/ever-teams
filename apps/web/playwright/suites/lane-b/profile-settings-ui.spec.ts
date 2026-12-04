@@ -682,6 +682,12 @@ const serve = async (page: Page, fixture: BootstrapFixture, options: ServeOption
 			return answer(201, { notified: outcome.notified ?? 2 });
 		}
 		if (path === `/api/employee/${employeeId}` && method === 'PUT') {
+			if (Object.hasOwn(body, 'billRateValue')) {
+				store.user = {
+					...store.user,
+					employee: { ...(store.user.employee as Record<string, unknown>), billRateValue: body.billRateValue }
+				};
+			}
 			// `rateSaveAnswerSchema` is `{repricedTimeLogs?}` (`rates.schema.ts`).
 			return answer(200, { repricedTimeLogs: 3 });
 		}
@@ -1745,6 +1751,71 @@ test('a rate change request refused: no route on this server, and no admin to no
 /**
  * 12. A role that may change its own rate: what the read view shows, and the PUT the editor sends.
  */
+test('saving an explicit zero billing rate marks it unset and keeps the pay rate and weekly limit', async ({
+	app,
+	fixture
+}) => {
+	const user = await mockUser();
+	const served = {
+		...user,
+		employee: {
+			...(user.employee as Record<string, unknown>),
+			id: fixture.ids.employee,
+			billRateValue: 40,
+			billRateCurrency: 'USD',
+			reWeeklyLimit: 38
+		}
+	};
+	const page = await app(PAGE_PATH, { scenario: { extraPermissions: ['CHANGE_OWN_RATES'] } });
+	const api = await serve(page, fixture, {
+		user: served,
+		employeePayRate: { payRateValue: 20, payRateCurrency: 'USD' }
+	});
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const edit = section(page, 'rate').getByRole('button', { name: message('rates.EDIT_RATE'), exact: true });
+	const bill = page.getByLabel(message('rates.BILLING_RATE'), { exact: true });
+	await edit.click();
+	await expect(bill).toHaveValue('40');
+	await bill.fill('0');
+	const save = page.getByRole('button', { name: message('common.SAVE'), exact: true });
+	const [updated] = await Promise.all([
+		page.waitForResponse(
+			(r) => r.request().method() === 'PUT' && r.url() === MOCK_ORIGIN + '/api/employee/' + fixture.ids.employee
+		),
+		save.click()
+	]);
+	expect(updated.ok()).toBe(true);
+	expect(updated.request().postDataJSON()).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		billRateValue: 0
+	});
+	await expect(bill).toBeHidden();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					new URL(req.url()).origin + new URL(req.url()).pathname === MOCK_ORIGIN + '/api/user/me'
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await fresh).response();
+	expect(response?.ok()).toBe(true);
+	expect(await response?.json()).toMatchObject({
+		id: fixture.ids.user,
+		employee: { id: fixture.ids.employee, billRateValue: 0, billRateCurrency: 'USD', reWeeklyLimit: 38 }
+	});
+	await expect(section(page, 'rate').getByText(message('rates.NOT_SET'), { exact: true })).toBeVisible();
+	await edit.click();
+	await expect(bill).toHaveValue('');
+	await expect(page.getByLabel(message('rates.PAY_RATE'), { exact: true })).toHaveValue('20');
+	await expect(page.getByLabel(message('rates.WEEKLY_LIMIT'), { exact: true })).toHaveValue('38');
+	expect(api.writes()).toEqual(['PUT /api/employee/' + fixture.ids.employee]);
+});
+
 test('a role that may change its own rate: the editor it is offered and the PUT its save sends', async ({
 	app,
 	fixture,
