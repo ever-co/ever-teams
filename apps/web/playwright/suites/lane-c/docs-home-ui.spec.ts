@@ -164,6 +164,11 @@ const MOCK_API_ORIGIN = new URL(MOCK_ORIGIN).origin;
 /** `docsService.BASE` (`core/services/client/api/docs/docs.service.ts:29`) on the mock origin, proxy-prefixed. */
 const DOCS_PREFIX = '/api/plugins/docs';
 const DOCS_BASE = '/api/plugins/docs/documents';
+// Stored ZIP containing Handbook.md with a heading and a paragraph about the planning day.
+const handbookArchive = Buffer.from(
+	'UEsDBBQAAAAAAABgIVwSxmIZLwAAAC8AAAALAAAASGFuZGJvb2subWQjIFRlYW0gaGFuZGJvb2sKCk91ciBwbGFubmluZyBkYXkgaXMgVGh1cnNkYXkuClBLAQIUABQAAAAAAABgIVwSxmIZLwAAAC8AAAALAAAAAAAAAAAAAACAAQAAAABIYW5kYm9vay5tZFBLBQYAAAAAAQABADkAAABYAAAAAAA=',
+	'base64'
+);
 const DOCS_COUNT = `${DOCS_BASE}/count`;
 
 /** Synthetic ids: the lane mock holds no document of its own. */
@@ -632,15 +637,108 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 		).toEqual([]);
 	});
 
+	test('closing a running Docs import shows its completion and reopens the same report', async ({
+		page,
+		fixture
+	}) => {
+		const imports = DOCS_PREFIX + '/imports';
+		const jobId = 'background-handbook-import';
+		const jobPath = imports + '/' + jobId;
+		const title = 'Team handbook';
+		const summary = '1 imported, 0 skipped, 0 failed';
+		const running = {
+			id: jobId,
+			status: 'RUNNING',
+			phase: 'TREE',
+			fileName: 'notes.zip',
+			totalItems: 1,
+			processedItems: 0,
+			importedCount: 0,
+			skippedCount: 0,
+			failedCount: 0
+		};
+		const completed = {
+			...running,
+			status: 'COMPLETED',
+			phase: 'DONE',
+			processedItems: 1,
+			importedCount: 1,
+			report: {
+				items: [
+					{
+						path: 'Handbook.md',
+						kind: 'PAGE',
+						status: 'IMPORTED',
+						documentId: 'background-handbook',
+						name: title
+					}
+				]
+			}
+		};
+
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_DOCS_IMPORT_ENABLED: 'true' });
+		await stubDocs(page, fixture, { count: 3, lists: true, single: true });
+		let uploads = 0;
+		let reads = 0;
+		let dialogClosed = false;
+		let release!: () => void;
+		const closed = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && (url.pathname === imports || url.pathname === jobPath),
+			async (route) => {
+				const request = route.request();
+				const path = new URL(request.url()).pathname;
+				if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (path === imports && request.method() === 'GET')
+					return route.fulfill({ headers: CORS_HEADERS, json: { items: [], maxZipBytes: 1048576 } });
+				if (path === imports && request.method() === 'POST') {
+					uploads++;
+					return route.fulfill({ status: 201, headers: CORS_HEADERS, json: running });
+				}
+				if (path === jobPath && request.method() === 'GET') {
+					reads++;
+					const result = dialogClosed ? completed : running;
+					await closed;
+					return route.fulfill({ headers: CORS_HEADERS, json: result });
+				}
+				return route.fallback();
+			}
+		);
+		await signInAndVisit(page, fixture, '/docs');
+		const open = docsPane(page).getByRole('button', { name: 'Import', exact: true });
+		const dialog = page.getByRole('dialog', { name: 'Import pages', exact: true });
+		await open.click();
+		await dialog
+			.locator('input[type=file]')
+			.setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: handbookArchive });
+		try {
+			await dialog.getByRole('button', { name: 'Start import', exact: true }).click();
+			await expect(dialog.getByText('0 of 1 steps', { exact: true })).toBeVisible();
+			await expect.poll(() => reads).toBeGreaterThan(0);
+			await dialog
+				.locator('[data-slot="dialog-footer"]')
+				.getByRole('button', { name: 'Close', exact: true })
+				.click();
+			await expect(dialog).toBeHidden();
+			dialogClosed = true;
+		} finally {
+			release();
+		}
+		await expect(page.locator('[data-sonner-toast]').getByText(summary, { exact: true })).toBeVisible();
+		expect(reads).toBeGreaterThan(1);
+		await expect(dialog).toBeHidden();
+		await open.click();
+		await expect(dialog.getByText(summary, { exact: true })).toBeVisible();
+		await expect(dialog.getByRole('button', { name: title, exact: true })).toBeVisible();
+		expect(uploads).toBe(1);
+	});
+
 	test('imports a Markdown archive into Private and opens its page from the report', async ({ page, fixture }) => {
 		const documentId = 'imported-team-handbook';
 		const title = 'Team handbook';
 		const paragraph = 'Our planning day is Thursday.';
-		// A stored ZIP with one file, Handbook.md, containing the heading and paragraph above.
-		const zip = Buffer.from(
-			'UEsDBBQAAAAAAABgIVwSxmIZLwAAAC8AAAALAAAASGFuZGJvb2subWQjIFRlYW0gaGFuZGJvb2sKCk91ciBwbGFubmluZyBkYXkgaXMgVGh1cnNkYXkuClBLAQIUABQAAAAAAABgIVwSxmIZLwAAAC8AAAALAAAAAAAAAAAAAACAAQAAAABIYW5kYm9vay5tZFBLBQYAAAAAAQABADkAAABYAAAAAAA=',
-			'base64'
-		);
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_DOCS_IMPORT_ENABLED: 'true' });
 		const state = await stubDocs(page, fixture, { count: 3, lists: true, single: true });
 		const forms: FormData[] = [];
@@ -696,7 +794,7 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 		await dialog.getByRole('radio', { name: 'Private', exact: true }).click();
 		await dialog
 			.locator('input[type=file]')
-			.setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: zip });
+			.setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: handbookArchive });
 		await dialog.getByRole('button', { name: 'Start import', exact: true }).click();
 		await expect(dialog.getByText('1 imported, 0 skipped, 0 failed', { exact: true })).toBeVisible();
 		expect(forms).toHaveLength(1);
@@ -707,7 +805,7 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 		const file = form.get('file');
 		if (!file || typeof file === 'string') throw new Error('The import contained no archive file');
 		expect(file.name).toBe('notes.zip');
-		expect(Buffer.from(await file.arrayBuffer()).equals(zip)).toBe(true);
+		expect(Buffer.from(await file.arrayBuffer()).equals(handbookArchive)).toBe(true);
 		const [detail] = await Promise.all([
 			page.waitForResponse(
 				(response) =>
