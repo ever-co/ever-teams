@@ -1354,6 +1354,52 @@ test('Plan for selected day opens the date dialog: Cancel writes nothing, pickin
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('a custom plan left open at midnight requires confirmation of the new day', async ({ page, fixture }) => {
+	const { script, tasks } = boardScript(fixture);
+	const api = await openBoard(page, fixture, script);
+	const { year, beforeMidnight, afterMidnight } = await page.evaluate(() => {
+		const year = new Date().getFullYear() + 1;
+		return {
+			year,
+			beforeMidnight: new Date(year, 9, 14, 23, 58).getTime(),
+			afterMidnight: new Date(year, 9, 15, 0, 2).getTime()
+		};
+	});
+	await page.clock.setFixedTime(beforeMidnight);
+	await openCardMenu(page, tasks.free.id);
+	await page.getByRole('menuitem', { name: P.PLAN_FOR_SOME_DAY, exact: true }).click();
+	const dialog = dialogOf(page);
+	await expect(dialog.getByRole('combobox', { name: 'Year' })).toHaveText(String(year));
+	await expect(dialog.getByRole('combobox', { name: 'Month' })).toHaveText('October');
+	const selectedDay = dialog.locator('[role="gridcell"][aria-selected="true"]');
+	await dialog.getByRole('gridcell', { name: '14', exact: true }).click();
+	await expect(selectedDay).toHaveText('14');
+	const confirm = dialog.getByRole('button', { name: C.SELECT_AND_CLOSE, exact: true });
+
+	await page.clock.setFixedTime(afterMidnight);
+	await confirm.click();
+	await expect(dialog).toBeVisible();
+	await expect(selectedDay).toHaveText('16');
+	expect(api.writes()).toEqual([]);
+
+	await confirm.click();
+	await expect(dialog).toHaveCount(0);
+	const expected = {
+		date: `${year}-10-16`,
+		taskId: tasks.free.id,
+		employeeId: fixture.ids.employee,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		organizationTeamId: fixture.ids.teamA,
+		workTimePlanned: 0,
+		status: 'open'
+	};
+	await expect
+		.poll(() => api.writes().map((call) => ({ method: call.method, path: call.path, body: call.body })))
+		.toEqual([{ method: 'POST', path: DAILY_PLAN_ROUTE, body: expected }]);
+	expect(api.plans).toEqual([{ ...expected, id: expect.any(String) }]);
+});
+
 test('a refused plan says the plan was not created, with the reason, and leaves the card as it was', async ({
 	page,
 	fixture,
