@@ -363,6 +363,79 @@ test('scheduling from a page left open proposes midnight on the following day', 
 	expect(appointments).toHaveLength(1);
 });
 
+test('removing a guest before scheduling keeps only the intended participants', async ({ app, page }) => {
+	const title = 'Guest cleanup';
+	const first = 'guest-one@example.test';
+	const middle = 'guest-two@example.test';
+	const last = 'guest-three@example.test';
+	await page.clock.setFixedTime(new Date('2027-03-22T12:00:00Z'));
+
+	const posts: Record<string, unknown>[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (request.method() === 'POST' && url.origin === MOCK_ORIGIN && url.pathname === '/api/employee-appointment') {
+			posts.push(request.postDataJSON());
+		}
+	});
+
+	await app('/meet', { requireShell: false });
+	await page.getByTestId('meetings-schedule').click();
+
+	const dialog = page.getByRole('dialog');
+	await dialog.locator('#meeting-title').fill(title);
+
+	const address = dialog.getByRole('textbox', { name: 'Participants', exact: true });
+	const chips = dialog.getByRole('list', { name: 'Participants', exact: true }).getByRole('listitem');
+
+	for (const email of [first, middle, last]) {
+		await address.fill(email);
+		await address.press('Enter');
+	}
+	await expect(chips).toHaveText([first, middle, last]);
+
+	await chips.nth(1).getByRole('button').click();
+	await expect(chips).toHaveText([first, last]);
+
+	const appointmentResponse = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return (
+			response.request().method() === 'POST' &&
+			url.origin === MOCK_ORIGIN &&
+			url.pathname === '/api/employee-appointment'
+		);
+	});
+	await dialog.getByRole('button', { name: 'Schedule', exact: true }).click();
+
+	const response = await appointmentResponse;
+	expect(response.ok()).toBe(true);
+	expect(posts).toEqual([expect.objectContaining({ agenda: title, emails: first + ', ' + last })]);
+	await expect(page.getByTestId('meeting-scheduled')).toContainText(title);
+	await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.method() === 'GET' &&
+					request.frame() === page.mainFrame() &&
+					url.origin === MOCK_ORIGIN &&
+					url.pathname === '/api/employee-appointment'
+				);
+			})
+		);
+	const [request] = await Promise.all([read, page.reload()]);
+	const stored = await request.response();
+	if (!stored) throw new Error('The reloaded page received no appointments response');
+	expect(stored.status()).toBe(200);
+	expect((await stored.json()).items).toContainEqual(
+		expect.objectContaining({ agenda: title, emails: first + ', ' + last })
+	);
+	await expect(
+		page.getByTestId('scheduled-meeting').getByRole('button', { name: 'Actions for ' + title, exact: true })
+	).toBeVisible();
+});
+
 test('correcting a guest address keeps the participants already added', async ({ app, page }) => {
 	const title = 'Client review';
 	const first = 'alex@example.test';
