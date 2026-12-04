@@ -1946,6 +1946,102 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 
 	// --------------------------------- 6. `Copy last week`, and the sheet row tools it pairs with
 
+	test('shortening a day cell removes the later manual entry and trims the earlier one', async ({
+		page,
+		fixture
+	}) => {
+		const weeks = servedWeeks();
+		const state = newStore(fixture, weeks);
+		const [monday, , wednesday] = dayKeysOf(weeks.shown);
+		const early = state.logs.find((log) => log.id === 'own-wed-a');
+		const late = state.logs.find((log) => log.id === 'own-wed-b');
+		const control = state.logs.find((log) => log.id === 'own-mon-a');
+		if (!early || !late || !control)
+			throw new Error('The sheet needs two Wednesday entries and a separate Monday entry');
+		state.logs = [early, { ...late, stoppedAt: isoOf(atOn(wednesday, 15)), duration: 3600 }, control];
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, 'ALLOW_MODIFY_TIME', 'ALLOW_DELETE_TIME'] }
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const zone = await browserZoneOf(page);
+		const cell = sheetCellInput(page, fixture.names.user, GROUP_TASK_TITLE, wednesday, zone);
+		const otherCell = sheetCellInput(page, fixture.names.user, fixture.names.task, monday, zone);
+		await expect(cell).toHaveValue(durationOf(7200));
+		await expect(otherCell).toHaveValue(durationOf(7200));
+		const readStart = api.calls.length;
+		await cell.fill('0:30');
+		await cell.press('Enter');
+		const stoppedAt = isoOf(atOn(wednesday, 9, 30));
+		const writes = () => api.writes().map(({ method, path, params, body }) => ({ method, path, params, body }));
+		const expectedWrites = [
+			{
+				method: 'DELETE',
+				path: LOGS_PATH,
+				params: {
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA,
+					'logIds[0]': late.id
+				},
+				body: null
+			},
+			{
+				method: 'PUT',
+				path: `${LOGS_PATH}/${early.id}`,
+				params: {},
+				body: {
+					employeeId: fixture.ids.employee,
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA,
+					startedAt: early.startedAt,
+					stoppedAt
+				}
+			}
+		];
+		await expect.poll(writes).toEqual(expectedWrites);
+		const beforeDelete = api.calls.slice(readStart, api.calls.indexOf(api.writes()[0]));
+		expect(
+			beforeDelete.some(
+				(call) =>
+					call.method === 'GET' &&
+					call.path === LOGS_PATH &&
+					call.params['employeeIds[0]'] === fixture.ids.employee &&
+					call.params.startDate === weeks.shown.from &&
+					call.params.endDate === weeks.shown.to
+			)
+		).toBe(true);
+		await expect(cell).toHaveValue(durationOf(1800));
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const refreshed = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				request.frame() === page.mainFrame() &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === weeks.shown.from &&
+				url.searchParams.get('endDate') === weeks.shown.to
+			);
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const response = await (await refreshed).response();
+		expect(response?.status()).toBe(200);
+		const saved: ServedLog[] = await response?.json();
+		expect(saved.map((log) => log.id).sort()).toEqual([control.id, early.id].sort());
+		expect(saved.find((log) => log.id === early.id)).toMatchObject({
+			employeeId: fixture.ids.employee,
+			taskId: GROUP_TASK,
+			isBillable: true,
+			startedAt: early.startedAt,
+			stoppedAt,
+			duration: 1800
+		});
+		expect(saved.find((log) => log.id === control.id)).toEqual(control);
+		await expect(cell).toHaveValue(durationOf(1800));
+		await expect(otherCell).toHaveValue(durationOf(7200));
+		expect(writes()).toEqual(expectedWrites);
+	});
+
 	test('copying last week keeps an entry added after the preview', async ({ page, fixture }) => {
 		const weeks = servedWeeks();
 		const state = newStore(fixture, weeks);
