@@ -1083,6 +1083,40 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 });
 
 test.describe('lane-c · the page tree on the Docs home (docs-tree.tsx, use-docs-tree.ts:37-67)', () => {
+	test('the document tree supports keyboard navigation to a nested page', async ({ page, fixture }) => {
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true });
+		const parent = treeRow(page, PARENT_ID);
+		const child = treeRow(page, CHILD_ID);
+		const item = treeItem(page, PARENT_ID);
+		await expect(item).toHaveAttribute('aria-expanded', 'false');
+		await parent.focus();
+		await page.keyboard.press('ArrowRight');
+		await expect(item).toHaveAttribute('aria-expanded', 'true');
+		await expect(child).toBeVisible();
+		await expect(parent).toBeFocused();
+		await page.keyboard.press('ArrowRight');
+		await expect(child).toBeFocused();
+		await page.keyboard.press('ArrowLeft');
+		await expect(parent).toBeFocused();
+		await page.keyboard.press('ArrowLeft');
+		await expect(item).toHaveAttribute('aria-expanded', 'false');
+		await expect(child).toHaveCount(0);
+		await page.keyboard.press('ArrowRight');
+		await expect(child).toBeVisible();
+		await page.keyboard.press('ArrowRight');
+		await expect(child).toBeFocused();
+		const beforeOpen = requests.length;
+		await page.keyboard.press('Enter');
+		await expect(page).toHaveURL(`${APP_ORIGIN}/docs/${CHILD_ID}`);
+		await expect(titleField(page).first()).toHaveValue(NAMES[CHILD_ID]);
+		await expect(breadcrumb(page).locator('li[aria-current="page"]')).toHaveText(NAMES[CHILD_ID]);
+		expect(requests.slice(beforeOpen)).toContainEqual(
+			expect.objectContaining({ method: 'GET', path: `${DOCS_BASE}/${CHILD_ID}` })
+		);
+		expect(requests.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toEqual([]);
+	});
+
 	test('G · three pages, their titles, the child under its parent, and opening it', async ({
 		page,
 		fixture,
