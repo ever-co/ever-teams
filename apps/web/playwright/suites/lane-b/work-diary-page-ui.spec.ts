@@ -208,7 +208,7 @@ const SH = copyTable(
 );
 const ED = copyTable(
 	EN.dashboard.timesheets.SHEET.EDIT,
-	['SHOW_ENTRIES', 'CELL_INPUT', 'EMPTY_HINT', 'INVALID_TITLE', 'INVALID'],
+	['SHOW_ENTRIES', 'CELL_INPUT', 'EMPTY_HINT', 'INVALID_TITLE', 'INVALID', 'ADD_ROW'],
 	'dashboard.timesheets.SHEET.EDIT'
 );
 const CAL = copyTable(
@@ -2619,4 +2619,95 @@ test('14 · a malformed ?date= or ?view= falls back, and the address keeps what 
 
 	expect(consoleFindings(shield)).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
+});
+
+test('booking the first time in an empty diary week shows it on the selected day', async ({ page, fixture }) => {
+	const day = localDay(-15);
+	const store = newStore(fixture);
+	const api = await serveDiaryApi(page, store);
+
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(day)}&view=week`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+
+	await expect(sheet).toBeVisible();
+	await expect(sheet.getByText(ED.EMPTY_HINT)).toBeVisible();
+
+	await sheet.getByRole('button', { name: ED.ADD_ROW }).click();
+	await page.getByRole('option').filter({ hasText: fixture.names.task }).click();
+
+	const cellInput = page.getByRole('textbox', {
+		name: copy(ED.CELL_INPUT, {
+			task: fixture.names.task,
+			day: sheetDayLabelOf(day)
+		})
+	});
+
+	const responsePromise = page.waitForResponse((response) => {
+		return response.request().method() === 'POST' && response.url().split('?')[0] === MOCK_ORIGIN + LOGS_PATH;
+	});
+
+	await cellInput.fill('1:15');
+	await cellInput.press('Enter');
+
+	const response = await responsePromise;
+
+	expect(response.status()).toBe(201);
+	const started = new Date(day);
+	started.setHours(PLACEMENT_START_HOUR, 0, 0, 0);
+	const expected = {
+		employeeId: fixture.ids.employee,
+		organizationTeamId: fixture.ids.teamA,
+		taskId: fixture.ids.task,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		startedAt: isoOf(started),
+		stoppedAt: isoOf(new Date(started.getTime() + 4500_000)),
+		logType: 'MANUAL'
+	};
+	expect(response.request().postDataJSON()).toMatchObject(expected);
+	const created = await response.json();
+	expect(created).toMatchObject({ ...expected, id: expect.any(String), duration: 4500 });
+	await expect(cellInput).toHaveValue(durationOf(4500));
+	await page.getByRole('tab', { name: VIEWS.DAY, exact: true }).click();
+	await expect.poll(() => paramsOfUrl(page)).toEqual({ date: dayKeyOf(day), view: null });
+	const task = tasksRegionOf(page).getByRole('listitem');
+	const assertDay = async () => {
+		await expect(task).toHaveCount(1);
+		await expect(task).toContainText(fixture.names.task);
+		await expect(task).toContainText(durationOf(4500));
+	};
+	await assertDay();
+	const week = weekOfLocalDay(day);
+	const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+	const range = zoneRangeOf(dayKeyOf(addDaysOf(week[0], -1)), dayKeyOf(addDaysOf(week[6], 1)), zone);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === LOGS_PATH &&
+					url.searchParams.get('startDate') === range.start &&
+					url.searchParams.get('endDate') === range.end &&
+					url.searchParams.get('employeeIds[0]') === fixture.ids.employee
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect(await read!.json()).toContainEqual(expect.objectContaining({ ...expected, id: created.id, duration: 4500 }));
+	await assertDay();
+	expect(
+		api
+			.writes()
+			.filter((call) => call.path === LOGS_PATH || call.path.startsWith(LOGS_PATH + '/'))
+			.map((call) => [call.method, call.path])
+	).toEqual([['POST', LOGS_PATH]]);
 });
