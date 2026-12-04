@@ -597,6 +597,50 @@ test('a creation the server refuses prints its own reason and keeps the retry ar
 	).toEqual([]);
 });
 
+test('retrying a refused workspace creation keeps the form and creates one team', async ({ app, mock, shield }) => {
+	const page = await app(CREATE_WORKSPACE_PATH);
+	const traffic = watchCreateRequests(page);
+	const workspaceName = 'Retry Studio';
+	const teamName = 'Design crew';
+	const email = 'planner@example.test';
+	const submit = async () => {
+		const [request] = await Promise.all([
+			page.waitForRequest(
+				(request) => request.method() === 'POST' && request.url() === APP_ORIGIN + CREATE_WORKSPACE_ROUTE
+			),
+			createButton(page).press('Enter')
+		]);
+		return request.postDataJSON();
+	};
+	await nameField(page).fill(workspaceName);
+	await teamField(page).fill(teamName);
+	await invitesField(page).fill(email);
+	await mock.scenario({ fails: { [OPENING_ROUTE]: 500 } });
+	const original = await submit();
+	expect(original).toMatchObject({ name: workspaceName, teamName, invites: [email] });
+	await expect(notice(page, T.FAILED_TITLE)).toBeVisible();
+	await expect(nameField(page)).toHaveValue(workspaceName);
+	await expect(teamField(page)).toHaveValue(teamName);
+	await expect(invitesField(page)).toHaveValue(email);
+	await expect(createButton(page)).toBeEnabled();
+	expect((await mock.state()).workspaceCreation).toMatchObject({ tenant: null });
+	await mock.scenario({ fails: {} });
+	expect(await submit()).toEqual(original);
+	await expect(page).toHaveURL(`${APP_ORIGIN}${WELCOME_PATH}?invited=1`, { timeout: 60_000 });
+	await expect(page.locator('header p')).toContainText(workspaceName);
+	expect(traffic.answers).toEqual([502, 201]);
+	expect((await mock.state()).workspaceCreation).toMatchObject({
+		openings: 1,
+		tenant: workspaceName,
+		organization: workspaceName,
+		team: { name: teamName },
+		invites: { emails: [email] }
+	});
+	expect(consoleFindings(shield, [armedHttpError('POST', CLIENT_CREATE_PATH, 502), ARMED_502_MUTATION_LINE])).toEqual(
+		[]
+	);
+});
+
 test('correcting pasted workspace invitations creates two unique invitations', async ({ app, mock, shield }) => {
 	const page = await app(CREATE_WORKSPACE_PATH);
 	const traffic = watchCreateRequests(page);
