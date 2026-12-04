@@ -1400,6 +1400,73 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 
 	// --------------------------------------------------------------------------------- 13 · a read that fails, and Try again
 
+	test('retrying the sender lookup opens the invoice with its organization name and issue day', async ({
+		page,
+		fixture
+	}) => {
+		const orgUrl = MOCK_API_ORIGIN + '/api/organization/' + fixture.ids.organizationA;
+		const invoiceUrl = MOCK_API_ORIGIN + '/api/invoices/' + INVOICE_ID;
+		const issued = '2027-01-15T18:30:00.000Z';
+		let refuseOrganization = true;
+		await page.route(
+			(url) => url.origin + url.pathname === orgUrl,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				if (refuseOrganization)
+					return route.fulfill({
+						status: 503,
+						headers: CORS_HEADERS,
+						json: { message: 'Sender lookup unavailable' }
+					});
+				const response = await route.fetch();
+				const organization = await response.json();
+				return route.fulfill({
+					response,
+					json: { ...organization, name: 'Harbor Studio', timeZone: 'Asia/Tokyo' }
+				});
+			}
+		);
+		const store = await serveInvoices(page, { invoice: servedInvoice({ invoiceDate: issued }) });
+		const getResponse = (url: string) =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'GET' &&
+					response.request().frame() === page.mainFrame() &&
+					response.url().split('?')[0] === url
+			);
+		const [detail, refused] = await Promise.all([
+			getResponse(invoiceUrl),
+			getResponse(orgUrl),
+			signInAndVisit(page, fixture, `${INVOICES_PATH}/${INVOICE_ID}`, { scenario: FULL_SET, requireShell: false })
+		]);
+		expect(detail.ok()).toBe(true);
+		expect(await detail.json()).toMatchObject({ id: INVOICE_ID, invoiceDate: issued });
+		expect(refused.status()).toBe(503);
+		await expect(page.getByText(T.detail.ERROR_TITLE, { exact: true }).first()).toBeVisible();
+		const heading = page.getByRole('heading', {
+			name: filled(T.detail.HEADING, { number: String(SERVED_NUMBER) }),
+			exact: true
+		});
+		await expect(heading).toHaveCount(0);
+		await expect(page.getByText(LINE_ONE, { exact: true })).toHaveCount(0);
+		refuseOrganization = false;
+		const [retried] = await Promise.all([
+			getResponse(orgUrl),
+			primaryButton(page, EN.pages.unauthorized.TRY_AGAIN).click()
+		]);
+		expect(retried.ok()).toBe(true);
+		expect(await retried.json()).toMatchObject({
+			id: fixture.ids.organizationA,
+			name: 'Harbor Studio',
+			timeZone: 'Asia/Tokyo'
+		});
+		await expect(heading).toBeVisible();
+		await expect(contentRegion(page).getByText('Harbor Studio', { exact: true }).first()).toBeVisible();
+		await expect(contentRegion(page).getByText(LINE_ONE, { exact: true })).toBeVisible();
+		await expect.poll(() => totalsPairs(page)).toContain(`${NEW.details.ISSUE_DATE} = ${dayText('2027-01-16')}`);
+		expect(store.writesOf()).toEqual([]);
+	});
+
 	test('13 · a 500 read: the load-error state, and Try again reading the invoice again', async ({
 		page,
 		fixture,
