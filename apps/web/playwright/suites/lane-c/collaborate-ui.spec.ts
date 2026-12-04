@@ -1,0 +1,70 @@
+import { expect, test } from '../../fixtures';
+import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
+
+test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+test('copying a meeting link from the phone account menu includes the selected teammate', async ({
+	app,
+	page,
+	context,
+	fixture
+}) => {
+	await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+	const chosenName = 'Robin Vale';
+	// The two fixture teammates share a first name. Give the selected person a distinct room-name component.
+	await page.route(
+		(url) =>
+			url.origin === new URL(MOCK_ORIGIN).origin &&
+			(url.pathname === '/api/organization-team' ||
+				url.pathname === '/api/organization-team/' + fixture.ids.teamA),
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const payload = await response.json();
+			type Team = { members?: Array<{ employee?: { user?: { id: string; name: string } } }> };
+			const teams: Team[] = Array.isArray(payload.items) ? payload.items : [payload];
+			for (const team of teams) {
+				for (const member of team.members ?? []) {
+					const user = member.employee?.user;
+					if (user?.id === fixture.ids.teammateUser) user.name = chosenName;
+				}
+			}
+			return route.fulfill({ response, json: payload });
+		}
+	);
+	await app('/team/tasks', { scenario: { manager: false } });
+	await page.getByRole('button', { name: 'Account menu', exact: true }).tap();
+	await page.getByRole('button', { name: 'Collaborate', exact: true }).tap();
+	const dialog = page
+		.getByRole('dialog')
+		.filter({ has: page.getByRole('heading', { name: 'Collaborate', exact: true }) });
+	const roomLink = dialog
+		.locator('section')
+		.filter({ has: page.getByRole('heading', { name: 'Room link', exact: true }) })
+		.locator('span[title]');
+	await expect(dialog.getByText('Just you', { exact: true })).toBeVisible();
+	await expect(roomLink).toHaveAttribute('title', /\/meet\/livekit\?roomName=/);
+	const initialLink = new URL((await roomLink.getAttribute('title'))!);
+	await dialog.getByRole('textbox', { name: 'Search teammates' }).fill(chosenName);
+	const teammate = dialog.getByRole('checkbox').filter({ has: page.getByText(chosenName, { exact: true }) });
+	await teammate.tap();
+	await expect(teammate).toBeChecked();
+	await expect(dialog.getByText('You and 1 teammate', { exact: true })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Copy link', exact: true }).tap();
+	await expect(dialog.getByRole('button', { name: 'Copied', exact: true })).toBeVisible();
+	const copied = new URL(await page.evaluate(() => navigator.clipboard.readText()));
+	await expect(roomLink).toHaveAttribute('title', copied.href);
+	expect(copied.origin).toBe(APP_ORIGIN);
+	expect(copied.pathname).toBe('/meet/livekit');
+	const roomName = (url: URL) => Buffer.from(url.searchParams.get('roomName') ?? '', 'base64').toString('utf8');
+	const before = roomName(initialLink);
+	const team = fixture.names.teamA
+		.split(/\s+/)
+		.map((word) => word[0].toUpperCase() + word.slice(1).toLowerCase())
+		.join('');
+	expect(before.slice(0, -10)).toBe(team + '-');
+	expect(before.slice(-10)).toMatch(/^[\w-]{10}$/);
+	const firstName = 'Robin';
+	expect(roomName(copied)).toBe(team + '-' + firstName + '-' + before.slice(-10));
+	await expect(page).toHaveURL((url) => url.pathname === '/team/tasks');
+});
