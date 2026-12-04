@@ -79,7 +79,7 @@ const installProjectApi = async (page: Page, fixture: BootstrapFixture) => {
 		}
 	);
 
-	return { putRequests };
+	return { putRequests, projects };
 };
 
 test('archives selected active projects from search', async ({ page, fixture }) => {
@@ -135,6 +135,86 @@ test('archives selected active projects from search', async ({ page, fixture }) 
 	await expect(main.getByRole('link', { name: 'Office support' })).toBeVisible();
 	await expect(main.getByRole('link', { name: /Launch design|Launch rollout/ })).toHaveCount(0);
 	expect(api.putRequests).toHaveLength(2);
+});
+
+test('retrying a partial restore restores only the remaining archived project', async ({ page, fixture }) => {
+	const api = await installProjectApi(page, fixture);
+	for (const item of api.projects.values()) {
+		Object.assign(item, { isArchived: true, isActive: false, archivedAt: '2025-01-15T12:00:00Z' });
+	}
+	const basePath = '/api/organization-projects/';
+	let refuseRollout = true;
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === basePath + IDs.rollout,
+		async (route) => {
+			if (!refuseRollout || route.request().method() !== 'PUT') return route.fallback();
+			refuseRollout = false;
+			return route.fulfill({ status: 422, headers: CORS, json: { message: 'Project could not be restored' } });
+		}
+	);
+	const writes: Array<{ path: string; method: string; body: unknown; status: number }> = [];
+	page.on('response', (response) => {
+		const url = new URL(response.url());
+		const request = response.request();
+		if (
+			url.origin === MOCK_ORIGIN &&
+			url.pathname.startsWith(basePath) &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+		) {
+			writes.push({
+				path: url.pathname,
+				method: request.method(),
+				body: request.postDataJSON(),
+				status: response.status()
+			});
+		}
+	});
+	await signInAndVisit(page, fixture, '/projects');
+	const main = page.locator('main');
+	const search = page.getByPlaceholder('Search projects');
+	const projectLink = (id: string) => main.locator(`a[href="/projects/${id}"]`);
+	await page.getByRole('tab', { name: /Archived/ }).click();
+	await expect(projectLink(IDs.office)).toContainText('Office support');
+	await search.fill('Launch');
+	await expect(projectLink(IDs.design)).toContainText('Launch design');
+	await expect(projectLink(IDs.rollout)).toContainText('Launch rollout');
+	await expect(projectLink(IDs.office)).toHaveCount(0);
+	await page.getByRole('checkbox', { name: 'Select all projects' }).check();
+	await page
+		.getByRole('toolbar', { name: '2 projects selected' })
+		.getByRole('button', { name: 'Restore', exact: true })
+		.click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByRole('button', { name: 'Restore 2 projects', exact: true }).click();
+	await expect(dialog.getByText('Some projects could not be restored. Try again.', { exact: true })).toBeVisible();
+	await expect(dialog.getByText('Launch rollout', { exact: true })).toBeVisible();
+	await expect(dialog.getByText('Launch design', { exact: true })).toHaveCount(0);
+	const body = {
+		isArchived: false,
+		isActive: true,
+		archivedAt: null,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	};
+	const attempt = (id: string, status: number) => ({ path: basePath + id, method: 'PUT', body, status });
+	expect(writes).toHaveLength(2);
+	expect(writes).toEqual(expect.arrayContaining([attempt(IDs.design, 200), attempt(IDs.rollout, 422)]));
+	await dialog.getByRole('button', { name: 'Restore 1 project', exact: true }).click();
+	await expect(dialog).toHaveCount(0);
+	expect(writes.slice(2)).toEqual([attempt(IDs.rollout, 200)]);
+
+	await search.fill('');
+	await expect(projectLink(IDs.office)).toBeVisible();
+	await page.reload();
+	await expect(page.getByRole('tab', { name: /Archived/ })).toHaveAttribute('aria-selected', 'true');
+	await expect(projectLink(IDs.office)).toBeVisible();
+	await expect(projectLink(IDs.design)).toHaveCount(0);
+	await expect(projectLink(IDs.rollout)).toHaveCount(0);
+	await page.getByRole('tab', { name: /^Active/ }).click();
+	await expect(projectLink(IDs.design)).toBeVisible();
+	await expect(projectLink(IDs.rollout)).toBeVisible();
+	await expect(projectLink(IDs.office)).toHaveCount(0);
+	expect(writes).toHaveLength(3);
 });
 
 test('keeps the project grid and descending name order when returning to the list', async ({ page, fixture }) => {
