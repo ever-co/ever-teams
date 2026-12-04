@@ -1309,6 +1309,42 @@ test('edit from the row menu: prefilled fields, the PUT, the row after the re-re
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('correcting a duplicate label name saves the same label and leaves its neighbor intact', async ({
+	page,
+	fixture
+}) => {
+	const { api, labels } = await openLabelsPage(page, fixture);
+	const target = labels.followUp.id;
+	const taken = 'Existing label from another session';
+	const corrected = 'Follow up tomorrow';
+	api.setWriteRefusals({ edit: nameTakenRefusal(taken) });
+	await openEditorOfRow(page, target);
+	await swatchOf(page, '#14B8A6').click();
+	await nameFieldOf(page).fill(taken);
+	await saveButtonOf(page).click();
+	await expect(editorAlertsOf(page)).toHaveText(copyOf.nameTaken);
+	await expect(nameFieldOf(page)).toHaveValue(taken);
+	api.setWriteRefusals({ edit: null });
+	await nameFieldOf(page).fill(corrected);
+	await saveButtonOf(page).click();
+	await expect(labelOf(page, target)).toHaveText(printedName(corrected));
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(labelOf(page, target)).toHaveText(printedName(corrected));
+	await expect(labelOf(page, labels.bug.id)).toHaveText(printedName(labels.bug.name));
+	const edits = api.writesOf('PUT');
+	expect(edits.map((edit) => edit.path)).toEqual([TAGS_ROUTE + '/' + target, TAGS_ROUTE + '/' + target]);
+	expect(edits.map((edit) => bodyOf(edit))).toEqual(
+		[taken, corrected].map((name) => ({
+			name,
+			color: '#14B8A6',
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			organizationTeamId: fixture.ids.teamA
+		}))
+	);
+	expect(api.writesOf('POST')).toEqual([]);
+});
+
 test('an edit refused 409 on the name, and an edit refused 500', async ({ page, fixture, shield }) => {
 	const { api, labels } = await openLabelsPage(page, fixture);
 	api.setWriteRefusals({ edit: nameTakenRefusal('Taken rename') });
