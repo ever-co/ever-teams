@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Locator, Page, Request, Route } from '@playwright/test';
 
 import { expect, test } from '../../fixtures';
-import { APP_ORIGIN, signInAndVisit, type BootstrapFixture } from '../../helpers';
+import { APP_ORIGIN, overrideRuntimeEnv, signInAndVisit, type BootstrapFixture } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -849,6 +849,35 @@ test('the board prints one lane per status, a rail for the collapsed one, and th
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('clearing a board search keeps only the card that stayed visible selected', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const script = boardScript(fixture);
+	const api = await openBoard(page, fixture, script);
+	await openLaneReady(page);
+	const [hiddenBySearch, , keptBySearch] = script.tasks;
+	const keptCard = cardOf(page, keptBySearch.id);
+	const hiddenCard = cardOf(page, hiddenBySearch.id);
+	const kept = keptCard.getByRole('checkbox', { name: `Select ${keptBySearch.title}`, exact: true });
+	const hidden = hiddenCard.getByRole('checkbox', { name: `Select ${hiddenBySearch.title}`, exact: true });
+
+	await keptCard.hover();
+	await kept.click();
+	await hidden.click();
+	await expect(kept).toBeChecked();
+	await expect(hidden).toBeChecked();
+
+	const search = page.getByRole('searchbox', { name: K.SEARCH_TASKS });
+	await search.fill(keptBySearch.title);
+	await expect(kept).toBeChecked();
+	await expect(hiddenCard).toHaveCount(0);
+	await page.getByRole('button', { name: C.CLEAR, exact: true }).click();
+	await expect(search).toHaveValue('');
+	await expect(hidden).toBeVisible();
+	await expect(hidden).not.toBeChecked();
+	await expect(kept).toBeChecked();
+	expect(api.writesOf('PUT', TASKS_ROUTE + '/')).toHaveLength(0);
+});
+
 test('moves two selected team tasks to Code review and shows both on the Kanban board', async ({ page, fixture }) => {
 	const script = boardScript(fixture, { count: 7 });
 	const api = await serveBoard(page, script, fixture.ids.task);
@@ -861,7 +890,10 @@ test('moves two selected team tasks to Code review and shows both on the Kanban 
 		await grid.getByRole('checkbox', { name: `Select ${task.title}`, exact: true }).click();
 	}
 	await page.getByRole('toolbar').getByRole('button', { name: 'Status', exact: true }).click();
-	const choice = page.getByRole('listbox').getByRole('option').filter({ has: page.getByText(/^code review$/i) });
+	const choice = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(/^code review$/i) });
 	await expect(choice).toBeVisible();
 	await choice.click();
 	const taskWrites = () => api.writesOf('PUT', TASKS_ROUTE + '/');
