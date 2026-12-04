@@ -204,6 +204,82 @@ test('keeps a second meeting draft editable when an earlier booking finishes', a
 	expect(posted).toEqual([firstTitle]);
 });
 
+test('scheduling from the selected agenda day saves the meeting on that day', async ({ app, page, fixture }) => {
+	await page.clock.setFixedTime(new Date('2027-04-12T12:00:00Z'));
+	const title = 'Tuesday team review';
+	const collection = MOCK_ORIGIN + '/api/employee-appointment';
+	const posts: Record<string, unknown>[] = [];
+	page.on('request', (request) => {
+		if (request.method() === 'POST' && request.url() === collection) posts.push(request.postDataJSON());
+	});
+	await app('/meet', { requireShell: false, scenario: { manager: false } });
+	const previous = page.getByRole('button', { name: 'Previous day', exact: true });
+	const next = page.getByRole('button', { name: 'Next day', exact: true });
+	const schedule = page.getByRole('button', { name: 'Schedule a meeting this day', exact: true });
+	const card = page.getByTestId('scheduled-meeting').filter({ hasText: title });
+	await previous.click();
+	await expect(schedule).toBeDisabled();
+	expect(posts).toHaveLength(0);
+	await page.getByRole('button', { name: 'Today', exact: true }).click();
+	await next.click();
+	await schedule.click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog.locator('#meeting-date')).toHaveValue('04/13/2027');
+	await expect(dialog.getByTestId('meeting-time-zone')).toContainText('UTC');
+	await dialog.locator('#meeting-title').fill(title);
+	await dialog.locator('#meeting-time').fill('14:30');
+	const [created] = await Promise.all([
+		page.waitForResponse((res) => res.request().method() === 'POST' && res.url() === collection),
+		dialog.getByRole('button', { name: 'Schedule', exact: true }).click()
+	]);
+	expect(created.ok()).toBe(true);
+	const expected = {
+		agenda: title,
+		employeeId: fixture.ids.employee,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		startDateTime: '2027-04-13T14:30:00.000Z',
+		endDateTime: '2027-04-13T15:00:00.000Z'
+	};
+	expect(posts).toEqual([{ ...expected, location: expect.any(String) }]);
+	const room = new URL(String(posts[0].location));
+	expect(room.origin).toBe(APP_ORIGIN);
+	const appointment = await created.json();
+	expect(appointment).toMatchObject({ ...expected, id: expect.any(String), location: room.href });
+	await expect(page.getByTestId('meeting-scheduled')).toContainText(title);
+	await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+	await expect(card).toBeVisible();
+	await previous.click();
+	await expect(card).toHaveCount(0);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin + url.pathname === collection
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const req = await fresh;
+	expect(JSON.parse(new URL(req.url()).searchParams.get('data') ?? '{}').findInput).toEqual({
+		employeeId: fixture.ids.employee,
+		organizationId: fixture.ids.organizationA
+	});
+	const read = await req.response();
+	expect(read?.ok()).toBe(true);
+	expect((await read!.json()).items).toEqual([
+		expect.objectContaining({ ...expected, id: appointment.id, location: room.href })
+	]);
+	await expect(card).toHaveCount(0);
+	await next.click();
+	await expect(card.getByRole('button', { name: 'Actions for ' + title, exact: true })).toBeVisible();
+	expect(posts).toHaveLength(1);
+});
+
 test('scheduling from a page left open proposes midnight on the following day', async ({ app, page }) => {
 	const title = 'Overnight handover';
 	const appointments: AppointmentPost[] = [];
