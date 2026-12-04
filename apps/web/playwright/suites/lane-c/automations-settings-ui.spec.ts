@@ -177,9 +177,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - Proxy mode `app/api/task-automations/**` (see "Which layer is real").
  * - The platform's own rules: there is no real Gauzy here, so a 403/404/500 is *imitated* by this file and what is pinned
  *   is the app's answer to it, not the platform's reason.
- * - A *successful* dry run's four sections (`TEST_TRIGGER`/`TEST_CONDITIONS`/`TEST_CHANGES`/`TEST_OUTCOME`,
- *   `automation-dialogs.tsx:223-248`) and the outcome badges: test 18 pins the picker, the disabled run button, the exact
- *   dry-run body and the refused dry run's sentence.
+ * - Dry-run condition and action detail lines for every supported rule type.
  * - Writes across an organization switch (`WriteScope`, `use-task-automations.ts:119-131`), the platform's loop guard and
  *   rate limiting, and saving `MERGED_ONLY` (unit test `automation-rule-editor.test.tsx:95-120`).
  */
@@ -275,6 +273,10 @@ type ServedScript = {
 	removeRefusal?: Refusal;
 	runsRefusal?: Refusal;
 	testRefusal?: Refusal;
+	testResults?: Record<
+		string,
+		{ outcome: string; triggerMatches: boolean; changes: { action: string; from: string; to: string }[] }
+	>;
 };
 
 type ServedCall = { method: string; path: string; search: string; body: string | null; url: string };
@@ -358,14 +360,16 @@ async function serveAutomations(page: Page, initial: ServedScript): Promise<Auto
 		const [id, sub] = (url.pathname.startsWith(`${ROUTE}/`) ? url.pathname.slice(ROUTE.length + 1) : '').split('/');
 		if (sub === 'test' && method === 'POST') {
 			if (initial.testRefusal) return answerRefusal(initial.testRefusal);
+			const { taskId } = request.postDataJSON() as { taskId: string };
 			return answer(200, {
 				ruleId: id,
-				taskId: '',
-				subjectTaskId: '',
+				taskId,
+				subjectTaskId: taskId,
 				triggerMatches: null,
 				conditions: [],
 				changes: [],
-				outcome: 'NO_CHANGE'
+				outcome: 'NO_CHANGE',
+				...initial.testResults?.[id]
 			});
 		}
 		if (sub === 'runs' && method === 'GET') {
@@ -1815,6 +1819,72 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 	});
 
 	// ---------------------------------------------------------------- 16. the two dialogs of a row
+
+	test('testing another automation rule clears the previous preview', async ({ page, fixture }) => {
+		await turnAutomationsOnHere(page);
+		const first = ruleOf('bbbb0000-0000-4000-8000-000000000201', 'Triage incoming work', { position: 0 });
+		const second = ruleOf('bbbb0000-0000-4000-8000-000000000202', 'Close completed work', { position: 1 });
+		const served = await serveAutomations(page, {
+			templates: [],
+			rules: [first, second],
+			testResults: {
+				[first.id]: {
+					outcome: 'APPLIED',
+					triggerMatches: true,
+					changes: [{ action: 'SET_STATUS', from: 'open', to: 'in-progress' }]
+				},
+				[second.id]: { outcome: 'NO_CHANGE', triggerMatches: false, changes: [] }
+			}
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const taskWrites: string[] = [];
+		page.on('request', (req) => {
+			const url = new URL(req.url());
+			if (
+				url.origin === MOCK_API_ORIGIN &&
+				/^\/api\/tasks(?:\/|$)/.test(url.pathname) &&
+				!['GET', 'OPTIONS'].includes(req.method())
+			)
+				taskWrites.push(req.method() + ' ' + url.pathname);
+		});
+		const dialog = dialogOf(page);
+		const run = dialog.getByRole('button', { name: T.TEST_RUN, exact: true });
+		const chooseAndRun = async () => {
+			await dialog.getByRole('combobox').click();
+			await page.getByRole('option', { name: '#1 Fixture active task', exact: true }).click();
+			await run.click();
+		};
+		await rowButton(page, T.TEST, first.name).click();
+		await expect(run).toBeDisabled();
+		await chooseAndRun();
+		await expect(dialog.getByText(T.outcomes.APPLIED, { exact: true })).toBeVisible();
+		const statusChange = dialog.getByRole('listitem').filter({ hasText: T.actions.SET_STATUS });
+		await expect(statusChange).toContainText(/open.*in[- ]progress/i);
+		await expect(dialog.getByText(T.TRIGGER_MATCHES, { exact: true })).toBeVisible();
+		await dialog.getByRole('button', { name: T.CANCEL, exact: true }).click();
+		await rowButton(page, T.TEST, second.name).click();
+		await expect(
+			dialog.getByRole('heading', { name: filled('TEST_TITLE', { name: second.name }), exact: true })
+		).toBeVisible();
+		await expect(run).toBeDisabled();
+		await expect(dialog.getByRole('heading', { name: T.TEST_OUTCOME, exact: true })).toHaveCount(0);
+		await chooseAndRun();
+		await expect(dialog.getByText(T.outcomes.NO_CHANGE, { exact: true })).toBeVisible();
+		await expect(statusChange).toHaveCount(0);
+		await expect(dialog.getByText(T.TRIGGER_NOT_MATCH, { exact: true })).toBeVisible();
+		await expect(dialog.getByText(T.outcomes.APPLIED, { exact: true })).toHaveCount(0);
+		const writes = served.calls
+			.filter((call) => call.method !== 'GET')
+			.map((call) => ({ method: call.method, path: call.path, body: JSON.parse(String(call.body)) }));
+		expect(writes).toEqual(
+			[first, second].map((rule) => ({
+				method: 'POST',
+				path: `${ROUTE}/${rule.id}/test`,
+				body: { taskId: fixture.ids.task, organizationId: organizationIdOf(fixture) }
+			}))
+		);
+		expect(taskWrites).toEqual([]);
+	});
 
 	test('18 · the two dialogs of a row: the run history (read only while open) and the dry run (which writes only on request)', async ({
 		page,
