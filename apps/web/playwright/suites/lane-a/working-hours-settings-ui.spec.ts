@@ -1496,6 +1496,47 @@ test.describe('lane-a · Settings › Personal › Working hours: what the page 
 
 	// ---------------------------------- 8. Copy Monday to weekdays
 
+	test('shortening one copied workday leaves the other weekday ranges intact after reload', async ({
+		page,
+		fixture
+	}) => {
+		await signInAndVisit(page, fixture, PAGE);
+		await seedWeek(
+			page,
+			storageKeyOf(fixture.ids.user),
+			week([
+				{
+					day: 'monday',
+					isWorking: true,
+					slots: [
+						{ id: 'm1', start: '09:00', end: '12:00' },
+						{ id: 'm2', start: '13:00', end: '17:00' }
+					]
+				}
+			])
+		);
+		await reloadWeek(page);
+		const weekendFields = async () => Promise.all([5, 6].map((day) => rowFieldValues(page, day)));
+		const weekend = await weekendFields();
+		await copyMondayButton(page).click();
+		const full = rangeFields(['09:00', '12:00', '13:00', '17:00']);
+		await expect.poll(() => rowFieldValues(page, 1)).toEqual(full);
+		const tuesdayEnd = endField(page, DAY_ORDER[1], 2);
+		await tuesdayEnd.fill('4:00 PM');
+		await tuesdayEnd.press('Tab');
+		const shortened = rangeFields(['09:00', '12:00', '13:00', '16:00']);
+		await expect.poll(() => rowFieldValues(page, 1)).toEqual(shortened);
+		await reloadWeek(page);
+		for (const day of [0, 2, 3, 4]) await expect.poll(() => rowFieldValues(page, day)).toEqual(full);
+		expect(await rowFieldValues(page, 1)).toEqual(shortened);
+		const { rows } = await readWeek(page);
+		expect(rows.slice(0, 5).map((row) => row.duration)).toEqual(
+			[7, 6, 7, 7, 7].map((hours) => hoursLabel(hours * 3600))
+		);
+		expect(await weekendFields()).toEqual(weekend);
+		expect(rows.slice(5).map((row) => row.ariaChecked)).toEqual(['false', 'false']);
+	});
+
 	test('8 · Copy Monday to weekdays: Tue to Fri take Monday, including whether it is a working day, and the weekend does not', async ({
 		page,
 		fixture,
