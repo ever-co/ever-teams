@@ -664,6 +664,47 @@ test.describe("lane-c · the trash's Delete forever, and its Cancel (docs-trash.
 		expect(consoleFindings(shield), `no console error here: ${consoleFindings(shield).join(' | ')}`).toEqual([]);
 	});
 
+	test('deleting the last trashed document leaves an empty trash and preserves the live page', async ({
+		page,
+		fixture
+	}) => {
+		const harness = await openTrash(page, fixture, {
+			count: 1,
+			trash: [row(ALPHA)],
+			tree: [row(TREE_PAGE, { archivedAt: null })]
+		});
+		const live = page.locator(`a[data-docs-row="${TREE_PAGE}"]`);
+		const empty = docsPane(page).getByText(T.TRASH_EMPTY_TITLE, { exact: true });
+		await expect(live).toHaveText(NAMES[TREE_PAGE]);
+		await rowButton(page, NAMES[ALPHA], T.DELETE_FOREVER).click();
+		await dialogAction(page).click();
+		await expect(empty).toBeVisible();
+		const nativeRead = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === DOCS_BASE &&
+						url.searchParams.get('archived') === 'only'
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await nativeRead).response();
+		expect(response?.status()).toBe(200);
+		expect(await response?.json()).toMatchObject({ items: [], total: 0 });
+		await expect(empty).toBeVisible();
+		await expect(trashRow(page, NAMES[ALPHA])).toHaveCount(0);
+		await expect(live).toBeVisible();
+		expect(harness.writes().map((call) => call.method + ' ' + call.path + call.search)).toEqual([
+			`DELETE ${DOCS_BASE}/${ALPHA}${deleteSearch(fixture)}`
+		]);
+	});
+
 	test('B · confirming sends one DELETE with strategy=subtree; the row leaves and nothing is announced', async ({
 		page,
 		fixture,
