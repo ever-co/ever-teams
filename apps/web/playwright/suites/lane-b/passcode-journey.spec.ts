@@ -60,7 +60,7 @@ const mockLegCalls = (calls: ReturnType<typeof watchMockApi>, path: string) =>
  * each button makes, and which answers it shows).
  */
 test.describe('lane-b · the passwordless sign-in journey', () => {
-	test('asking for a code sends it straight to the API with this app\'s branding, and opens the code step with the address in it', async ({
+	test("asking for a code sends it straight to the API with this app's branding, and opens the code step with the address in it", async ({
 		anon,
 		shield
 	}) => {
@@ -134,7 +134,10 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 		await view.locator('#passcode-email').fill('not-an-email');
 		await view.getByRole('button', { name: 'Send me a code' }).click();
 
-		await expect(fieldError(view, 'passcode-email'), 'no error line appeared under the address field').toBeVisible();
+		await expect(
+			fieldError(view, 'passcode-email'),
+			'no error line appeared under the address field'
+		).toBeVisible();
 		await expect(
 			fieldError(view, 'passcode-email'),
 			'the address refusal does not name the address as the problem'
@@ -220,12 +223,14 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 
 		const loginCall = calls().find((call) => call.path === '/api/auth/login');
 		const loginBody = (loginCall?.body ?? {}) as { email?: string; code?: string; password?: string };
-		expect(loginBody.code, `the retry asked the API with code ${JSON.stringify(loginBody.code)}, not the code typed (${SIGN_IN_CODE}): ${JSON.stringify(loginBody)}`).toBe(
-			SIGN_IN_CODE
-		);
-		expect(loginBody.email, `the retry asked the API for address ${JSON.stringify(loginBody.email)}, not ${MOCK_EMAIL}: ${JSON.stringify(loginBody)}`).toBe(
-			MOCK_EMAIL
-		);
+		expect(
+			loginBody.code,
+			`the retry asked the API with code ${JSON.stringify(loginBody.code)}, not the code typed (${SIGN_IN_CODE}): ${JSON.stringify(loginBody)}`
+		).toBe(SIGN_IN_CODE);
+		expect(
+			loginBody.email,
+			`the retry asked the API for address ${JSON.stringify(loginBody.email)}, not ${MOCK_EMAIL}: ${JSON.stringify(loginBody)}`
+		).toBe(MOCK_EMAIL);
 		expect(
 			'password' in loginBody,
 			`the retry carried a password, which the passwordless flow does not have: ${JSON.stringify(Object.keys(loginBody))}`
@@ -257,10 +262,7 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 			await sessionCookies(view.context()),
 			'a code the API never granted still wrote session cookies'
 		).toEqual([]);
-		await expect(
-			view,
-			'the page left the sign-in after a refused code'
-		).toHaveURL(/\/auth\/passcode/);
+		await expect(view, 'the page left the sign-in after a refused code').toHaveURL(/\/auth\/passcode/);
 	});
 
 	test('a code shorter than the 8 the app asks for never leaves the browser — and the page says why', async ({
@@ -363,13 +365,15 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 
 		// The address the link carried is kept for the next attempt (`ever-teams-start-email`).
 		const kept = await view.evaluate(() => window.localStorage.getItem('ever-teams-start-email'));
-		expect(kept, `the address from the sign-in link was not kept for the next attempt (localStorage holds ${JSON.stringify(kept)})`).toBe(
-			MOCK_EMAIL
-		);
+		expect(
+			kept,
+			`the address from the sign-in link was not kept for the next attempt (localStorage holds ${JSON.stringify(kept)})`
+		).toBe(MOCK_EMAIL);
 
-		expect(await sessionCookies(view.context()), 'a sign-in link whose code was refused wrote session cookies').toEqual(
-			[]
-		);
+		expect(
+			await sessionCookies(view.context()),
+			'a sign-in link whose code was refused wrote session cookies'
+		).toEqual([]);
 	});
 
 	test('a code that is already on its way cannot be asked for again, and the page says so with its cooldown', async ({
@@ -388,14 +392,11 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 
 		// `ResendCode` starts its 60 s cooldown locked (code-step.tsx passes `startLocked`, a code just went out).
 		const resend = view.getByRole('button', { name: /New code in|Send a new code/ });
-		await expect(
-			resend,
-			'the resend line is not on the code step'
-		).toBeVisible();
-		await expect(
-			resend,
-			'the resend is not locked although a code just went out'
-		).toHaveAttribute('aria-disabled', 'true');
+		await expect(resend, 'the resend line is not on the code step').toBeVisible();
+		await expect(resend, 'the resend is not locked although a code just went out').toHaveAttribute(
+			'aria-disabled',
+			'true'
+		);
 
 		// Four seconds with nobody touching the page. Added 2026-11-22 because `lane-b-passcode-probe-2.log` recorded
 		// "1 code request left the page before the click and 2 after it", and that alone cannot tell a click from a
@@ -421,10 +422,51 @@ test.describe('lane-b · the passwordless sign-in journey', () => {
 			after.length,
 			`clicking a locked resend asked the mock again (${after.length} asks: ${after
 				.map((request) => `${request.method} ${request.path} → ${request.status}`)
-				.join(', ')}). Browser side: ${asksBeforeClick} code request(s) left the page before the click, ${asksIdle} after 4 s of idle, ${asks()} after the click (${describeAppCalls(
+				.join(
+					', '
+				)}). Browser side: ${asksBeforeClick} code request(s) left the page before the click, ${asksIdle} after 4 s of idle, ${asks()} after the click (${describeAppCalls(
 				calls()
 			)}). The button's own guard is resend() → if (isLocked) return, core/components/auth/kit/resend-code.tsx:75-78`
 		).toBe(1);
+	});
+
+	test('changing the address after asking for a code confirms only the new address', async ({ anon }) => {
+		const view = await anon('/auth/passcode');
+		const calls = watchMockApi(view);
+		const secondEmail = 'second-passcode@example.test';
+		const sendPath = '/api/auth/signin.email';
+		const confirmPath = '/api/auth/signin.email/confirm';
+		const sendCalls = () => mockLegCalls(calls, sendPath);
+		const confirmCalls = () => mockLegCalls(calls, confirmPath);
+		const sendEmails = () =>
+			sendCalls().map((call) => String((call.body as { email?: string } | undefined)?.email ?? ''));
+
+		await askForCode(view, MOCK_EMAIL);
+		await view.getByRole('button', { name: 'Use another e-mail' }).click();
+		await askForCode(view, secondEmail);
+
+		await expect(view.getByText(secondEmail, { exact: true }).first()).toBeVisible();
+		await expect.poll(sendEmails).toEqual([MOCK_EMAIL, secondEmail]);
+
+		await fillCodeSlots(view, SIGN_IN_CODE);
+		await view.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+		await expect(fieldError(view, 'passcode-code')).toContainText('Invalid code', { timeout: 20_000 });
+		expect(confirmCalls()).toHaveLength(1);
+		expect(sendEmails()).toEqual([MOCK_EMAIL, secondEmail]);
+		const confirmBody = (confirmCalls()[0].body ?? {}) as {
+			email?: string;
+			code?: string;
+			password?: string;
+		};
+
+		expect(confirmBody).toEqual(
+			expect.objectContaining({
+				email: secondEmail,
+				code: SIGN_IN_CODE
+			})
+		);
+		expect(confirmBody.password).toBeUndefined();
 	});
 
 	test('going back from the code step keeps the address the person typed', async ({ anon }) => {
