@@ -130,6 +130,82 @@ async function serveGoalPeriods(
 	return { mutations, unexpectedCalls };
 }
 
+test('archiving a goal from My Week removes it from the dashboard and keeps the remaining goal', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
+
+	await signInAndVisit(page, fixture, '/my-week');
+
+	const goalsRegion = page.getByRole('region', { name: 'Goals', exact: true });
+	const myWeekWeeklyRow = goalsRegion.getByRole('listitem').filter({ hasText: 'Training week' });
+	const myWeekFocusRow = goalsRegion.getByRole('listitem').filter({ hasText: 'Focus day' });
+
+	await expect(myWeekWeeklyRow).toBeVisible({ timeout: 30_000 });
+	await expect(myWeekFocusRow).toBeVisible();
+
+	await goalsRegion.getByRole('link', { name: 'All goals', exact: true }).click();
+
+	const yourGoals = page.getByRole('region', { name: 'Your goals' });
+	const weeklyRow = yourGoals.getByRole('listitem').filter({ hasText: 'Training week' });
+
+	await expect(weeklyRow).toBeVisible({ timeout: 30_000 });
+
+	await weeklyRow.getByRole('button', { name: 'Actions for Training week', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Archive goal', exact: true }).click();
+
+	await expect(weeklyRow).toHaveCount(0);
+
+	await page.goBack({ waitUntil: 'domcontentloaded' });
+	await expect(page).toHaveURL(/\/my-week\/?$/);
+	await expect(myWeekFocusRow.getByText('2h 0m / 4h', { exact: true })).toBeVisible();
+	await expect(myWeekWeeklyRow).toHaveCount(0);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.method() === 'GET' &&
+					request.frame() === page.mainFrame() &&
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === '/api/time-goals/progress' &&
+					url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+					url.searchParams.get('tenantId') === fixture.ids.tenantA &&
+					!url.searchParams.has('organizationTeamId')
+				);
+			})
+		);
+	const [read] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+	const response = await read.response();
+	expect(response?.ok()).toBe(true);
+	expect(await response!.json()).toEqual([
+		expect.objectContaining({
+			goalId: 'daily-focus',
+			employeeId: fixture.ids.employee,
+			trackedSeconds: 7200,
+			targetSeconds: 14400
+		})
+	]);
+	await expect(myWeekFocusRow.getByText('2h 0m / 4h', { exact: true })).toBeVisible();
+	await expect(myWeekWeeklyRow).toHaveCount(0);
+	expect(mutations).toEqual([
+		{
+			method: 'PUT',
+			path: '/api/time-goals/weekly-training/archive',
+			body: {
+				tenantId: fixture.ids.tenantA,
+				organizationId: fixture.ids.organizationA
+			}
+		}
+	]);
+	expect(unexpectedCalls).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+	expect(shield.externalCalls()).toEqual([]);
+});
+
 test('removing a former client from a weekly goal persists its new scope', async ({ page, fixture }) => {
 	const { ids } = fixture;
 	const former = { id: 'client-former', name: 'Former client' };
