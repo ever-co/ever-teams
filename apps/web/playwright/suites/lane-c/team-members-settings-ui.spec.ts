@@ -1216,6 +1216,69 @@ test('7. the workspace role of a member, as an organization admin', async ({ pag
 	expect(consoleFindings(shield, armed), `console: ${JSON.stringify(shield.consoleErrors())}`).toEqual([]);
 });
 
+test('renaming a member in a filtered roster makes the new name searchable after reload', async ({
+	page,
+	app,
+	fixture
+}) => {
+	const t = await serveTeam(page, fixture, { rosterSize: 9 });
+	await app(PAGE_PATH, { scenario: MANAGER_SCENARIO });
+	const people = t.people();
+	const person = people[3];
+	const renamed = { firstName: 'Morgan', lastName: 'Summer' };
+	const renamedName = `${renamed.firstName} ${renamed.lastName}`;
+
+	const search = page.getByRole('searchbox');
+	await search.fill(person.name, { timeout: 15_000 });
+	await expect(membersSection(page).locator('li')).toHaveCount(1);
+	await expect(memberRow(page, person.name)).toBeVisible();
+
+	await openRowMenu(page, person.name);
+	await page.getByRole('menuitem', { name: M.EDIT_NAME, exact: true }).click({ timeout: 15_000 });
+	const form = page.getByRole('form', { name: fill('EDIT_NAME_OF', { name: person.name }) });
+	await expect(form).toBeVisible();
+
+	const firstName = form.getByRole('textbox', { name: M.FIRST_NAME });
+	const lastName = form.getByRole('textbox', { name: M.LAST_NAME });
+	const servedUser = t.members()[3].user;
+	await expect(firstName).toHaveValue(servedUser.firstName);
+	await expect(lastName).toHaveValue(servedUser.lastName);
+
+	await firstName.fill(renamed.firstName, { timeout: 15_000 });
+	await lastName.fill(renamed.lastName, { timeout: 15_000 });
+	t.resetCalls();
+	await form.getByRole('button', { name: EN.common.SAVE, exact: true }).click({ timeout: 15_000 });
+
+	const call = await t.waitForCall('PUT', `/api/user/${person.userId}`);
+	expect(call.body).toMatchObject({
+		id: person.userId,
+		firstName: renamed.firstName,
+		lastName: renamed.lastName
+	});
+
+	await expect(search).toHaveValue(person.name);
+	await expect(page.getByText(fill('NO_MATCH', { query: person.name }))).toBeVisible();
+	await expect(membersSection(page).locator('li')).toHaveCount(0);
+
+	await search.fill(renamedName, { timeout: 15_000 });
+	await expect(membersSection(page).locator('li')).toHaveCount(1);
+	await expect(memberRow(page, renamedName)).toBeVisible();
+
+	await page.reload();
+	await expect(search).toBeVisible({ timeout: 15_000 });
+	await search.fill(renamedName, { timeout: 15_000 });
+	await expect(membersSection(page).locator('li')).toHaveCount(1);
+	await expect(memberRow(page, renamedName)).toBeVisible();
+
+	await search.fill('');
+	await expect(membersSection(page).locator('li')).toHaveCount(9);
+	for (const other of [...people.slice(0, 3), ...people.slice(4)]) {
+		await expect(memberRow(page, other.name)).toBeVisible();
+	}
+	await expect(memberRow(page, person.name)).toHaveCount(0);
+	expect(t.calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
+});
+
 test('8. renaming a member', async ({ page, app, fixture, shield }) => {
 	const t = await serveTeam(page, fixture, { rosterSize: 9 });
 	await app(PAGE_PATH, { scenario: MANAGER_SCENARIO });
