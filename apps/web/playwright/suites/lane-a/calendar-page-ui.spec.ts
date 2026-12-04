@@ -1923,6 +1923,67 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('a calendar move discovers time saved since the grid was opened', async ({ page, fixture }) => {
+		const day = dragDayOffset();
+		const state = dragServedFor(fixture, { onlyMovable: true });
+		const api = await serveCalendarApi(page, state);
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await showWeekOf(page, day);
+
+		const title = fixture.names.task;
+		const original = entryLabelOf(title, at(day, 10, 0), at(day, 12, 0), 7200);
+		const otherTitle = 'Client review';
+		const otherLabel = entryLabelOf(otherTitle, at(day, 12, 15), at(day, 12, 45), 1800);
+		await expect.poll(() => entryLabels(page)).toEqual([original]);
+
+		// The grid is already drawn when another session saves 12:15–12:45 for this employee.
+		const otherLog = logOf({
+			id: '6b30c9c3-5f5e-4f16-bd1d-92b05010e961',
+			employeeId: fixture.ids.employee,
+			userId: fixture.ids.user,
+			fullName: fixture.names.user,
+			offset: day,
+			startHour: 12,
+			startMinute: 15,
+			seconds: 1800,
+			status: 'PENDING',
+			isBillable: true,
+			taskId: '7a9d361e-6c1c-43e4-9c01-06a21a741c7b',
+			taskTitle: otherTitle,
+			fixture
+		});
+		state.logs.push(otherLog);
+		state.conflicts.push(otherLog);
+		expect(api.reads(CONFLICT_PATH)).toEqual([]);
+		const box = await blockGeometry(page, title, 120);
+		await dragTo(page, { x: box.centerX, y: box.centerY }, { x: box.centerX, y: box.centerY + box.pxPerHour });
+		await toastSays(page, 'move onto newly recorded time', CAL.DRAG.REFUSED_TITLE, CAL.DRAG.OVERLAP);
+
+		const conflicts = api.reads(CONFLICT_PATH);
+		expect(conflicts).toHaveLength(1);
+		expect(conflicts[0].params).toEqual({
+			organizationId: fixture.ids.organizationA,
+			employeeId: fixture.ids.employee,
+			startDate: at(day, 11, 0).toISOString(),
+			endDate: at(day, 13, 0).toISOString(),
+			'relations[0]': 'task',
+			'relations[1]': 'project',
+			'ignoreId[0]': DRAG_MANUAL_ID
+		});
+		const expected = [original, otherLabel].sort();
+		const gridLabels = async () => (await entryLabels(page)).sort();
+		await expect.poll(gridLabels).toEqual(expected);
+		const weekReads = () => weekReadsOf(api, mondayOffset() - 7).length;
+		const beforeReload = weekReads();
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await showWeekOf(page, day);
+		await expect.poll(weekReads).toBeGreaterThan(beforeReload);
+		await expect.poll(gridLabels).toEqual(expected);
+		expect(api.writes()).toEqual([]);
+	});
+
 	test('7 · a move the server refuses: what the page says, and that the entry is back where it was', async ({
 		page,
 		fixture,
