@@ -86,6 +86,43 @@ test('a focused task row distinguishes the overdue shortcut from opening its own
 	);
 });
 
+test('canceling a shortcut recording keeps the previous keys working after reload', async ({ app, page }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const saved = { goTasks: 'b t' };
+	const writes = await serveShortcutPreferences(page, saved);
+	await app('/work-diary', { scenario: { manager: false } });
+
+	const diary = page.getByRole('heading', { level: 1, name: 'Work diary' });
+	await diary.click();
+	await page.keyboard.press('h');
+
+	const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+	const teamCommand = "Go to the team's tasks";
+	const teamRow = dialog.getByText(teamCommand, { exact: true }).locator('..');
+	await expect(teamRow.locator('kbd')).toHaveText(['B', 'T']);
+
+	await teamRow.getByRole('button', { name: 'Change', exact: true }).click();
+	await expect(teamRow.getByRole('button', { name: 'Change', exact: true })).toBeDisabled();
+	await page.keyboard.press('j');
+	await page.keyboard.press('Escape');
+
+	await expect(dialog).toBeVisible();
+	await expect(teamRow.locator('kbd')).toHaveText(['B', 'T']);
+	expect(writes).toEqual([]);
+
+	const [response] = await Promise.all([readPreferences(page), page.reload()]);
+	expect(response.ok()).toBe(true);
+	expect((await response.json()).uiPreferences.keyboard.bindings).toEqual(saved);
+	expect(writes).toEqual([]);
+
+	await diary.click();
+	await page.keyboard.press('b');
+	await page.keyboard.press('t');
+	await expect(page.getByRole('grid', { name: "Team's tasks", exact: true })).toBeVisible();
+	await expect(page).toHaveURL(APP_ORIGIN + '/team/tasks');
+	expect(writes).toEqual([]);
+});
+
 test('a shortcut already used by Team tasks keeps both navigation commands working', async ({ app, page }) => {
 	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
 	const saved = { goTasks: 'b t' };
