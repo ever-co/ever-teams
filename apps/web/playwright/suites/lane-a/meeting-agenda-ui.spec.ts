@@ -1,4 +1,4 @@
-import { expect, test } from '../../fixtures';
+import { expect, test, type Page } from '../../fixtures';
 import { signInAndVisit } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
@@ -23,11 +23,20 @@ const guestMeeting = {
 	host: { name: GUEST_HOST }
 };
 
-test('distinguishes hosted meetings from invitations on the same agenda', async ({ page, fixture }) => {
+async function serveAgenda(page: Page) {
 	await page.clock.setFixedTime(new Date('2027-01-15T10:00:00Z'));
 	const root = '/api/employee-appointment';
 	const invited = root + '/invited';
 	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_ORIGIN &&
+			(url.pathname === root || url.pathname.startsWith(root + '/')) &&
+			!['GET', 'OPTIONS'].includes(request.method())
+		)
+			writes.push(request.method());
+	});
 	const headers = {
 		'access-control-allow-origin': APP_ORIGIN,
 		'access-control-allow-credentials': 'true',
@@ -39,10 +48,7 @@ test('distinguishes hosted meetings from invitations on the same agenda', async 
 		async (route) => {
 			const req = route.request();
 			if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-			if (req.method() !== 'GET') {
-				writes.push(req.method());
-				return route.fallback();
-			}
+			if (req.method() !== 'GET') return route.fallback();
 			const json =
 				new URL(req.url()).pathname === invited
 					? [ownMeeting, guestMeeting]
@@ -50,6 +56,11 @@ test('distinguishes hosted meetings from invitations on the same agenda', async 
 			return route.fulfill({ headers, json });
 		}
 	);
+	return writes;
+}
+
+test('distinguishes hosted meetings from invitations on the same agenda', async ({ page, fixture }) => {
+	const writes = await serveAgenda(page);
 	await signInAndVisit(page, fixture, '/meet', { requireShell: false });
 	const ownCard = page.getByTestId('scheduled-meeting').filter({ hasText: OWN_TITLE });
 	const guestCard = page.getByTestId('scheduled-meeting').filter({ hasText: GUEST_TITLE });
@@ -87,6 +98,46 @@ test('distinguishes hosted meetings from invitations on the same agenda', async 
 
 	await expect(ownCard).toHaveCount(1);
 	await expect(guestCard).toHaveCount(1);
+	expect(writes).toEqual([]);
+});
+
+test('copying a hosted meeting invitation and its room link keeps the agenda open', async ({
+	page,
+	fixture,
+	context
+}) => {
+	const writes = await serveAgenda(page);
+	await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+	await signInAndVisit(page, fixture, '/meet', { requireShell: false });
+	const agendaUrl = page.url();
+	const card = page.getByTestId('scheduled-meeting').filter({ hasText: OWN_TITLE });
+	const guest = page.getByTestId('scheduled-meeting').filter({ hasText: GUEST_TITLE });
+	await expect(card.getByText('Host: ' + fixture.names.user, { exact: true })).toBeVisible();
+	await expect(guest.getByText('Host: ' + GUEST_HOST, { exact: true })).toBeVisible();
+	const actions = card.getByRole('button', { name: 'Actions for ' + OWN_TITLE, exact: true });
+	const menu = page.getByRole('menu');
+	const toasts = page.locator('[data-sonner-toast]');
+	const when = await page.evaluate(
+		({ startDateTime, endDateTime }) =>
+			new Intl.DateTimeFormat('en', { dateStyle: 'full', timeStyle: 'short' }).formatRange(
+				new Date(startDateTime),
+				new Date(endDateTime)
+			),
+		ownMeeting
+	);
+	const invitation = OWN_TITLE + '\n' + when + '\nJoin: ' + ownMeeting.location;
+	const clipboardMatches = (expected: string) =>
+		page.evaluate(async (text) => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n') === text, expected);
+	await actions.click();
+	await menu.getByRole('menuitem', { name: 'Copy invitation', exact: true }).click();
+	await expect(toasts.filter({ hasText: 'Invitation copied' })).toBeVisible();
+	expect(await clipboardMatches(invitation)).toBe(true);
+	await actions.click();
+	await menu.getByRole('menuitem', { name: 'Copy link', exact: true }).click();
+	await expect(toasts.filter({ hasText: 'Link copied' })).toBeVisible();
+	expect(await clipboardMatches(ownMeeting.location)).toBe(true);
+	await expect(page).toHaveURL(agendaUrl);
+	await expect(card).toBeVisible();
 	expect(writes).toEqual([]);
 });
 
