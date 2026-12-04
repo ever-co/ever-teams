@@ -1453,6 +1453,163 @@ test('12 Add time: the fields as printed, and the overlap lookup that saves noth
 	await expect(page.getByRole('dialog')).toHaveCount(1);
 });
 
+test('moving manual time outside a running timer saves the corrected interval', async ({ app, fixture, page }) => {
+	const ids = fixture.ids;
+	const planDate = '2026-03-17';
+	const now = await page.evaluate((day) => new Date(day + 'T13:00:00').toISOString(), planDate);
+	await page.clock.setFixedTime(new Date(now));
+	await app(`/profile/${ids.user}`, { scenario: { manager: true, planDate }, requireShell: false });
+	const [freeStart, freeEnd, timerStart, overlapStart, overlapEnd] = await page.evaluate(
+		(day) => ['09:00', '09:15', '11:00', '11:15', '11:30'].map((time) => new Date(day + 'T' + time).toISOString()),
+		planDate
+	);
+	const running = {
+		id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000ec3',
+		employeeId: ids.employee,
+		taskId: ids.task,
+		startedAt: timerStart,
+		stoppedAt: null,
+		isRunning: true,
+		duration: 0
+	};
+	const createdId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000ec4';
+	const logPath = '/api/timesheet/time-log';
+	const conflicts: Array<{
+		employeeId: string | null;
+		organizationId: string | null;
+		start: string | null;
+		end: string | null;
+	}> = [];
+	const writes: Array<{ method: string; path: string; body: unknown }> = [];
+	const created: Array<Record<string, unknown>> = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			(url.pathname.startsWith(logPath) || url.pathname.startsWith('/api/timesheet/timer/')) &&
+			!['GET', 'OPTIONS'].includes(request.method())
+		) {
+			writes.push({
+				method: request.method(),
+				path: url.pathname,
+				body: request.postData() ? request.postDataJSON() : null
+			});
+		}
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && [logPath, logPath + '/conflict'].includes(url.pathname),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			const query = url.searchParams;
+			if (request.method() === 'OPTIONS') return answerJson(route, 204, undefined);
+			if (url.pathname === logPath + '/conflict' && request.method() === 'GET') {
+				const start = query.get('startDate');
+				const end = query.get('endDate');
+				conflicts.push({
+					employeeId: query.get('employeeId'),
+					organizationId: query.get('organizationId'),
+					start,
+					end
+				});
+				if (
+					!start ||
+					!end ||
+					query.get('employeeId') !== ids.employee ||
+					query.get('organizationId') !== ids.organizationA
+				)
+					return answerJson(route, 400, {});
+				return answerJson(
+					route,
+					200,
+					Date.parse(end) > Date.parse(timerStart) && Date.parse(start) < Date.parse(now) ? [running] : []
+				);
+			}
+			if (url.pathname === logPath && request.method() === 'POST') {
+				const body = request.postDataJSON();
+				const log = {
+					...body,
+					id: createdId,
+					duration: (Date.parse(body.stoppedAt) - Date.parse(body.startedAt)) / 1000
+				};
+				created.push(log);
+				return answerJson(route, 201, log);
+			}
+			if (
+				request.method() === 'GET' &&
+				query.get('employeeIds[0]') === ids.employee &&
+				query.get('taskIds[0]') === ids.task
+			) {
+				const from = query.get('startDate');
+				const to = query.get('endDate');
+				const logs = [running, ...created].filter((log) => {
+					const start = Date.parse(String(log.startedAt));
+					return (!from || start >= Date.parse(from)) && (!to || start <= Date.parse(to));
+				});
+				return answerJson(route, 200, logs);
+			}
+			return route.fallback();
+		}
+	);
+	await page.getByRole('button', { name: 'Add time', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	const startField = dialog.getByRole('textbox', { name: /Start time/ });
+	const endField = dialog.getByRole('textbox', { name: /End time/ });
+	const add = dialog.getByRole('button', { name: 'Add time', exact: true });
+	await dialog.getByRole('textbox', { name: /Duration/ }).fill('0:15');
+	await startField.fill('11:15 AM');
+	await endField.fill('11:30 AM');
+	await add.click();
+	await expect(dialog.getByRole('alert')).toHaveText(
+		'Your timer is running over this time. Stop it first, or choose a time outside it.'
+	);
+	await expect(page.getByRole('button', { name: 'Add time anyway', exact: true })).toHaveCount(0);
+	const scope = { employeeId: ids.employee, organizationId: ids.organizationA };
+	expect(conflicts).toEqual([{ ...scope, start: overlapStart, end: overlapEnd }]);
+	expect(writes).toEqual([]);
+	await startField.fill('9:00 AM');
+	await endField.fill('9:15 AM');
+	await add.click();
+	await expect(dialog).toHaveCount(0);
+	expect(conflicts).toEqual([
+		{ ...scope, start: overlapStart, end: overlapEnd },
+		{ ...scope, start: freeStart, end: freeEnd }
+	]);
+	const expected = {
+		...scope,
+		tenantId: ids.tenantA,
+		organizationTeamId: ids.teamA,
+		taskId: ids.task,
+		startedAt: freeStart,
+		stoppedAt: freeEnd,
+		logType: 'MANUAL',
+		source: 'BROWSER'
+	};
+	expect(writes).toEqual([{ method: 'POST', path: logPath, body: expect.objectContaining(expected) }]);
+	const sheetRead = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return (
+			response.request().method() === 'GET' &&
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === logPath &&
+			url.searchParams.get('employeeIds[0]') === ids.employee &&
+			url.searchParams.get('taskIds[0]') === ids.task
+		);
+	});
+	await page
+		.getByRole('tab', { name: /^Planned/ })
+		.first()
+		.click();
+	const sheet = await sheetRead;
+	expect(sheet.ok()).toBe(true);
+	expect(await sheet.json()).toEqual([
+		running,
+		expect.objectContaining({ ...expected, id: createdId, duration: 900 })
+	]);
+	await expect(page.getByRole('main').getByText('Worked', { exact: true }).locator('+ span')).toHaveText('0h 15m');
+	expect(writes).toHaveLength(1);
+});
+
 // 13 — Add time sent: the body the dialog sends once the overlap lookup is answered.
 test('13 Add time sent: the POST body once the overlap lookup is answered', async ({ app, fixture }) => {
 	const page = await app(`/profile/${fixture.ids.user}`, OWN);
