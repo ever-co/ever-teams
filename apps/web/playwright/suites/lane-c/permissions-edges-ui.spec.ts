@@ -17,7 +17,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * The page driven here is `app/[locale]/(main)/permissions/page.tsx` →
  * `core/components/pages/permissions/page-component.tsx` (`Permissions`, wrapped by
  * `withAuthentication(Permissions, { skeleton: PermissionsPageSkeleton })` at :298-301), with its left column
- * (`ROLE_LIST`, :107-123 + `RoleListSkeleton` at :108), its ten `CommonToggle` rows (:126-288;
+ * (`ROLE_LIST`, :107-123 + `RoleListSkeleton` at :108), its `CommonToggle` rows (now seven, after the four task switches were consolidated;
  * `core/components/common/toggler.tsx:166-189`), `core/components/pages/permissions/permissions-page-skeleton.tsx`
  * (`PermissionsToolbar` :14-24 → `PageUpdatingBar` at :21, `RoleListSkeleton` :26-36, `SelectRolePrompt` :38-50,
  * `PermissionsContentSkeleton` :52-63, `PermissionsPageSkeleton` :65-71), `core/components/layouts/page-skeleton.tsx`
@@ -102,7 +102,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   `pages.settingsTeam.TRACK_TIME … VIEW_DETAILS`, `toasts.MUTATION_FAILED`, `toasts.REASONS.UNKNOWN`,
  *   `toasts.REASONS.PERMISSION`, `toasts.REASONS.SERVER`.
  *
- * ## What the probes measured (this file's assertions are pinned on these)
+ * ## Original probe results, recorded before the task switches were consolidated
  *
  * - **Roles read 500** (probe2 P1): the left column's `ROLE_LIST` container is there with **0** children and no
  *   skeleton row; `common.SELECT_ROLE` is still on screen; **0** switches; the heading and the breadcrumb are normal;
@@ -227,10 +227,7 @@ const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 
 		permissions: { TITLE: string; LOADING_PERMISSIONS: string };
 		settingsTeam: {
 			TRACK_TIME: string;
-			ESTIMATE_ISSUE: string;
-			EPICS_CREATE_CLOSE: string;
-			ISSUE_CREATE_CLOSE: string;
-			ISSUE_ASSIGN_UNASSIGN: string;
+			TASKS_CREATE_EDIT: string;
 			INVITE_MEMBERS: string;
 			REMOVE_MEMBERS: string;
 			HANDLE_REQUESTS: string;
@@ -242,13 +239,10 @@ const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 
 };
 const T_TEAM = EN.pages.settingsTeam;
 
-/** The ten rows in the order the page prints them (`page-component.tsx:128-288`). */
+/** The seven labels in the order defined by `permission-rows.ts`. */
 const ROW_LABELS = [
 	T_TEAM.TRACK_TIME,
-	T_TEAM.ESTIMATE_ISSUE,
-	T_TEAM.EPICS_CREATE_CLOSE,
-	T_TEAM.ISSUE_CREATE_CLOSE,
-	T_TEAM.ISSUE_ASSIGN_UNASSIGN,
+	T_TEAM.TASKS_CREATE_EDIT,
 	T_TEAM.INVITE_MEMBERS,
 	T_TEAM.REMOVE_MEMBERS,
 	T_TEAM.HANDLE_REQUESTS,
@@ -462,7 +456,7 @@ const rowStates = (page: Page): Promise<RowState[]> =>
 			const row = toggle?.parentElement?.parentElement;
 			const clean = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
 			return {
-				label: clean(row?.firstElementChild?.textContent),
+				label: clean(row?.firstElementChild?.firstElementChild?.textContent),
 				text: clean(toggle?.lastElementChild?.textContent),
 				checked: node.getAttribute('aria-checked') === 'true'
 			};
@@ -477,7 +471,7 @@ const expectedRows = (states: boolean[]): RowState[] =>
 	}));
 
 const expectRows = async (page: Page, states: boolean[]) => {
-	await expect(page.getByRole('switch')).toHaveCount(10, { timeout: 20_000 });
+	await expect(page.getByRole('switch')).toHaveCount(ROW_LABELS.length, { timeout: 20_000 });
 	await expect.poll(() => rowStates(page), { timeout: 20_000 }).toEqual(expectedRows(states));
 };
 
@@ -552,7 +546,7 @@ const allRows = (tenantId: string) => [
 	...betaRows(tenantId).map((r) => ({ ...r, roleId: GAMMA }))
 ];
 /** Beta printed: only `Handle requests` off (`ORG_TEAM_JOIN_REQUEST_EDIT` is the one row served disabled). */
-const BETA_PRINTED = [true, true, true, true, true, true, true, false, true, true];
+const BETA_PRINTED = [true, true, true, true, false, true, true];
 
 test.describe('lane-c /permissions page edges', () => {
 	test('1 · a refused roles read (500): the left column empties, the prompt stays, and nothing says the read failed', async ({
@@ -664,7 +658,7 @@ test.describe('lane-c /permissions page edges', () => {
 			await expect(updatingBar(page)).toHaveCount(1, { timeout: 20_000 });
 			await expect(updatingBar(page)).toBeVisible();
 			await expect(prompt(page)).toHaveCount(0);
-			// the ten rows are printed already, every one of them off: `rolePermissionsFormated` is still empty
+			// the permission rows are printed already, every one of them off: `rolePermissionsFormated` is still empty
 			// (`use-role-permissions-query.ts:31-43`), so every row reads `|| false` (`page-component.tsx:134-282`)
 			await expectRows(
 				page,
@@ -692,6 +686,72 @@ test.describe('lane-c /permissions page edges', () => {
 		await expect(updatingBar(page)).toHaveCount(0, { timeout: 20_000 });
 		report('read released', { rows: await rowStates(page), reads: store.readsOf(BETA).length });
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
+	});
+
+	test('retrying a permission change that updated no rows persists the new switch state', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const tenantId = fixture.ids.tenantA;
+		const script: StoreScript = {
+			roles: rolesOf(tenantId),
+			rows: allRows(tenantId),
+			affected: 0
+		};
+		const store = await servePermissionStore(page, script);
+
+		await signInAndVisit(page, fixture, PERMISSIONS_PATH, { scenario: { roleName: 'ADMIN' } });
+		await pickRole(page, ROLE_NAMES[1]);
+		await waitUntilRead(store, BETA);
+		await expectRows(page, BETA_PRINTED);
+
+		await switchAt(page, ROW.trackTime).click({ timeout: 15_000 });
+		await expect.poll(() => store.writes().length, { timeout: 30_000 }).toBe(1);
+		const [failedPut] = store.writes();
+		await expect.poll(() => store.readAfter(failedPut)?.query).toContain(BETA);
+		await expect(page.getByText(EN.toasts.MUTATION_FAILED, { exact: true })).toBeVisible();
+		await expectRows(page, BETA_PRINTED);
+		script.affected = 1;
+		await switchAt(page, ROW.trackTime).press('Space');
+		await expect.poll(() => store.writes().length).toBe(2);
+		const retryPut = store.writes()[1];
+		await expect.poll(() => store.readAfter(retryPut)?.query).toContain(BETA);
+		const expectedStates = [false, ...BETA_PRINTED.slice(1)];
+		await expectRows(page, expectedStates);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const [read] = await Promise.all([
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === PERMISSIONS_READ_PATH &&
+					url.searchParams.get('where[roleId]') === BETA
+				);
+			}),
+			pickRole(page, ROLE_NAMES[1])
+		]);
+		const saved = await read.response();
+		expect(saved?.status()).toBe(200);
+		expect((await saved!.json()).items).toContainEqual(
+			expect.objectContaining({ id: rowId(BETA, 1), roleId: BETA, permission: 'TIME_TRACKER', enabled: false })
+		);
+		await expectRows(page, expectedStates);
+		expect(store.writes().map((put) => put.path)).toEqual(Array(2).fill(PERMISSIONS_ROUTE + '/' + rowId(BETA, 1)));
+		const expectedBody = {
+			id: rowId(BETA, 1),
+			roleId: BETA,
+			permission: 'TIME_TRACKER',
+			enabled: false,
+			tenantId,
+			organizationId: fixture.ids.organizationA
+		};
+		expect(store.writes().map(bodyOf)).toEqual([expectedBody, expectedBody]);
+		expect(
+			consoleFindings(shield, [armed('Mutation failed:', 'The permission was not saved: the API changed no row')])
+		).toEqual([]);
 	});
 
 	test('4 · a write answered affected: 0: the app says the change was not saved with its "try again" reason, and no switch ever moved', async ({
