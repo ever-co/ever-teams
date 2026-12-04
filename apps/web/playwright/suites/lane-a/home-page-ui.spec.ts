@@ -1518,6 +1518,55 @@ test.describe('lane-a · the home page: what a member is told and what the brows
 		).toEqual([]);
 	});
 
+	test('retrying a refused invitation decline on Home keeps the other invitation after reload', async ({
+		page,
+		fixture
+	}) => {
+		const answers: NonNullable<InviteScript['answers']> = { [INVITE_A]: { status: 500 } };
+		const { served } = await servedInvitations(page, fixture, { answers });
+		await expect.poll(() => invitationRows(page)).toEqual([ALPHA_ROW, BETA_ROW]);
+		await invitationRow(page).getByRole('button', { name: COMMON.REJECT, exact: true }).click();
+		const dialog = dialogOf(page);
+		await expect(dialog.getByRole('heading', { name: HOME.CONFIRM_REJECT_INVITATION, exact: true })).toBeVisible();
+		const confirm = dialog.getByRole('button', { name: COMMON.CONFIRM, exact: true });
+		const writePath = inviteWritePath(INVITE_A, 'REJECTED');
+		const decline = () =>
+			page.waitForResponse(
+				(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + writePath
+			);
+		const [refused] = await Promise.all([decline(), confirm.click()]);
+		expect(refused.status()).toBe(500);
+		await expect(confirm).toBeEnabled();
+		expect(served.store().map((item) => item.id)).toEqual([INVITE_A, INVITE_B]);
+		delete answers[INVITE_A];
+		const [accepted] = await Promise.all([decline(), confirm.click()]);
+		expect(accepted.status()).toBe(200);
+		expect(await accepted.json()).toMatchObject({ id: INVITE_A, status: 'REJECTED' });
+		await expect.poll(() => invitationRows(page)).toEqual([BETA_ROW]);
+		const list = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.method() === 'GET' &&
+						request.frame() === page.mainFrame() &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === MY_INVITES_ROUTE
+					);
+				})
+			);
+		const [request] = await Promise.all([list, page.reload()]);
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		expect(await response?.json()).toMatchObject({ items: [{ id: INVITE_B }], total: 1 });
+		await expect.poll(() => invitationRows(page)).toEqual([BETA_ROW]);
+		expect(served.writes().map((write) => [write.method, write.path])).toEqual([
+			['PUT', writePath],
+			['PUT', writePath]
+		]);
+	});
+
 	test('7 · Discard: nothing is sent, and the row is exactly where it was', async ({
 		page,
 		fixture,
