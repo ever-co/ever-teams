@@ -1550,6 +1550,85 @@ test('the rate a person may only ask about: the request form, the body it sends,
 /**
  * 11. A rate change request the server cannot take, and one it takes with no admin to notify.
  */
+test('correcting a refused rate request keeps the reason and sends the revised amount', async ({
+	app,
+	fixture,
+	shield
+}) => {
+	const page = await app(PAGE_PATH);
+	const reason = 'More hours this quarter';
+
+	const options: ServeOptions = {
+		rateChangeAnswer: {
+			status: 404,
+			message: 'no rate change requests here'
+		}
+	};
+
+	const harness = await serve(page, fixture, options);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	await page
+		.getByRole('button', { name: message('rates.REQUEST_CHANGE_ACTION'), exact: true })
+		.click({ timeout: 15_000 });
+
+	const form = page.getByRole('form', { name: message('rates.REQUEST_CHANGE') });
+	await expect(form).toBeVisible();
+
+	const rateChangePostCalls = () =>
+		harness.calls.filter((call) => call.method === 'POST' && call.path === '/api/employee/rate-change-request');
+
+	await form.getByLabel(message('rates.REQUESTED_RATE'), { exact: true }).fill('55');
+	await form.getByLabel(message('rates.REQUEST_REASON'), { exact: true }).fill(reason);
+	await form.getByRole('button', { name: message('rates.REQUEST_SEND'), exact: true }).click({ timeout: 15_000 });
+
+	await expect.poll(async () => rateChangePostCalls().length, { timeout: 25_000 }).toBe(1);
+	await expect(alertsIn(page, 'rate')).toHaveText(message('rates.REQUEST_UNAVAILABLE'));
+
+	const expected = {
+		billRateCurrency: 'USD',
+		billRateValue: 55,
+		reason,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	};
+	expect(harness.bodyOf('POST', '/api/employee/rate-change-request')).toEqual(expected);
+
+	await form.getByLabel(message('rates.REQUESTED_RATE'), { exact: true }).fill('');
+	await form.getByRole('button', { name: message('rates.REQUEST_SEND'), exact: true }).click({ timeout: 15_000 });
+
+	await expect(alertsIn(page, 'rate')).toHaveText(message('rates.REQUESTED_RATE_REQUIRED'));
+	expect(rateChangePostCalls()).toHaveLength(1);
+
+	await expect(form.getByLabel(message('rates.REQUEST_REASON'), { exact: true })).toHaveValue(reason);
+
+	options.rateChangeAnswer = {
+		status: 201,
+		notified: 2
+	};
+
+	await form.getByLabel(message('rates.REQUESTED_RATE'), { exact: true }).fill('58');
+	await form.getByRole('button', { name: message('rates.REQUEST_SEND'), exact: true }).click({ timeout: 15_000 });
+
+	await expect.poll(async () => rateChangePostCalls().length, { timeout: 25_000 }).toBe(2);
+
+	await expect(section(page, 'rate').locator('[role="status"]')).toContainText(message('rates.REQUEST_SENT'));
+	await expect(
+		section(page, 'rate').getByRole('button', { name: message('common.CLOSE'), exact: true })
+	).toBeVisible();
+
+	expect(harness.lastBodyOf('POST', '/api/employee/rate-change-request')).toEqual({ ...expected, billRateValue: 58 });
+	expect(harness.writes()).toEqual([
+		'POST /api/employee/rate-change-request',
+		'POST /api/employee/rate-change-request'
+	]);
+
+	expectOnlyArmedErrors(shield.consoleErrors(), [
+		armedHttpError('POST', 'employee/rate-change-request', 404),
+		armedMutationFailure('no rate change requests here')
+	]);
+});
+
 test('a rate change request refused: no route on this server, and no admin to notify', async ({
 	fixture,
 	app,
