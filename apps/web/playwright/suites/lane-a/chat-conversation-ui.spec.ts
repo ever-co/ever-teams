@@ -1464,6 +1464,105 @@ test.describe('lane-a chat conversation', () => {
 		).toEqual([]);
 	});
 
+	test('removing a chat caption keeps its attachment on the edited message after reload', async ({
+		page,
+		fixture
+	}) => {
+		const file = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+		const caption = 'Please read the attached meeting notes';
+		const name = 'Meeting notes.pdf';
+
+		const store = servedStore(fixture);
+		const seed = store.messages.find((message) => message.id === MSG_MINE);
+		if (!seed) throw new Error('Missing fixture message');
+		seed.body = caption;
+		seed.attachmentIds = [file];
+		seed.attachmentNames = name;
+		seed.editedAt = null;
+
+		const served = await serveChat(page, store);
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+
+		const row = rowOf(page, MSG_MINE);
+		await expect(row).toBeVisible();
+		await expect(row.getByText(caption, { exact: true })).toBeVisible();
+		await expect(row.getByText(name)).toBeVisible();
+
+		await hoverRow(page, MSG_MINE);
+		await row.getByRole('button', { name: T.MORE }).click();
+		await page.getByRole('menuitem', { name: T.EDIT }).click();
+
+		const editField = chatPane(page).getByRole('textbox', { name: T.EDIT });
+		const save = chatPane(page).getByRole('button', { name: T.SAVE });
+		await expect(editField).toHaveValue(caption);
+		await expect(save).toBeEnabled();
+
+		await editField.fill('');
+		await expect(editField).toHaveValue('');
+		await expect(save).toBeEnabled();
+
+		const indexEdit = served.calls.length;
+		const patchPath = '/api/chat/messages/' + MSG_MINE;
+		const [changed] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'PATCH' &&
+					response.url().split('?')[0] === MOCK_API_ORIGIN + patchPath
+			),
+			editField.press('Enter')
+		]);
+		expect(changed.ok()).toBe(true);
+		expect(changed.request().postDataJSON()).toEqual({
+			body: '',
+			mentionEmployeeIds: [],
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		const savedFields = {
+			id: MSG_MINE,
+			body: '',
+			attachmentIds: [file],
+			attachmentNames: name,
+			editedAt: expect.any(String)
+		};
+		expect((await changed.json()).message).toMatchObject(savedFields);
+		await expect(row.getByText(name)).toBeVisible();
+		await expect(row.getByText(caption, { exact: true })).toHaveCount(0);
+
+		const path = '/api/chat/conversations/' + ID_RANDOM + '/messages';
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === path &&
+						!url.searchParams.has('after')
+					);
+				})
+			);
+		const [read] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const response = await read.response();
+		expect(response?.ok()).toBe(true);
+		expect((await response!.json()).messages).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining(savedFields),
+				expect.objectContaining({ id: MSG_OLD, body: 'first message here', editedAt: null })
+			])
+		);
+		await expect(row.getByText(name, { exact: true })).toBeVisible();
+		await expect(row.getByText(caption, { exact: true })).toHaveCount(0);
+		expect(
+			served
+				.callsFrom(indexEdit)
+				.filter((call) => call.path === patchPath && call.method !== 'GET')
+				.map((call) => call.method)
+		).toEqual(['PATCH']);
+	});
+
 	test('editing my own message: the control, the PATCH, the row after', async ({ page, fixture, shield }) => {
 		const served = await serveChat(page, servedStore(fixture));
 		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
