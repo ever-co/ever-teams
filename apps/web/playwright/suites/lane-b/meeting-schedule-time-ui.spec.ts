@@ -204,6 +204,40 @@ test('keeps a second meeting draft editable when an earlier booking finishes', a
 	expect(posted).toEqual([firstTitle]);
 });
 
+test('scheduling from a page left open proposes midnight on the following day', async ({ app, page }) => {
+	const title = 'Overnight handover';
+	const appointments: AppointmentPost[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (request.method() === 'POST' && url.origin === MOCK_ORIGIN && url.pathname === '/api/employee-appointment') {
+			appointments.push(request.postDataJSON());
+		}
+	});
+	await page.clock.setFixedTime(new Date('2027-02-08T19:05:00Z'));
+	await app('/meet', { requireShell: false, scenario: { manager: false } });
+	const schedule = page.getByTestId('meetings-schedule');
+	await expect(schedule).toBeVisible();
+	await page.clock.setFixedTime(new Date('2027-02-08T23:46:00Z'));
+	await schedule.click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog.getByTestId('meeting-time-zone')).toContainText('UTC');
+	await expect(dialog.locator('#meeting-date')).toHaveValue('02/09/2027');
+	await expect(dialog.locator('#meeting-time')).toHaveValue(/^12:00\s*AM$/i);
+	await dialog.locator('#meeting-title').fill(title);
+	await dialog.getByRole('button', { name: 'Schedule', exact: true }).click();
+	await expect(page.getByTestId('meeting-scheduled')).toContainText(title);
+	expect(appointments).toHaveLength(1);
+	expect(new Date(appointments[0].startDateTime).toISOString()).toBe('2027-02-09T00:00:00.000Z');
+	expect(new Date(appointments[0].endDateTime).toISOString()).toBe('2027-02-09T00:30:00.000Z');
+
+	await page.clock.setFixedTime(new Date('2027-02-09T00:01:00Z'));
+	await page.reload();
+	await expect(
+		page.getByTestId('meetings-agenda-day').getByTestId('scheduled-meeting').getByText(title, { exact: true })
+	).toBeVisible();
+	expect(appointments).toHaveLength(1);
+});
+
 test('correcting a guest address keeps the participants already added', async ({ app, page }) => {
 	const title = 'Client review';
 	const first = 'alex@example.test';
