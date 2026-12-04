@@ -959,6 +959,54 @@ test.describe('lane-a · the workspace chooser: Create a new workspace, its keys
 		expect(shield.pageErrors()).toEqual([]);
 	});
 
+	test('choosing the second workspace by keyboard', async ({ page, context, fixture, shield }) => {
+		const ids = fixture.ids;
+		const harness = await serveChoices(page, ids, {});
+
+		await openChooser(page, context, ids, null);
+		await expect(rowsOf(page)).toHaveCount(4);
+
+		await rowsOf(page).first().focus();
+		await page.keyboard.press('2');
+
+		await expect(rowOf(page, WORKSPACE_B), 'the keycap 2 selected the second workspace').toHaveAttribute(
+			'aria-pressed',
+			'true'
+		);
+		await expect(rowOf(page, WORKSPACE_B)).toHaveAttribute('aria-expanded', 'true');
+		await expect(rowOf(page, WORKSPACE_A)).toHaveAttribute('aria-pressed', 'false');
+		await expect(rowOf(page, WORKSPACE_A)).toHaveAttribute('aria-expanded', 'false');
+		await expect(rowOf(page, TEAM_B1_NAME), 'and opened its team').toHaveAttribute('aria-pressed', 'true');
+		await expect(page.getByRole('group', { name: filled(AUTH.TEAMS_OF, { workspace: WORKSPACE_B }) })).toHaveCount(
+			1
+		);
+
+		const signinPromise = waitForCall(
+			harness,
+			'POST',
+			SIGNIN_WORKSPACE_ROUTE,
+			`the keyboard chooser never sent a workspace sign-in; this file's stub saw: ${harness.describe()}`
+		);
+
+		await continueButton(page).press('Enter');
+
+		const signin = await signinPromise;
+
+		const body = JSON.parse(signin.body ?? '{}');
+		expect(body).toEqual({ email: SIGN_IN_EMAIL, token: TOKEN_B, defaultTeamId: ids.teamB, lastTeamId: ids.teamB });
+
+		await expect
+			.poll(() => new URL(page.url()).pathname, {
+				timeout: 60_000,
+				message: `the answered sign-in never opened the app; the address is ${page.url()}`
+			})
+			.toBe('/');
+
+		await waitForShellReady(page);
+		expect(harness.countOf('POST', SIGNIN_WORKSPACE_ROUTE)).toBe(1);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	test('5 · "Not you?": what it clears, and where router.back() takes the person', async ({
 		page,
 		context,
