@@ -141,9 +141,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *
  * - **Saving a client after another tab switched the workspace** (`use-client-mutations.test.tsx:34-61`,
  *   `ClientWorkspaceChangedError`): it needs a workspace switch under an open form, which no arm of this file drives.
- * - **A schedule replaced or deleted while its dialog or confirmation was open**
- *   (`client-billing-schedule-section.test.tsx:219-336`, `OpenedScheduleGoneError`): it needs a second actor changing
- *   the schedule between two of this page's own reads.
+ * - **A replacement schedule the page has already read before confirmation**
+ *   (`client-billing-schedule-section.test.tsx:219-336`, `OpenedScheduleGoneError`).
  * - **The sheet's `Edit` button**: it opens the client form, but how many dialogs are on screen while it does is not
  *   stable — the click was measured as 1 dialog for 20 s while the failure snapshot showed both the sheet and
  *   `dialog "Edit client"` (`…-probe-4.log` S4), so nothing about it is pinned. The sheet's own facts, bar and
@@ -2036,6 +2035,96 @@ test.describe("lane-a · the client's billing schedule (client-billing-schedule-
 		await expect(section(page).getByText(TEXT.scheduleNoneHint, { exact: true })).toBeVisible();
 		expect(standIn.schedules().length, 'the stand-in holds no schedule now').toBe(0);
 		expect(consoleFindings(shield), 'nothing was refused in this arm').toEqual([]);
+	});
+
+	test('confirming deletion of an old monthly schedule preserves its weekly replacement', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const scope = workspaceOf(fixture);
+		const client = clientOf(scope, { id: 'probe-alpha', name: 'Alpha Client', primaryEmail: 'alpha@example.test' });
+		const monthly: ServedSchedule = {
+			id: 'previous-monthly',
+			organizationContactId: 'probe-alpha',
+			frequency: 'MONTHLY',
+			startDay: '2026-01-01',
+			grouping: 'PROJECT',
+			sendInvoice: false,
+			pausedAt: null,
+			activeSince: '2026-01-01T09:00:00.000Z',
+			nextPeriod: null
+		};
+		const weekly: ServedSchedule = {
+			...monthly,
+			id: 'replacement-weekly',
+			frequency: 'WEEKLY',
+			startDay: '2027-04-16',
+			activeSince: '2027-04-16T09:00:00.000Z'
+		};
+		const originalPath = `${SCHEDULES_PATH}/${monthly.id}`;
+		const standIn = await openClients(page, fixture, {
+			...SCHEDULE_SCOPE,
+			store: { clients: [client], schedules: [monthly], refuse: { [`DELETE ${originalPath}`]: 404 } }
+		});
+		await expect(section(page).getByText(/^Every month from Jan 1(?:, 2026)?$/)).toBeVisible({
+			timeout: 60_000
+		});
+		await sectionButton(page, TEXT.delete).click();
+		const confirmation = alertConfirm(page);
+		await expect(confirmation.getByRole('heading', { name: TEXT.scheduleDeleteTitle, exact: true })).toBeVisible();
+		standIn.schedules().splice(0, 1, weekly);
+		const waitForSchedules = () =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === SCHEDULES_PATH &&
+					url.searchParams.get('organizationId') === scope.organizationId &&
+					url.searchParams.get('organizationContactId') === monthly.organizationContactId
+				);
+			});
+		const oldDelete = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'DELETE' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === originalPath
+			);
+		});
+		const refreshedList = oldDelete.then(waitForSchedules);
+		await confirmation.getByRole('button', { name: TEXT.delete, exact: true }).click();
+		const deletion = await oldDelete;
+		expect(deletion.status()).toBe(404);
+		expect(Object.fromEntries(new URL(deletion.url()).searchParams)).toEqual({
+			organizationId: scope.organizationId
+		});
+		expect(await deletion.request().headerValue('tenant-id')).toBe(scope.tenantId);
+		const refreshed = await (await refreshedList).response();
+		expect(refreshed?.status()).toBe(200);
+		expect(await refreshed?.json()).toEqual([weekly]);
+		await expect(
+			page.getByText("Alpha Client's billing schedule was already deleted", { exact: true })
+		).toBeVisible();
+		await expect(page.getByText("Alpha Client's billing schedule is deleted", { exact: true })).toHaveCount(0);
+		const summary = section(page).getByText(/^Every week from Apr 16(?:, 2027)?$/);
+		await expect(summary).toBeVisible();
+		const reloadedRead = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(waitForSchedules);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const reloaded = await (await reloadedRead).response();
+		expect(reloaded?.status()).toBe(200);
+		expect(await reloaded?.json()).toEqual([weekly]);
+		await expect(summary).toBeVisible();
+		expect(
+			standIn.calls
+				.filter((call) => call.path.startsWith(SCHEDULES_PATH) && call.method !== 'GET')
+				.map(({ method, path }) => [method, path])
+		).toEqual([['DELETE', originalPath]]);
+		expect(consoleFindings(shield, [{ method: 'DELETE', path: originalPath, status: 404 }])).toEqual([]);
 	});
 
 	test('W12 · a set-up the server refuses (409): the form keeps its words', async ({ page, fixture, shield }) => {
