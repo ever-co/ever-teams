@@ -849,6 +849,44 @@ test('the board prints one lane per status, a rail for the collapsed one, and th
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('moves two selected team tasks to Code review and shows both on the Kanban board', async ({ page, fixture }) => {
+	const script = boardScript(fixture, { count: 7 });
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const selected = script.tasks.slice(0, 2);
+	const untouched = script.tasks[6];
+	const review = script.statuses[2];
+	await signInAndVisit(page, fixture, '/team/tasks');
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	for (const task of selected) {
+		await grid.getByRole('checkbox', { name: `Select ${task.title}`, exact: true }).click();
+	}
+	await page.getByRole('toolbar').getByRole('button', { name: 'Status', exact: true }).click();
+	const choice = page.getByRole('listbox').getByRole('option').filter({ has: page.getByText(/^code review$/i) });
+	await expect(choice).toBeVisible();
+	await choice.click();
+	const taskWrites = () => api.writesOf('PUT', TASKS_ROUTE + '/');
+	await expect.poll(() => taskWrites().length).toBe(2);
+	expect(
+		taskWrites()
+			.map((write) => write.path)
+			.sort()
+	).toEqual(selected.map((task) => TASKS_ROUTE + '/' + task.id).sort());
+	for (const write of taskWrites()) {
+		expect(write.body).toMatchObject({ status: review.name, taskStatusId: review.id });
+	}
+	for (const task of selected) {
+		await expect(
+			grid.locator(`[data-task-id="${task.id}"]`).getByRole('button', { name: /^Status: code review$/i })
+		).toBeVisible();
+	}
+
+	await page.goto(APP_ORIGIN + KANBAN_PATH, { waitUntil: 'domcontentloaded' });
+	const reviewCards = laneCards(page, laneLabel(review.name));
+	await expect(reviewCards).toHaveCount(2);
+	for (const task of selected) await expect(reviewCards.filter({ hasText: task.title })).toBeVisible();
+	await expect(laneCards(page, laneLabel('open')).filter({ hasText: untouched.title })).toBeVisible();
+});
+
 test('dragging a card into another lane sends the whole task, and the lane it lands in survives a reload', async ({
 	page,
 	fixture,
