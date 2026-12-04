@@ -363,17 +363,14 @@ async function stubDocs(page: Page, fixture: BootstrapFixture, stub: DocsStub = 
 
 	const treeRows = (): Array<Record<string, unknown>> => [
 		...TREE_ROWS(fixture),
+		...(state.created ? [state.created] : []),
 		...TRASH_ROWS(fixture)
 			.filter((row) => state.restored.has(String(row.id)))
 			.map((row) => ({ ...row, isArchived: false, archivedAt: null }))
 	];
 	const trashRows = (): Array<Record<string, unknown>> =>
 		stub.trashRows === false ? [] : TRASH_ROWS(fixture).filter((row) => !state.restored.has(String(row.id)));
-	const knownRows = (): Array<Record<string, unknown>> => [
-		...treeRows(),
-		...trashRows(),
-		...(state.created ? [state.created] : [])
-	];
+	const knownRows = (): Array<Record<string, unknown>> => [...treeRows(), ...trashRows()];
 
 	await page.route(
 		(url) => url.origin === MOCK_API_ORIGIN && url.pathname.startsWith(DOCS_PREFIX),
@@ -1083,6 +1080,47 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 });
 
 test.describe('lane-c · the page tree on the Docs home (docs-tree.tsx, use-docs-tree.ts:37-67)', () => {
+	test('creating a subpage from its parent preserves its place in the document tree after reload', async ({
+		page,
+		fixture
+	}) => {
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true, create: true });
+		const parent = treeItem(page, PARENT_ID);
+		await parent.hover();
+		await parent.getByRole('button', { name: 'New sub-page', exact: true }).click();
+		await expect(page).toHaveURL(`${APP_ORIGIN}/docs/${CREATED_ID}`);
+		await expect(titleField(page).first()).toHaveValue(TEXT.untitled);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(breadcrumb(page).getByRole('link', { name: NAMES[PARENT_ID], exact: true })).toHaveAttribute(
+			'href',
+			'/docs/' + PARENT_ID
+		);
+		await expect(breadcrumb(page).locator('li[aria-current="page"]')).toHaveText(TEXT.untitled);
+		await expect(parent).toBeVisible();
+		if ((await parent.getAttribute('aria-expanded')) === 'false') {
+			await treeRow(page, PARENT_ID).focus();
+			await page.keyboard.press('ArrowRight');
+		}
+		await expect(parent).toHaveAttribute('aria-expanded', 'true');
+		await expect(treeRow(page, CREATED_ID)).toBeVisible();
+		await expect(treeItem(page, CREATED_ID)).toHaveAttribute('aria-level', '2');
+		await expect(treeRow(page, CREATED_ID)).toHaveText(TEXT.untitled);
+		const writes = docsWrites(requests);
+		expect(writes.map((r) => [r.method, r.path])).toEqual([['POST', DOCS_BASE]]);
+		const body = JSON.parse(writes[0].body ?? '{}');
+		expect(body).toMatchObject({
+			kind: 'PAGE',
+			name: TEXT.untitled,
+			parentId: PARENT_ID,
+			visibility: 'ORGANIZATION',
+			index: 1,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		expect(body).not.toHaveProperty('organizationTeamId');
+	});
+
 	test('the document tree supports keyboard navigation to a nested page', async ({ page, fixture }) => {
 		const requests = docsRequestsSeen(page, '/docs');
 		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true });
