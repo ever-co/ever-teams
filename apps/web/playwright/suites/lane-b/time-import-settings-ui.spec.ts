@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Locator } from '@playwright/test';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN, mockReset, signInAndVisit } from '../../helpers';
+import { APP_ORIGIN, mockReset, signInAndVisit, type BootstrapFixture } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -56,8 +56,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * fails `timeLogSchema` (`core/types/schemas/timer/time-log.schema.ts`). Both are stubbed with a store-backed
  * `page.route` on the **mock origin** (`suites/lane-a/api-tokens-settings-ui.spec.ts:275-360` is the pattern), each
  * answer restating the mock's CORS answer (`mock-gauzy-server.mjs:1087-1101`, `OPTIONS` → 204 at `:1097-1101`) —
- * the page sits on `localhost:3032`, the API on `127.0.0.1:3996`. `route.fetch()` is never called; only the
- * permissions stub uses `route.fallback()` (to let the mock answer the read that follows a Retry).
+ * the page sits on `localhost:3032`, the API on `127.0.0.1:3996`. The workspace recovery case also reads the
+ * loopback project's listing with `route.fetch()` to include the saved project in subsequent replies.
  *
  * A POST answer must carry a UUID `id` (`baseEntitySchema` in `core/types/schemas`): with `id: 'probe-log-1'` the app
  * logged `Add manual time validation failed: … id: Invalid UUID` for a row it had just saved (`probe-3.log` P7), so
@@ -634,6 +634,89 @@ const ROW_2_LINE = `Row 2 ${flat(rangeOf('2026-11-03T08:00:00.000Z', '2026-11-03
 const ROW_3_LINE = `Row 3 ${flat(rangeOf('2026-11-03T10:00:00.000Z', '2026-11-03T11:00:00.000Z'))} · 1h 0m`;
 /** A ready row the run never reached still shows its own range and duration (`time-import-row.tsx:104-126`). */
 const ROW_4_LINE = `Row 4 ${flat(rangeOf('2026-11-03T12:00:00.000Z', '2026-11-03T12:30:00.000Z'))} · 0h 30m`;
+
+const workspaceClientName = 'Beacon Studio';
+const workspaceProjectName = 'Autumn survey';
+const workspaceClientId = '11111111-1111-4111-8111-111111111111';
+const workspaceProjectId = '117065bc-19be-4828-af5e-fe14af1fca63';
+const contactsPath = '/api/organization-contact';
+const projectsPath = '/api/organization-projects';
+
+function workspaceFiles() {
+	const csv = (name: string, text: string) => ({ name, mimeType: 'text/csv', buffer: Buffer.from(text) });
+	return [
+		csv('clients.csv', `Name\n${workspaceClientName}\n`),
+		csv('projects.csv', `Name,Client\n${workspaceProjectName},${workspaceClientName}\n`),
+		csv(
+			'time-entries.csv',
+			`date,start time,end time,project,notes\n2026-11-03,09:00,10:00,${workspaceProjectName},Survey planning\n`
+		)
+	];
+}
+
+async function openWorkspaceImport(page: Page, fixture: BootstrapFixture, outcome: 'refused' | 'response lost') {
+	const savedClients: Record<string, unknown>[] = [];
+	const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
+	let readBackClient = false;
+	let readBackProject = false;
+	let savedProject: Record<string, unknown> | undefined;
+	const time = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
+	await page.route(
+		(url) =>
+			url.origin === MOCK_API_ORIGIN &&
+			[contactsPath, `${contactsPath}/pagination`, projectsPath].includes(url.pathname),
+		async (route) => {
+			const request = route.request();
+			const path = new URL(request.url()).pathname;
+			if (request.method() === 'GET' && path === `${contactsPath}/pagination`) {
+				readBackClient ||= savedClients.length > 0;
+				return route.fulfill({
+					headers: CORS_HEADERS,
+					json: { items: savedClients, total: savedClients.length }
+				});
+			}
+			if (request.method() === 'GET' && path === projectsPath && savedProject) {
+				// Keep the fixture's existing projects alongside the project saved before the service error.
+				const response = await route.fetch();
+				const listing = await response.json();
+				readBackProject = true;
+				return route.fulfill({
+					response,
+					json: { ...listing, items: [...listing.items, savedProject], total: listing.total + 1 }
+				});
+			}
+			if (request.method() !== 'POST' || (path !== contactsPath && path !== projectsPath))
+				return route.fallback();
+			const body = request.postDataJSON() as Record<string, unknown>;
+			writes.push({ path, body });
+			if (path === contactsPath) {
+				const client = { ...body, id: workspaceClientId };
+				savedClients.push(client);
+				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: client });
+			}
+			if (outcome === 'response lost') {
+				savedProject = { ...body, id: workspaceProjectId, public: false, owner: null, code: null };
+				return route.fulfill({
+					status: 503,
+					headers: CORS_HEADERS,
+					json: { message: 'Project service unavailable' }
+				});
+			}
+			return route.fulfill({
+				status: 422,
+				headers: CORS_HEADERS,
+				json: { message: 'Project could not be created' }
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, PAGE, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME', 'ORG_CONTACT_ADD', 'ORG_CONTACT_VIEW', 'ORG_PROJECT_ADD'] }
+	});
+	await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
+	const files = workspaceFiles();
+	await page.getByTestId('workspace-import-files').setInputFiles(files);
+	return { time, writes, files, readBackClient: () => readBackClient, readBackProject: () => readBackProject };
+}
 
 const allowedOnly = { scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] } };
 
@@ -1562,67 +1645,12 @@ test.describe('time import settings ui', () => {
 		page,
 		fixture
 	}) => {
-		const clientName = 'Beacon Studio';
-		const projectName = 'Autumn survey';
-		const clientId = '11111111-1111-4111-8111-111111111111';
-		const contacts = '/api/organization-contact';
-		const projects = '/api/organization-projects';
-		const savedClients: Record<string, unknown>[] = [];
-		const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
-		let readBackClient = false;
-		const time = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
-		await page.route(
-			(url) =>
-				url.origin === MOCK_API_ORIGIN && [contacts, `${contacts}/pagination`, projects].includes(url.pathname),
-			async (route) => {
-				const request = route.request();
-				const path = new URL(request.url()).pathname;
-				if (request.method() === 'GET' && path === `${contacts}/pagination`) {
-					readBackClient ||= savedClients.length > 0;
-					return route.fulfill({
-						headers: CORS_HEADERS,
-						json: { items: savedClients, total: savedClients.length }
-					});
-				}
-				if (request.method() === 'POST' && (path === contacts || path === projects)) {
-					const body = request.postDataJSON() as Record<string, unknown>;
-					writes.push({ path, body });
-					if (path === contacts) {
-						const client = { ...body, id: clientId };
-						savedClients.push(client);
-						return route.fulfill({ status: 201, headers: CORS_HEADERS, json: client });
-					}
-					return route.fulfill({
-						status: 422,
-						headers: CORS_HEADERS,
-						json: { message: 'Project could not be created' }
-					});
-				}
-				return route.fallback();
-			}
-		);
-		await signInAndVisit(page, fixture, PAGE, {
-			scenario: {
-				extraPermissions: ['ALLOW_MANUAL_TIME', 'ORG_CONTACT_ADD', 'ORG_CONTACT_VIEW', 'ORG_PROJECT_ADD']
-			}
-		});
-		await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
-		const csv = (name: string, text: string) => ({ name, mimeType: 'text/csv', buffer: Buffer.from(text) });
-		await page
-			.getByTestId('workspace-import-files')
-			.setInputFiles([
-				csv('clients.csv', `Name\n${clientName}\n`),
-				csv('projects.csv', `Name,Client\n${projectName},${clientName}\n`),
-				csv(
-					'time-entries.csv',
-					`date,start time,end time,project,notes\n2026-11-03,09:00,10:00,${projectName},Survey planning\n`
-				)
-			]);
+		const { time, writes, files, readBackClient } = await openWorkspaceImport(page, fixture, 'refused');
 		const project = page
 			.locator('#workspace-import-plan')
 			.getByRole('listitem')
-			.filter({ has: page.getByText(projectName, { exact: true }) });
-		await expect(project.getByText(clientName, { exact: true })).toBeVisible();
+			.filter({ has: page.getByText(workspaceProjectName, { exact: true }) });
+		await expect(project.getByText(workspaceClientName, { exact: true })).toBeVisible();
 		const confirm = page.getByRole('button', { name: 'Import 1 entry', exact: true });
 		await expect(confirm).toBeEnabled();
 		expect(time.lookups()).toEqual([expect.objectContaining({ employeeId: fixture.ids.employee })]);
@@ -1632,7 +1660,9 @@ test.describe('time import settings ui', () => {
 
 		const progress = page.locator('#workspace-import-progress');
 		await expect(
-			progress.getByText(msg('timeImport.workspace.FAILED_TITLE', { name: projectName }), { exact: true })
+			progress.getByText(msg('timeImport.workspace.FAILED_TITLE', { name: workspaceProjectName }), {
+				exact: true
+			})
 		).toBeVisible();
 		await expect(progress).toContainText(msg('timeImport.workspace.FAILED_DESCRIPTION'));
 		const step = (name: string) =>
@@ -1642,23 +1672,23 @@ test.describe('time import settings ui', () => {
 		await expect(step('Projects')).toContainText('0 created · 0 reused · 1 failed');
 		await expect(step('Projects')).toContainText('Failed');
 		await expect(step('Labels')).toContainText('Waiting');
-		expect(readBackClient).toBe(true);
+		expect(readBackClient()).toBe(true);
 
 		// A fresh page plans the saved client as existing, even though its project was refused.
 		await page.reload({ waitUntil: 'domcontentloaded' });
 		await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
-		await page.getByTestId('workspace-import-files').setInputFiles(csv('clients.csv', `Name\n${clientName}\n`));
+		await page.getByTestId('workspace-import-files').setInputFiles(files[0]);
 		const plan = page.locator('#workspace-import-plan');
 		await expect(plan.getByText('Already in the workspace', { exact: true })).toBeVisible();
-		await expect(plan.getByText(clientName, { exact: true })).toBeVisible();
+		await expect(plan.getByText(workspaceClientName, { exact: true })).toBeVisible();
 		await expect(plan).toContainText(msg('timeImport.workspace.NOTHING_TO_DO'));
 		const scope = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
 		expect(writes).toEqual([
 			{
-				path: contacts,
+				path: contactsPath,
 				body: {
 					...scope,
-					name: clientName,
+					name: workspaceClientName,
 					primaryEmail: null,
 					primaryPhone: null,
 					notes: null,
@@ -1666,16 +1696,73 @@ test.describe('time import settings ui', () => {
 				}
 			},
 			{
-				path: projects,
+				path: projectsPath,
 				body: expect.objectContaining({
 					...scope,
-					name: projectName,
-					organizationContactId: clientId,
+					name: workspaceProjectName,
+					organizationContactId: workspaceClientId,
 					teams: [expect.objectContaining({ id: fixture.ids.teamA })]
 				})
 			}
 		]);
 		expect(time.posts).toEqual([]);
+	});
+
+	test('retrying a workspace import reuses the project saved before the service error', async ({ page, fixture }) => {
+		const { time, writes, files, readBackProject } = await openWorkspaceImport(page, fixture, 'response lost');
+		const confirm = page.getByRole('button', { name: 'Import 1 entry', exact: true });
+		await expect(confirm).toBeEnabled();
+		await confirm.click();
+		const progress = page.locator('#workspace-import-progress');
+		await expect(
+			progress.getByText(msg('timeImport.workspace.FAILED_TITLE', { name: workspaceProjectName }), {
+				exact: true
+			})
+		).toBeVisible();
+		expect(readBackProject()).toBe(true);
+		expect(time.posts).toEqual([]);
+		expect(writes.map((write) => write.path)).toEqual([contactsPath, projectsPath]);
+		expect(writes[1].body).toMatchObject({
+			organizationContactId: workspaceClientId,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			teams: [expect.objectContaining({ id: fixture.ids.teamA })]
+		});
+
+		await progress.getByRole('button', { name: 'Choose other files', exact: true }).click();
+		await page.getByTestId('workspace-import-files').setInputFiles(files);
+		const plan = page.locator('#workspace-import-plan');
+		await expect(plan.getByText('Already in the workspace', { exact: true })).toHaveCount(2);
+		await expect(plan.getByText(workspaceClientName, { exact: true })).toBeVisible();
+		await expect(plan.getByText(workspaceProjectName, { exact: true })).toBeVisible();
+		await expect(plan.getByText('To create', { exact: true })).toHaveCount(0);
+		await confirm.click();
+
+		await expect(page.getByRole('heading', { name: 'Report', exact: true })).toBeVisible();
+		await expect(page.locator('#time-import')).toContainText(msg('timeImport.DONE_TITLE', { count: 1 }));
+		for (const name of ['Clients', 'Projects']) {
+			const step = progress.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+			await expect(step).toContainText('0 created · 1 reused · 0 failed');
+		}
+		expect(writes.map((write) => write.path)).toEqual([contactsPath, projectsPath]);
+		expect(time.posts).toEqual([
+			{
+				status: 201,
+				body: {
+					description: 'Survey planning',
+					isBillable: false,
+					startedAt: '2026-11-03T08:00:00.000Z',
+					stoppedAt: '2026-11-03T09:00:00.000Z',
+					projectId: workspaceProjectId,
+					employeeId: fixture.ids.employee,
+					organizationTeamId: fixture.ids.teamA,
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA,
+					logType: 'MANUAL',
+					source: 'BROWSER'
+				}
+			}
+		]);
 	});
 
 	test('the choice between the two imports, and the switch once a file is on its way', async ({
