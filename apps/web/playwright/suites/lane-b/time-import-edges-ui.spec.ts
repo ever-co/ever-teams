@@ -960,6 +960,48 @@ test.describe('time import edges ui', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('reviewing left out rows before importing', async ({ page, fixture }) => {
+		const served = await serveTimeImportEdges(page, fixture, {});
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+		const section = page.locator('#time-import');
+		const day = dayBack(2);
+		await pickFile(page, 'people.csv', offerFile(day));
+		const tabs = section.getByRole('tablist', { name: msg('timeImport.filter.LABEL'), exact: true });
+		await tabs.getByRole('tab', { name: /^Left out\s*3$/i }).click();
+		await expect(rowItemOf(section, 2)).toBeHidden();
+		const excluded = [
+			[3, GHOST_ROW_1, msg('timeImport.problems.MEMBER_UNKNOWN')],
+			[4, OTHER_ROW, msg('timeImport.problems.MEMBER_UNKNOWN')],
+			[5, NAMED_ROW, msg('timeImport.mapping.problems.MEMBER_NAME_UNKNOWN')]
+		] as const;
+		for (const [row, cells, reason] of excluded) {
+			const item = rowItemOf(section, row);
+			await expect(item.getByText(typedDetailsOf(cells), { exact: true })).toBeVisible();
+			await expect(item.getByText(reason, { exact: true })).toBeVisible();
+		}
+		const import1 = section.getByRole('button', {
+			name: msg('timeImport.IMPORT_ACTION', { count: 1 }),
+			exact: true
+		});
+		await expect(import1).toBeVisible({ timeout: 45_000 });
+		await import1.click();
+		await expect(
+			section.getByRole('heading', { level: 2, name: msg('timeImport.REPORT_TITLE'), exact: true })
+		).toBeVisible({ timeout: 60_000 });
+		expect(served.placeholderWrites()).toEqual([]);
+		expect(served.posts.map((post) => post.body)).toEqual([
+			expectedPostOf(fixture, fixture.ids.employee, day, OWN_ROW)
+		]);
+		await tabs.getByRole('tab', { name: /^All\s*4$/i }).click();
+		for (const [row, cells, reason] of excluded) {
+			const item = rowItemOf(section, row);
+			await expect(item.getByText(typedDetailsOf(cells), { exact: true })).toBeVisible();
+			await expect(item.getByText(reason, { exact: true })).toBeVisible();
+			await expect(item.locator('[data-slot="badge"]')).toHaveText(msg('timeImport.status.LEFT_OUT'));
+		}
+		await expect(rowItemOf(section, 2).locator('[data-slot="badge"]')).toHaveText(msg('timeImport.status.SAVED'));
+	});
+
 	test('declining the offer imports only the rows the team can hold', async ({ page, fixture, shield }) => {
 		const served = await serveTimeImportEdges(page, fixture, {});
 		await signInAndVisit(page, fixture, PAGE, allowedOnly);
