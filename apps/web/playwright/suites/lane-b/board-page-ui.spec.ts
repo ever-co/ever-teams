@@ -557,6 +557,26 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(original.dark);
 	});
 
+	test('drawing after an undo keeps the new rectangle when Redo is pressed', async ({ app, context }) => {
+		await guardHosts(context);
+		const page = await app('/board');
+		const first = await paintRectangle(page);
+		expect(first.dark).toBeGreaterThan(0);
+		if (!first.darkBox) throw new Error('First rectangle was not painted');
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toBeNull();
+		const next = await paintRectangle(page, { x: 295, y: 480 });
+		if (!next.darkBox) throw new Error('Second rectangle was not painted');
+		expect(next.darkBox.minY).toBeGreaterThan(first.darkBox.maxY);
+		await page.keyboard.press('Control+Shift+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(next.darkBox);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(next.dark);
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(0);
+		await page.keyboard.press('Control+Shift+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(next.darkBox);
+	});
+
 	test('undo removes a drawn rectangle and redo restores its painted bounds', async ({ app, context }) => {
 		await guardHosts(context);
 		const page = await app('/board');
