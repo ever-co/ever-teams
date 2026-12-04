@@ -1126,6 +1126,42 @@ test.describe('lane-a · an invoice opened from its share link: what the page sh
 
 	// ----------------------------------------------------- 8. Download PDF: the read, the name it suggests, a refused one
 
+	test('retrying the invoice PDF after a failed download delivers one invoice file', async ({ page }) => {
+		const script: ServeScript = {
+			invoice: servedInvoice(),
+			payOption: { payable: false, amountDue: null, currency: null },
+			downloadRefusal: { status: 500, message: 'PDF generation unavailable' }
+		};
+		const api = await serveInvoiceRoutes(page, script);
+		const downloads: string[] = [];
+		page.on('download', (download) => downloads.push(download.suggestedFilename()));
+		await openLink(page, linkAddress(INVOICE_ID, LINK_TOKEN));
+		const button = page.locator('main').getByRole('button', { name: DOWNLOAD_LABEL, exact: true });
+		await waitForRead(api, 'GET', OPTION_PATH);
+		const pdfRead = () =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'GET' && new URL(response.url()).pathname === DOWNLOAD_PATH
+			);
+		const [refused] = await Promise.all([pdfRead(), button.click()]);
+		expect(refused.status()).toBe(500);
+		const failure = page.getByText(S.DOWNLOAD_FAILED, { exact: true });
+		await expect(failure).toBeVisible();
+		expect(downloads).toEqual([]);
+		delete script.downloadRefusal;
+		const [ok, download] = await Promise.all([pdfRead(), page.waitForEvent('download'), button.click()]);
+		expect(ok.status()).toBe(200);
+		expect(download.suggestedFilename()).toBe('invoice-4242.pdf');
+		const path = await download.path();
+		if (!path) throw new Error('No downloaded invoice file');
+		expect(readFileSync(path)).toEqual(Buffer.from('%PDF-1.4 stand-in for a PDF'));
+		await expect(failure).toBeHidden();
+		await expect(page.getByRole('heading', { level: 1, name: 'Invoice 4242', exact: true })).toBeVisible();
+		expect(downloads).toEqual(['invoice-4242.pdf']);
+		expect(api.countOf('GET', DOWNLOAD_PATH)).toBe(2);
+		expect(api.countOf('POST', CHECKOUT_PATH)).toBe(0);
+	});
+
 	test('8 · Download PDF reads the PDF once and names the file after the invoice number', async ({ page }) => {
 		const withNumber = await serveInvoiceRoutes(page, {
 			invoice: servedInvoice(),
