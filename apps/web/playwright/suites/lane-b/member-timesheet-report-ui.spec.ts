@@ -2436,6 +2436,110 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		report('saved day row', await cellsOf(savedRow.first()));
 	});
 
+	test('replacing a pending duration keeps the stale proposal out of Add time', async ({ page, fixture }) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		await expect(logRows(page)).toHaveCount(6);
+		const entryDay = zoneTodayKeyOf(LANE_TIME_ZONE);
+		await page.clock.setFixedTime(atOn(entryDay, 17));
+		await addTimeButtons(page).first().click();
+		const dialog = await openDialog(page, C.ADD_TIME_ENTRY);
+		const pickers = dialog.locator('[data-slot=select-trigger][role=combobox]');
+		await pickOption(page, pickers.nth(0), fixture.names.task);
+		await pickOption(page, pickers.nth(1), fixture.names.user);
+		await dialog.locator('[data-slot=accordion-trigger]').first().click();
+		const duration = dialog.getByRole('textbox', { name: MANUAL.DURATION.LABEL, exact: true });
+		const timing = dialog.locator('[data-slot=accordion-content]').getByRole('combobox');
+		const save = dialog.getByRole('button', { name: C.SAVE, exact: true });
+		const dayStart = Date.parse(entryDay + 'T00:00:00.000Z');
+		const dayMs = 24 * 60 * 60 * 1000;
+		const from = new Date(dayStart - dayMs).toISOString();
+		const through = new Date(dayStart + 2 * dayMs - 1).toISOString();
+		const isMemberDay = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === LOGS_PATH &&
+			url.searchParams.get('employeeIds[0]') === fixture.ids.employee &&
+			url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+			url.searchParams.get('tenantId') === fixture.ids.tenantA &&
+			url.searchParams.get('timeZone') === 'UTC' &&
+			url.searchParams.get('startDate') === from &&
+			url.searchParams.get('endDate') === through;
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(isMemberDay, async (route) => {
+			if (route.request().method() === 'GET') await gate;
+			await route.fallback();
+		});
+		const memberRead = () =>
+			page.waitForResponse((res) => res.request().method() === 'GET' && isMemberDay(new URL(res.url())));
+		let firstRead: import('@playwright/test').Response;
+		try {
+			await duration.fill('1:30');
+			const [request] = await Promise.all([
+				page.waitForRequest((req) => req.method() === 'GET' && isMemberDay(new URL(req.url()))),
+				duration.press('Enter')
+			]);
+			await expect(dialog.getByText(MANUAL.DURATION.READING, { exact: true })).toBeVisible();
+			await duration.fill('soon');
+			await duration.press('Enter');
+			await expect(duration).toHaveAttribute('aria-invalid', 'true');
+			release();
+			const response = await request.response();
+			if (!response) throw new Error('The interrupted duration read returned no response');
+			firstRead = response;
+		} finally {
+			release();
+		}
+		expect(firstRead.ok()).toBe(true);
+		expect(await firstRead.json()).toEqual(
+			state.logs.filter(
+				(log) =>
+					log.employeeId === fixture.ids.employee &&
+					String(log.startedAt) >= from &&
+					String(log.startedAt) <= through
+			)
+		);
+		await page.unroute(isMemberDay);
+		await duration.press('Tab');
+		await expect(duration).toHaveValue('soon');
+		await expect(dialog.getByText(T.SHEET.EDIT.INVALID, { exact: true })).toBeVisible();
+		await expect(timing).toHaveText(['00:00:00', '00:00:00']);
+		await expect(save).toBeDisabled();
+		expect(api.writes()).toEqual([]);
+		await duration.fill('30m');
+		const [corrected] = await Promise.all([memberRead(), duration.press('Enter')]);
+		expect(corrected.ok()).toBe(true);
+		await expect(timing).toHaveText(['09:00:00 AM', '09:30:00 AM']);
+		await expect(save).toBeEnabled();
+		await clickDialogButton(page, save, 'save the corrected duration');
+		await expect.poll(() => dialogCount(page, C.ADD_TIME_ENTRY)).toBe(0);
+		expect(api.writes()).toEqual([
+			expect.objectContaining({
+				method: 'POST',
+				path: LOGS_PATH,
+				body: {
+					isBillable: false,
+					description: '',
+					logType: 'MANUAL',
+					source: 'TEAMS',
+					taskId: fixture.ids.task,
+					employeeId: fixture.ids.employee,
+					organizationTeamId: fixture.ids.teamA,
+					startedAt: isoOf(atOn(entryDay, 9)),
+					stoppedAt: isoOf(atOn(entryDay, 9, 30)),
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA
+				}
+			})
+		]);
+	});
+
 	// ------------------------------------------------- 10b who is offered Add time at all
 
 	test('10b · who is offered Add time: an organization role, a member with ALLOW_MANUAL_TIME, a member without it', async ({
