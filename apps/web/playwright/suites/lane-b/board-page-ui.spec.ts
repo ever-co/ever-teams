@@ -324,7 +324,7 @@ const TOOL_TITLES = [
 	'Eraser — E or 0'
 ];
 
-async function paintRectangle(page: Page) {
+async function paintRectangle(page: Page, corner = { x: 350, y: 300 }) {
 	// The tool: the toolbar button, because the shortcut in its title does not reach Excalidraw from this page
 	// (`probe-board-run-4.log` R1: pressing `r` left the active tool on `Selection — V or 1`).
 	await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Rectangle"]').click({ timeout: 15_000 });
@@ -334,8 +334,8 @@ async function paintRectangle(page: Page) {
 
 	const canvasBox = await page.locator('.excalidraw__canvas.static').boundingBox();
 	if (!canvasBox) throw new Error('the static canvas has no box to draw on');
-	// A 180x120 drag, at the same spot the probes used. Real pointer input through CDP, never a synthetic event.
-	const start = { x: Math.round(canvasBox.x + 350), y: Math.round(canvasBox.y + 300) };
+	// Draw a 180x120 rectangle. The default corner matches the original drawing probe.
+	const start = { x: Math.round(canvasBox.x + corner.x), y: Math.round(canvasBox.y + corner.y) };
 	const end = { x: start.x + 180, y: start.y + 120 };
 	await page.mouse.move(start.x, start.y);
 	await page.mouse.down();
@@ -499,6 +499,32 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 
 		expectAllowedHosts(traffic, 'the toolbar and the Live Collaboration button');
 		expect(consoleFindings(shield), 'the toolbar walk produced a console error').toEqual([]);
+	});
+
+	test('moving a drawn rectangle by keyboard returns it to its original position', async ({ app, context }) => {
+		await guardHosts(context);
+		const page = await app('/board');
+		const first = await paintRectangle(page);
+		if (!first.darkBox) throw new Error('The first rectangle was not painted');
+		const firstBottom = first.darkBox.maxY;
+		await paintRectangle(page, { x: 295, y: 480 });
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxY ?? -1).toBeGreaterThan(firstBottom);
+		const original = await canvasPaint(page);
+		const before = original.darkBox;
+		if (!before || !original.pageBox) throw new Error('Both rectangles must be visible');
+		// Select the upper rectangle on its top edge. The lower rectangle anchors the left side of the drawing.
+		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await page.mouse.click(original.pageBox.x + 440, original.pageBox.y + 300);
+		await page.keyboard.press('Shift+ArrowRight');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxX ?? -1).toBeGreaterThan(before.maxX);
+		expect((await canvasPaint(page)).darkBox).toMatchObject({
+			minX: before.minX,
+			minY: before.minY,
+			maxY: before.maxY
+		});
+		await page.keyboard.press('Shift+ArrowLeft');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(before);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(original.dark);
 	});
 
 	test('undo removes a drawn rectangle and redo restores its painted bounds', async ({ app, context }) => {
