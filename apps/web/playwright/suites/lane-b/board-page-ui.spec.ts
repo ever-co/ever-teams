@@ -324,6 +324,28 @@ const TOOL_TITLES = [
 	'Eraser — E or 0'
 ];
 
+async function paintRectangle(page: Page) {
+	// The tool: the toolbar button, because the shortcut in its title does not reach Excalidraw from this page
+	// (`probe-board-run-4.log` R1: pressing `r` left the active tool on `Selection — V or 1`).
+	await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Rectangle"]').click({ timeout: 15_000 });
+	expect(await activeToolTitle(page), 'the rectangle button did not become the active tool').toBe(
+		'Rectangle — R or 2'
+	);
+
+	const canvasBox = await page.locator('.excalidraw__canvas.static').boundingBox();
+	if (!canvasBox) throw new Error('the static canvas has no box to draw on');
+	// A 180x120 drag, at the same spot the probes used. Real pointer input through CDP, never a synthetic event.
+	const start = { x: Math.round(canvasBox.x + 350), y: Math.round(canvasBox.y + 300) };
+	const end = { x: start.x + 180, y: start.y + 120 };
+	await page.mouse.move(start.x, start.y);
+	await page.mouse.down();
+	await page.mouse.move(end.x, end.y, { steps: 12 });
+	await page.mouse.up();
+
+	await expect.poll(async () => (await canvasPaint(page)).dark, { timeout: 20_000 }).toBeGreaterThan(0);
+	return canvasPaint(page);
+}
+
 test.describe('lane-b · the whiteboard page in the browser', () => {
 	test('the page as it opens: a blank Excalidraw, its own keys absent, and only this lane called', async ({
 		app,
@@ -479,6 +501,21 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		expect(consoleFindings(shield), 'the toolbar walk produced a console error').toEqual([]);
 	});
 
+	test('undo removes a drawn rectangle and redo restores its painted bounds', async ({ app, context }) => {
+		await guardHosts(context);
+		const page = await app('/board');
+		const canvas = page.locator('.excalidraw__canvas.static');
+		await expect(canvas).toBeVisible();
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(0);
+		const painted = await paintRectangle(page);
+		expect(painted.darkBox).not.toBeNull();
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toBeNull();
+		await page.keyboard.press('Control+Shift+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(painted.darkBox);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(painted.dark);
+	});
+
 	test('a rectangle drawn with the mouse is painted, and never written to board-elements [MEASURED, NOT INTENDED]', async ({
 		app,
 		context,
@@ -487,25 +524,7 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		const traffic = await guardHosts(context);
 		const page = await app('/board');
 
-		// The tool: the toolbar button, because the shortcut in its title does not reach Excalidraw from this page
-		// (`probe-board-run-4.log` R1: pressing `r` left the active tool on `Selection — V or 1`).
-		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Rectangle"]').click({ timeout: 15_000 });
-		expect(await activeToolTitle(page), 'the rectangle button did not become the active tool').toBe(
-			'Rectangle — R or 2'
-		);
-
-		const canvasBox = await page.locator('.excalidraw__canvas.static').boundingBox();
-		if (!canvasBox) throw new Error('the static canvas has no box to draw on');
-		// A 180x120 drag, at the same spot the probes used. Real pointer input through CDP, never a synthetic event.
-		const start = { x: Math.round(canvasBox.x + 350), y: Math.round(canvasBox.y + 300) };
-		const end = { x: start.x + 180, y: start.y + 120 };
-		await page.mouse.move(start.x, start.y);
-		await page.mouse.down();
-		await page.mouse.move(end.x, end.y, { steps: 12 });
-		await page.mouse.up();
-
-		await expect.poll(async () => (await canvasPaint(page)).dark, { timeout: 20_000 }).toBeGreaterThan(0);
-		const painted = await canvasPaint(page);
+		const painted = await paintRectangle(page);
 		report('drag canvas-space rect', { left: 350, top: 300, right: 530, bottom: 420, width: 180, height: 120 });
 		report('painted rectangle', painted);
 
