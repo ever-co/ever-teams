@@ -434,7 +434,8 @@ async function serveInvoiceRoutes(page: Page, script: ServeScript) {
 			if (script.payOptionRefusal) return refused(script.payOptionRefusal);
 			return answer(
 				200,
-				script.payOptions?.[linkIdOf] ?? script.payOption ?? { payable: false, amountDue: null, currency: null }
+				script.payOptions?.[url.pathname.split('/')[5]] ??
+					script.payOption ?? { payable: false, amountDue: null, currency: null }
 			);
 		}
 		if (url.pathname === CHECKOUT_PATH && method === 'POST') {
@@ -1489,6 +1490,70 @@ test.describe('lane-a · an invoice opened from its share link: what the page sh
 	});
 
 	// --------------------- 14. the fragment changed in place: another invoice, a broken link, the good link back
+
+	test('opening another shared invoice keeps its payment option when the first reply arrives late', async ({
+		page
+	}) => {
+		const script: ServeScript = {
+			invoices: {
+				[INVOICE_ID]: servedInvoice({ invoiceNumber: 1111 }),
+				[OTHER_INVOICE_ID]: servedInvoice({ id: OTHER_INVOICE_ID, invoiceNumber: 2222 })
+			},
+			payOptions: {
+				[INVOICE_ID]: { payable: true, amountDue: 1204.5, currency: 'EUR' },
+				[OTHER_INVOICE_ID]: { payable: false, amountDue: 604.2, currency: 'EUR' }
+			}
+		};
+
+		const served = await serveInvoiceRoutes(page, script);
+		const firstHeading = filled(D.HEADING, { number: '1111' });
+		const secondHeading = filled(D.HEADING, { number: '2222' });
+
+		const firstUrl = MOCK_ORIGIN + OPTION_PATH;
+		const secondUrl = MOCK_ORIGIN + OTHER_OPTION_PATH;
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(firstUrl, async (route) => {
+			if (route.request().method() === 'GET') await held;
+			await route.fallback();
+		});
+		const heading = (name: string) => page.getByRole('heading', { level: 1, name, exact: true });
+		const switchLink = (fragment: string) =>
+			page.evaluate((value) => {
+				window.location.hash = value;
+			}, fragment);
+		try {
+			const [request] = await Promise.all([
+				page.waitForRequest((request) => request.method() === 'GET' && request.url() === firstUrl),
+				openLink(page, linkAddress(INVOICE_ID, LINK_TOKEN))
+			]);
+			await expect(heading(firstHeading)).toBeVisible();
+			const [second] = await Promise.all([
+				page.waitForResponse(
+					(response) => response.request().method() === 'GET' && response.url() === secondUrl
+				),
+				switchLink(fragmentOf(OTHER_INVOICE_ID, OTHER_TOKEN))
+			]);
+			expect(second.status()).toBe(200);
+			expect(await second.json()).toMatchObject({ payable: false });
+			await expect(heading(secondHeading)).toBeVisible();
+			await expect(payButton(page)).toHaveCount(0);
+			release();
+			const first = await request.response();
+			expect(first?.status()).toBe(200);
+			expect(await first?.json()).toMatchObject({ payable: true, amountDue: 1204.5 });
+			await expect(heading(secondHeading)).toBeVisible();
+			await expect(payButton(page)).toHaveCount(0);
+			await switchLink(fragmentOf(INVOICE_ID, LINK_TOKEN));
+			await expect(heading(firstHeading)).toBeVisible();
+			await expect(payButton(page)).toBeVisible();
+			expect(served.calls.filter((call) => call.method === 'POST')).toEqual([]);
+		} finally {
+			release();
+		}
+	});
 
 	test('14 · a fragment changed in place opens the invoice it now names, with its own reads', async ({ page }) => {
 		const served = await serveInvoiceRoutes(page, {
