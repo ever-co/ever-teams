@@ -1,4 +1,5 @@
 // cspell:ignore assertable Chromeever Codework workdiary
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -810,6 +811,19 @@ async function serveDiaryApi(page: Page, store: DiaryStore, profileTimeZone: str
 				return true;
 			};
 
+			if (method === 'GET' && path === `${LOGS_PATH}/conflict`) {
+				const ignored = queryValuesOf(params, 'ignoreId');
+				const conflicts = store.logs.filter(
+					(log) =>
+						log.employeeId === params.employeeId &&
+						log.organizationId === params.organizationId &&
+						!ignored.includes(log.id) &&
+						Date.parse(log.startedAt) < Date.parse(to) &&
+						Date.parse(log.stoppedAt) > Date.parse(from)
+				);
+				return route.fulfill({ status: 200, headers: jsonHeaders, json: conflicts });
+			}
+
 			if (method === 'GET' && path === LOGS_PATH) {
 				return route.fulfill({
 					status: 200,
@@ -876,7 +890,7 @@ async function serveDiaryApi(page: Page, store: DiaryStore, profileTimeZone: str
 				// `task`/`project`/`employee`, and the sheet then files the entry under another row.
 				const wantedTaskId = String(body?.taskId ?? '');
 				const template = store.logs.find((log) => String(log.taskId ?? '') === wantedTaskId) ?? store.logs[0];
-				const id = `served-new-${store.logs.length + 1}`;
+				const id = randomUUID();
 				const startedAt = String(body?.startedAt ?? '');
 				const stoppedAt = String(body?.stoppedAt ?? '');
 				const created = {
@@ -2014,6 +2028,79 @@ test('10 · typing a time into an empty cell writes exactly that log', async ({ 
 
 	expect(consoleFindings(shield)).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
+});
+
+test('duplicates a task’s whole diary day with the latest entry’s notes and billing choice', async ({
+	page,
+	fixture
+}) => {
+	const store = newStore(fixture);
+	const late = {
+		...logOf({
+			id: 'diary-afternoon-entry',
+			offset: DAY,
+			startHour: 15,
+			seconds: 1800,
+			employeeId: fixture.ids.employee,
+			userId: fixture.ids.user,
+			fullName: fixture.names.user,
+			taskId: fixture.ids.task,
+			taskTitle: fixture.names.task,
+			fixture
+		}),
+		description: 'Reviewed invoices',
+		isBillable: false
+	};
+	store.logs.unshift(late);
+	const api = await serveDiaryApi(page, store);
+	await page.setViewportSize({ width: 1280, height: 1100 });
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+	await page.clock.setFixedTime(at(0, 18));
+	const row = tasksRegionOf(page)
+		.getByRole('listitem')
+		.filter({ has: page.getByRole('link', { name: fixture.names.task, exact: true }) });
+	await expect(row).toContainText(durationOf(9000));
+	await row.getByRole('button', { name: `Actions for ${fixture.names.task}`, exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Duplicate', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Add time', exact: true });
+	await expect(dialog.getByRole('textbox', { name: /Description/ })).toHaveValue(late.description);
+	await expect(dialog.getByRole('switch', { name: 'Billable' })).not.toBeChecked();
+	await expect(dialog.getByRole('textbox', { name: 'Duration', exact: true })).toHaveValue(durationOf(9000));
+	await dialog.getByRole('button', { name: 'Add time', exact: true }).click();
+	await expect(dialog).toHaveCount(0);
+
+	const creates = api.writes().filter((call) => call.method === 'POST' && call.path === LOGS_PATH);
+	expect(creates).toHaveLength(1);
+	const body = creates[0].body ?? {};
+	expect(body).toMatchObject({
+		employeeId: fixture.ids.employee,
+		taskId: fixture.ids.task,
+		isBillable: false,
+		description: late.description,
+		logType: 'MANUAL'
+	});
+	expect(Date.parse(String(body.stoppedAt)) - Date.parse(String(body.startedAt))).toBe(9000_000);
+	expect(api.served()).toContainEqual(
+		expect.objectContaining({
+			method: 'GET',
+			path: `${LOGS_PATH}/conflict`,
+			params: expect.objectContaining({
+				employeeId: fixture.ids.employee,
+				organizationId: fixture.ids.organizationA,
+				startDate: body.startedAt,
+				endDate: body.stoppedAt
+			})
+		})
+	);
+	await page.getByRole('button', { name: C.TODAY, exact: true }).click();
+	await expect.poll(() => paramsOfUrl(page).date).toBeNull();
+	await expect(tasksRegionOf(page).getByRole('listitem')).toHaveCount(1);
+	await expect(row).toContainText(durationOf(9000));
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(row).toContainText(durationOf(9000));
+	await expect(row).toContainText(late.description);
 });
 
 test('correcting an invalid diary duration saves the entry once and restores the day total on reload', async ({
