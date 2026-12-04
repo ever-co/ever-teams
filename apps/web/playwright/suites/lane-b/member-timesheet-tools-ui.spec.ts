@@ -352,8 +352,7 @@ import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
  * - **`timeEntryActions.duplicate.OVERLAPS` / `CHECK_FAILED`** (the Duplicate dialog's own `checkBeforeSave` refusal and
  *   its `refusalOfOverlap` wording) were not armed: test 9 refuses the **transport** (400, then 500), not the overlap
  *   guard. `state.conflicts` exists in the store for exactly that and stays unused here.
- * - **`SHEET.COPY.NO_OPEN_CELL`, `SHEET.COPY.NOTHING`, `SHEET.COPY.READ_FAILED`** and the group row's `Delete`
- *   confirmation (`SIMILAR.REJECT_COUNT`, the page's delete dialog for a whole group) were not armed or clicked.
+ * - **`SHEET.COPY.NO_OPEN_CELL`, `SHEET.COPY.NOTHING`, `SHEET.COPY.READ_FAILED`** were not exercised.
  * - The `SheetEditNotice` wording for a sheet locked by a filter or by `manualTimeOff`
  *   (`timesheets-sheet-tools.tsx:233-247`) is unreachable on this lane: the mock never turns `allowManualTime` off
  *   (`mock-gauzy-server.mjs:95`), and the accepted spec records the same (its finding 12).
@@ -2405,7 +2404,16 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION] }
 		});
 		await openServedWeek(page, api, weeks.shown);
-		const browserZone = await browserZoneOf(page);
+		const profileZone = 'UTC';
+		expect(api.reads(LOGS_PATH)).toContainEqual(
+			expect.objectContaining({
+				params: expect.objectContaining({
+					startDate: weeks.shown.from,
+					endDate: weeks.shown.to,
+					timeZone: profileZone
+				})
+			})
+		);
 		const sheet = sheetTable(page, fixture.names.user);
 		await expect(sheet).toBeVisible({ timeout: 30_000 });
 		const days = dayKeysOf(weeks.shown);
@@ -2414,7 +2422,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			await expect(
 				sheet.getByRole('columnheader', {
 					name: copy(T.SHEET.DAY_HEADER, {
-						day: dayLabelOf(atOn(dayKey, 12), browserZone),
+						day: dayLabelOf(atOn(dayKey, 12), profileZone),
 						total: memberSecondsOf[index] ? durationOf(memberSecondsOf[index]) : T.SHEET.NO_TIME
 					})
 				})
@@ -2453,7 +2461,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 					)
 				)
 		);
-		const tuesdayLabel = dayLabelOf(atOn(days[1], 12), browserZone);
+		const tuesdayLabel = dayLabelOf(atOn(days[1], 12), profileZone);
 		const approvedColumns = lockedDayColumns(page, fixture.names.user, T.SHEET.EDIT.LOCK_APPROVED);
 		const approvedCellShapes = lockedCells(page, fixture.names.user, T.SHEET.EDIT.LOCK_APPROVED);
 		// one APPROVED entry locks the whole day column: of the four body rows, the three whose Tuesday cell holds
@@ -2483,15 +2491,15 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		});
 		await expect(approvedEntriesButton).toHaveCount(1);
 		await expect(approvedEntriesButton).toHaveAttribute('title', T.SHEET.EDIT.LOCK_APPROVED);
-		await expect(sheetCellInput(page, fixture.names.user, APPROVED_TASK_TITLE, days[1], browserZone)).toHaveCount(
+		await expect(sheetCellInput(page, fixture.names.user, APPROVED_TASK_TITLE, days[1], profileZone)).toHaveCount(
 			0
 		);
 
 		// the opened week: its days up to today keep their input, its days after today carry the future lock
 		const opened = openedWeekOf();
-		await stepWeeksTo(page, api, weeks.shown, opened, provedOnSheet(sheet, browserZone));
+		await stepWeeksTo(page, api, weeks.shown, opened, provedOnSheet(sheet, profileZone));
 		const openedDays = dayKeysOf(opened);
-		const todayKey = zoneDayKeyOf(new Date(await page.evaluate(() => Date.now())), browserZone);
+		const todayKey = zoneDayKeyOf(new Date(await page.evaluate(() => Date.now())), profileZone);
 		const afterToday = openedDays.filter((dayKey) => dayKey > todayKey);
 		report('the opened week', { fromKey: opened.fromKey, todayKey, daysAfterToday: afterToday });
 		const openedLocks = lockedDayColumns(page, fixture.names.user, T.SHEET.EDIT.LOCK_FUTURE);
@@ -2501,18 +2509,18 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			await expect(openedLocks.first()).toContainText(T.SHEET.NO_TIME);
 			await expect(
 				sheet.locator(
-					`input[inputmode=decimal][aria-label*='${dayLabelOf(atOn(afterToday[0], 12), browserZone)}']`
+					`input[inputmode=decimal][aria-label*='${dayLabelOf(atOn(afterToday[0], 12), profileZone)}']`
 				)
 			).toHaveCount(0);
 		}
 		// The picker opens on the browser week, and today's cell remains editable.
-		await expect(sheetCellInput(page, fixture.names.user, fixture.names.task, todayKey, browserZone)).toHaveCount(
+		await expect(sheetCellInput(page, fixture.names.user, fixture.names.task, todayKey, profileZone)).toHaveCount(
 			1
 		);
 
 		// all seven days of the future fixture carry the future lock
 		const future = futureWeekOf();
-		await stepWeeksTo(page, api, opened, future, provedOnSheet(sheet, browserZone));
+		await stepWeeksTo(page, api, opened, future, provedOnSheet(sheet, profileZone));
 		// one served log sits on that week's Monday, so the shape finding 12 measured repeats: the empty cells of
 		// the six other days carry `LOCK_FUTURE` on the cell, and Monday carries it on the entries button of the
 		// filled cell (`-measure-3.log`: 6 cells, and the seventh column was the button).
@@ -2524,7 +2532,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		const futureEntriesButton = sheet.getByRole('button', {
 			name: copy(T.SHEET.CELL_LABEL, {
 				task: fixture.names.task,
-				day: dayLabelOf(atOn(dayKeysOf(future)[0], 12), browserZone),
+				day: dayLabelOf(atOn(dayKeysOf(future)[0], 12), profileZone),
 				duration: durationOf(3_600),
 				count: 1
 			})
@@ -2553,7 +2561,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		await expect(sheet.getByRole('rowheader').filter({ hasText: fixture.names.task })).toHaveCount(1);
 
 		// the same task is two rows, because the sheet row identity carries the billable state
-		await stepWeeksTo(page, api, future, weeks.shown, provedOnSheet(sheet, browserZone));
+		await stepWeeksTo(page, api, future, weeks.shown, provedOnSheet(sheet, profileZone));
 		report(
 			'rows of the same task',
 			await sheet
@@ -2753,5 +2761,83 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		);
 		expect(api.writes().slice(writesBefore)).toEqual([]);
 		expect(state.logs.map((log) => log.id)).toEqual(originalIds);
+	});
+
+	test('confirming a grouped timesheet deletion removes both entries and keeps the other days', async ({
+		page,
+		fixture
+	}) => {
+		const weeks = servedWeeks(),
+			state = newStore(fixture, weeks);
+		const api = await serveTimesheetApi(page, state);
+		await dialogFooterViewport(page);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, 'ALLOW_MODIFY_TIME', 'ALLOW_DELETE_TIME'] }
+		});
+		await openServedWeek(page, api, weeks.shown);
+		await openListView(page);
+		const target = groupRow(page, GROUP_TASK_TITLE, 2),
+			control = groupRow(page, fixture.names.task, 2);
+		await expect(target).toHaveCount(1);
+		await expect(control).toHaveCount(1);
+		const confirmation = page
+			.getByRole('dialog')
+			.filter({ has: page.getByRole('heading', { name: C.DELETE_CONFIRMATION, exact: true }) });
+		const startDelete = async () => {
+			await openRowMenu(page, target);
+			await pickMenuItem(page, C.DELETE);
+			await expect(confirmation.getByText('2', { exact: true })).toBeVisible();
+		};
+		await startDelete();
+		await confirmation.getByRole('button', { name: C.CANCEL, exact: true }).click();
+		await expect(confirmation).toBeHidden();
+		await expect(target).toHaveCount(1);
+		expect(api.writes()).toHaveLength(0);
+		await startDelete();
+		await confirmation.getByRole('button', { name: C.DELETE, exact: true }).click();
+		await expect(confirmation).toBeHidden();
+		await expect(target).toHaveCount(0);
+		await expect(control).toHaveCount(1);
+		const removed = ['own-wed-a', 'own-wed-b'];
+		expect(api.writes()).toHaveLength(1);
+		const [write] = api.writes();
+		const { organizationId, tenantId, ...ids } = write.params;
+		expect({ method: write.method, path: write.path, body: write.body, organizationId, tenantId }).toEqual({
+			method: 'DELETE',
+			path: LOGS_PATH,
+			body: null,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		expect(Object.keys(ids).sort()).toEqual(['logIds[0]', 'logIds[1]']);
+		expect(Object.values(ids).sort()).toEqual(removed);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		// The persisted List view reopens on Today. Select the week before stepping to the served dates.
+		const period = page.getByRole('group', { name: PERIOD.LABEL, exact: true });
+		await period.getByRole('button', { name: C.TODAY, exact: true }).click();
+		await page.getByRole('button', { name: new RegExp('^' + C.THIS_WEEK) }).click();
+		await expect(period.getByRole('button', { name: C.THIS_WEEK, exact: true })).toBeVisible();
+		const read = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				request.frame() === page.mainFrame() &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === weeks.shown.from &&
+				url.searchParams.get('endDate') === weeks.shown.to
+			);
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const response = await (await read).response();
+		expect(response?.status()).toBe(200);
+		const logs: ServedLog[] = await response!.json();
+		const remaining = logs.map((log) => log.id);
+		expect(remaining).toEqual(expect.arrayContaining(['own-mon-a', 'own-mon-b']));
+		expect(remaining.filter((id) => removed.includes(String(id)))).toEqual([]);
+		await openListView(page);
+		await expect(control).toHaveCount(1);
+		await expect(target).toHaveCount(0);
+		expect(api.writes()).toHaveLength(1);
 	});
 });
