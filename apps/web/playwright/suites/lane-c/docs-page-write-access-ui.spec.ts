@@ -461,6 +461,128 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 		).toEqual([]);
 	});
 
+	test('PDF export waits for a refused edit to be saved and downloads the recovered page', async ({
+		page,
+		fixture
+	}) => {
+		const documentPath = DOCS_BASE + '/' + PAGE_ID;
+		const savePath = documentPath + '/content';
+		const pdfPath = documentPath + '/export.pdf';
+		const probePath = DOCS_PREFIX + '/exports/pdf';
+		const paragraph = TEXT.paragraph + ' Ready for export.';
+		// A one-page PDF containing “Ready for export.” served by the loopback export route.
+		const pdf = Buffer.from(
+			'JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9Db3VudCAxIC9LaWRzIFszIDAgUl0gPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAxODAgODBdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDQgMCBSID4+ID4+IC9Db250ZW50cyA1IDAgUiA+PgplbmRvYmoKNCAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCjUgMCBvYmoKPDwgL0xlbmd0aCA0OCA+PgpzdHJlYW0KQlQgL0YxIDEyIFRmIDEyIDYwIFRkIChSZWFkeSBmb3IgZXhwb3J0LikgVGogRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDAgMDAwMDAgbiAKMDAwMDAwMDMxMCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjQwNwolJUVPRgo=',
+			'base64'
+		);
+		const filename = 'planning-notes.pdf';
+		const downloads: string[] = [];
+		page.on('download', (download) => downloads.push(download.suggestedFilename()));
+		let refuse = true;
+		const initial = stubPageOf(fixture, { canWrite: true });
+		let stored = initial;
+		const events: string[] = [];
+		const exported: URL[] = [];
+		await stubDocsPage(page, fixture, { canWrite: true });
+		await page.route(
+			(url) =>
+				url.origin === MOCK_API_ORIGIN && [documentPath, savePath, probePath, pdfPath].includes(url.pathname),
+			async (route) => {
+				const request = route.request();
+				const url = new URL(request.url());
+				if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (url.pathname === probePath && request.method() === 'GET')
+					return route.fulfill({ headers: CORS_HEADERS, json: { maxPages: 100 } });
+				if (url.pathname === documentPath && request.method() === 'GET')
+					return route.fulfill({ headers: CORS_HEADERS, json: stored });
+				if (url.pathname === savePath && request.method() === 'PUT') {
+					if (refuse) {
+						events.push('refused');
+						return route.fulfill({
+							status: 500,
+							headers: CORS_HEADERS,
+							json: { statusCode: 500, message: 'Save temporarily unavailable' }
+						});
+					}
+					const body = request.postDataJSON();
+					events.push('saved');
+					stored = {
+						...stored,
+						contentJson: body.contentJson,
+						contentHtml: body.contentHtml,
+						version: Number(stored.version) + 1,
+						updatedAt: '2026-01-05T09:00:01.000Z'
+					};
+					return route.fulfill({ headers: CORS_HEADERS, json: stored });
+				}
+				if (url.pathname === pdfPath && request.method() === 'GET') {
+					events.push('exported');
+					exported.push(url);
+					return route.fulfill({
+						headers: {
+							...CORS_HEADERS,
+							'content-type': 'application/pdf',
+							'access-control-expose-headers': 'content-disposition',
+							'content-disposition': 'attachment; filename="' + filename + '"'
+						},
+						body: pdf
+					});
+				}
+				return route.fallback();
+			}
+		);
+		await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+		const editor = editableEditor(page);
+		await editor.getByText(TEXT.paragraph, { exact: true }).click();
+		await page.keyboard.press('End');
+		await page.keyboard.insertText(' Ready for export.');
+		await expect(page.getByText(EN_DOCS.SAVE_ERROR, { exact: true })).toBeVisible();
+		const exportPage = async () => {
+			await page.getByRole('button', { name: EN_DOCS.PAGE_MENU, exact: true }).click();
+			await page.getByRole('menuitem', { name: EN_DOCS.EXPORT_PDF, exact: true }).click();
+		};
+		await exportPage();
+		await expect(
+			page.locator('[data-sonner-toast]').getByText(EN_DOCS.EXPORT_UNSAVED, { exact: true })
+		).toBeVisible();
+		expect(events).toContain('refused');
+		expect(exported).toEqual([]);
+		expect(downloads).toEqual([]);
+		await expect(editor.getByText(paragraph, { exact: true })).toBeVisible();
+
+		refuse = false;
+		const [save] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.ok() &&
+					response.request().method() === 'PUT' &&
+					response.url() === MOCK_API_ORIGIN + savePath
+			),
+			page.getByRole('button', { name: EN_DOCS.RETRY, exact: true }).click()
+		]);
+		expect(save.request().postDataJSON()).toMatchObject({
+			expectedUpdatedAt: initial.updatedAt,
+			contentHtml: expect.stringContaining(paragraph)
+		});
+		expect(await save.json()).toMatchObject({
+			id: PAGE_ID,
+			version: Number(initial.version) + 1,
+			updatedAt: stored.updatedAt,
+			contentHtml: expect.stringContaining(paragraph)
+		});
+		await expect(page.getByRole('status').getByText(EN_DOCS.SAVED, { exact: true })).toBeVisible();
+		expect(exported).toEqual([]);
+		const [download] = await Promise.all([page.waitForEvent('download'), exportPage()]);
+		expect(events.slice(events.indexOf('saved'))).toEqual(['saved', 'exported']);
+		expect(exported.map((url) => Object.fromEntries(url.searchParams))).toEqual([
+			{ organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+		]);
+		expect(downloads).toEqual([filename]);
+		const file = await download.path();
+		if (!file) throw new Error('The PDF download has no local file');
+		expect(readFileSync(file)).toEqual(pdf);
+	});
+
 	test('an autosaved paragraph and its heading reopen from the saved document', async ({ page, fixture, shield }) => {
 		const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
 		const contentUrl = documentUrl + '/content';
