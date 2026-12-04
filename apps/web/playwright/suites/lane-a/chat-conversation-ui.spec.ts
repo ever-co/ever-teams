@@ -1694,6 +1694,77 @@ test.describe('lane-a chat conversation', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('opening a copied thread reply link highlights that reply in a new tab', async ({ page, fixture }) => {
+		const context = page.context();
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await serveChat(page, servedStore(fixture));
+		const firstReplyId = MSG_REACTION + '-r1';
+		const secondReplyId = MSG_REACTION + '-r2';
+		const threadPath = '/api/chat/messages/' + MSG_REACTION + '/thread';
+		await openChat(page, fixture, '/chat/' + ID_RANDOM + '?thread=' + MSG_REACTION);
+		await page.bringToFront();
+		const row = threadPane(page).getByRole('log').locator(`[data-message-id="${secondReplyId}"]`);
+		await expect(row).toContainText('second reply');
+		await row.hover();
+		await row.getByRole('button', { name: T.MORE, exact: true }).click();
+		await page.getByRole('menuitem', { name: T.COPY_LINK, exact: true }).click();
+		await expect(page.getByText(T.LINK_COPIED, { exact: true })).toBeVisible();
+		const copied = new URL(await page.evaluate(() => navigator.clipboard.readText()));
+		expect(copied.href).toBe(APP_ORIGIN + '/chat/' + ID_RANDOM + '?thread=' + MSG_REACTION + '&m=' + secondReplyId);
+
+		const reader = await context.newPage();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		try {
+			await serveChat(reader, servedStore(fixture));
+			const isThread = (url: URL) =>
+				url.origin === MOCK_API_ORIGIN && url.pathname === threadPath && url.searchParams.get('limit') === '50';
+			await reader.route(isThread, async (route) => {
+				if (route.request().method() === 'GET') await gate;
+				await route.fallback();
+			});
+			const [request] = await Promise.all([
+				reader.waitForRequest(
+					(req) =>
+						req.frame() === reader.mainFrame() && req.method() === 'GET' && isThread(new URL(req.url()))
+				),
+				openChat(reader, fixture, copied.pathname + copied.search, { requireShell: false })
+			]);
+			await expect(reader).toHaveURL(copied.href);
+			const replies = threadPane(reader).getByRole('log');
+			const highlighted = reader.locator('[data-message-id][data-highlight="true"]');
+			const target = replies.locator(`[data-message-id="${secondReplyId}"]`);
+			await expect(target).toHaveCount(0);
+			await expect(highlighted).toHaveCount(0);
+			const response = request.response();
+			release();
+			const read = await response;
+			if (!read) throw new Error('The reply link opened without a thread response');
+			expect(read.status()).toBe(200);
+			await expect
+				.poll(
+					() => highlighted.evaluateAll((rows) => rows.map((item) => item.getAttribute('data-message-id'))),
+					{ timeout: 15_000, intervals: [50, 100, 200] }
+				)
+				.toEqual([secondReplyId]);
+			await expect(target).toBeVisible();
+			const payload = await read.json();
+			expect(payload.root.id).toBe(MSG_REACTION);
+			expect(payload.messages).toEqual([
+				expect.objectContaining({ id: firstReplyId, body: 'first reply' }),
+				expect.objectContaining({ id: secondReplyId, body: 'second reply' })
+			]);
+			await expect(reader).toHaveURL(copied.href);
+			await expect(target).toContainText('second reply');
+		} finally {
+			release();
+			await reader.unrouteAll({ behavior: 'wait' });
+			await reader.close();
+		}
+	});
+
 	test('sending a thread reply keeps the conversation draft across reloads', async ({ page, fixture, shield }) => {
 		const served = await serveChat(page, servedStore(fixture));
 		await openChat(page, fixture, `/chat/${ID_RANDOM}?thread=${MSG_REACTION}`);
