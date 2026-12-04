@@ -106,7 +106,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *    every failed mutation also prints `Mutation failed: ApiError: <message>` (`mutation-error-toaster.tsx:47-49`).
  *    Those lines are excused only by the exact armed line of the test that armed the refusal.
  *
- * **Not covered here**: the invitations, the join requests, the invite dialog and the placeholders (another file);
+ * **Not covered here**: invitations, join requests, the invite dialog, and creating or claiming a placeholder;
  * the row's `Reset two-factor authentication` action; the `<NoTeam>` branch of the gate (a viewer who is not a member
  * of any team); a failed inactive read (the harness can arm `refuseInactiveRead`, no test does); a real API and a
  * real organization; the other locales; anything on a lane other than lane-c.
@@ -2024,4 +2024,137 @@ test('16. canceling a billing rate edit and saving a weekly limit keeps only the
 	await expect(weekly).toHaveValue(String(newLimit));
 	await expect(billing).toHaveValue(String(original.billRateValue));
 	expect(t.calls.filter((call) => call.method !== 'GET')).toEqual([write]);
+});
+
+test('reopening a canceled member merge discards the previous preview and target', async ({ page, app, fixture }) => {
+	const roster = await serveTeam(page, fixture, { rosterSize: 4 });
+	const [, first, second, placeholder] = roster.members();
+	const team = roster.team();
+	const servedTeam = {
+		...team,
+		members: team.members.map((member) =>
+			member.employeeId === placeholder.employeeId
+				? {
+						...member,
+						user: null,
+						employee: {
+							...member.employee,
+							user: null,
+							userId: null,
+							isPlaceholder: true,
+							placeholderEmail: null
+						}
+					}
+				: { ...member, employee: { ...member.employee, isPlaceholder: false } }
+		)
+	};
+	const teamPath = '/api/organization-team';
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && [teamPath, teamPath + '/' + team.id].includes(url.pathname),
+		(route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({
+				headers: CORS_HEADERS,
+				json:
+					new URL(route.request().url()).pathname === teamPath
+						? { items: [servedTeam], total: 1 }
+						: servedTeam
+			});
+		}
+	);
+	const base = '/api/employee-placeholder/' + placeholder.employeeId;
+	const previewPath = base + '/merge-preview';
+	const targets: string[] = [];
+	const writes: string[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (url.origin === MOCK_API_ORIGIN && url.pathname === base + '/merge' && req.method() === 'POST')
+			writes.push(req.url());
+	});
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === previewPath,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const query = new URL(route.request().url()).searchParams;
+			const target = query.get('targetEmployeeId') ?? '';
+			targets.push(target);
+			if (target === first.employeeId) await gate;
+			const isSecond = target === second.employeeId;
+			return route.fulfill({
+				headers: CORS_HEADERS,
+				json: {
+					placeholderEmployeeId: placeholder.employeeId,
+					targetEmployeeId: target,
+					timeLogs: isSecond ? 5 : 3,
+					duration: isSecond ? 7200 : 5400,
+					timesheets: 1,
+					taskAssignments: 2,
+					teams: [],
+					overlappingTimeLogs: 0
+				}
+			});
+		}
+	);
+	await app(PAGE_PATH, { scenario: MANAGER_SCENARIO });
+	const name = placeholder.employee.fullName;
+	const dialog = page.getByRole('dialog', { name: 'Merge ' + name + ' into a member' });
+	const open = async () => {
+		await openRowMenu(page, name);
+		await page.getByRole('menuitem', { name: 'Merge into a member', exact: true }).click();
+		await expect(dialog).toBeVisible();
+	};
+	const picker = dialog.getByRole('combobox', { name: 'Merge into' });
+	const confirm = dialog.getByRole('button', { name: 'Merge', exact: true });
+	const choose = async (member: ServedMember) => {
+		await picker.click();
+		await page.getByRole('option', { name: member.employee.fullName, exact: true }).click();
+	};
+	await open();
+	try {
+		const firstRead = page.waitForRequest((req) => {
+			const url = new URL(req.url());
+			return (
+				req.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === previewPath &&
+				url.searchParams.get('targetEmployeeId') === first.employeeId
+			);
+		});
+		await choose(first);
+		const request = await firstRead;
+		expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA,
+			targetEmployeeId: first.employeeId
+		});
+		await expect(dialog.getByText('Reading what would move…', { exact: true })).toBeVisible();
+		await dialog.getByRole('button', { name: EN.common.CANCEL, exact: true }).click();
+		await expect(dialog).toBeHidden();
+		await open();
+		await expect(picker).toHaveText('Pick a member');
+		await expect(confirm).toBeDisabled();
+		release();
+		const answer = await request.response();
+		expect(answer?.status()).toBe(200);
+		expect(await answer!.json()).toMatchObject({ targetEmployeeId: first.employeeId, timeLogs: 3 });
+		await expect(confirm).toBeDisabled();
+		await expect(picker).toHaveText('Pick a member');
+		await expect(dialog.getByText(/receives 3 entries/)).toHaveCount(0);
+		await choose(second);
+		await expect(
+			dialog.getByText(second.employee.fullName + ' receives 5 entries', { exact: false })
+		).toBeVisible();
+		await expect(confirm).toBeEnabled();
+		await dialog.getByRole('button', { name: EN.common.CANCEL, exact: true }).click();
+		await expect(dialog).toBeHidden();
+		await expect(memberRow(page, name)).toBeVisible();
+		expect(targets).toEqual([first.employeeId, second.employeeId]);
+		expect(writes).toEqual([]);
+	} finally {
+		release();
+	}
 });
