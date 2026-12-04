@@ -700,6 +700,71 @@ test.describe('favorites page UI (lane-c)', () => {
 		expect(shield.pageErrors()).toEqual([]);
 	});
 
+	test('removing a saved task outside the active team list clears only that favorite', async ({ page, fixture }) => {
+		const saved = await serveFavorites(page, {
+			favorites: [
+				favRow(FAV_TEAM_TASK, 'Task', fixture.ids.task, fixture),
+				favRow(FAV_TASK_OTHER, 'Task', TASK_OTHER, fixture)
+			],
+			projects: [],
+			pages: [],
+			otherTasks: [otherTaskRow()],
+			conversations: [],
+			states: []
+		});
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/tasks/' + TASK_OTHER,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				return route.fulfill({ response, json: { ...(await response.json()), ...otherTaskRow() } });
+			}
+		);
+		const teamTasks = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				url.origin === MOCK_ORIGIN &&
+				url.pathname === '/api/tasks/team'
+			);
+		});
+		await signInAndVisit(page, fixture, '/favorites', { scenario: { manager: false } });
+		const data = await (await teamTasks).json();
+		expect(data.items.map((task: { id: string }) => task.id)).toEqual([fixture.ids.task]);
+		const tasks = section(page, T.kinds.TASK);
+		const own = tasks.locator(`a[href="/task/${fixture.ids.task}"]`);
+		const other = tasks.locator(`a[href="/task/${TASK_OTHER}"]`);
+		await expect(own).toContainText(fixture.names.task);
+		await expect(other).toContainText(NAME_TASK_OTHER);
+		expect(saved.favoriteIds().sort()).toEqual([FAV_TEAM_TASK, FAV_TASK_OTHER].sort());
+		await other.click();
+		await expect(page).toHaveURL(APP_ORIGIN + '/task/' + TASK_OTHER);
+		await expect(page.getByRole('heading', { level: 1, name: NAME_TASK_OTHER })).toBeVisible();
+		const remove = page.getByRole('button', { name: 'Remove task from favorites', exact: true });
+		await expect(remove).toHaveAttribute('aria-pressed', 'true');
+		await remove.click();
+		await expect(page.getByRole('button', { name: 'Add task to favorites', exact: true })).toHaveAttribute(
+			'aria-pressed',
+			'false'
+		);
+		await expect.poll(() => saved.deleteAnswered()).toEqual([FAV_TASK_OTHER]);
+
+		await page.goBack();
+		await expect(own).toBeVisible();
+		await page.reload();
+		await expect(own).toBeVisible();
+		await expect(own).toContainText(fixture.names.task);
+		await expect(tasks.getByRole('link')).toHaveCount(1);
+		await expect(other).toHaveCount(0);
+		expect(saved.favoriteIds()).toEqual([FAV_TEAM_TASK]);
+		expect(
+			saved
+				.calls()
+				.filter((call) => call.method !== 'GET')
+				.map((call) => [call.method, call.path])
+		).toEqual([['DELETE', '/api/favorite/' + FAV_TASK_OTHER]]);
+	});
+
 	test('a row of each kind opens that item', async ({ page, fixture, shield }) => {
 		await setFavoriteFeatures(page, { docs: true, chat: true });
 		await serveEverything(page, fixture);
