@@ -1,7 +1,14 @@
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import type { APIRequestContext, Locator } from '@playwright/test';
 
-import { APP_ORIGIN, mockReset, signInAndVisit, type BootstrapFixture, type MockScenario } from '../../helpers';
+import {
+	APP_ORIGIN,
+	mockReset,
+	overrideRuntimeEnv,
+	signInAndVisit,
+	type BootstrapFixture,
+	type MockScenario
+} from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -439,7 +446,7 @@ async function stubDocs(page: Page, fixture: BootstrapFixture, stub: DocsStub = 
 					return route.fulfill({
 						status: 200,
 						headers: CORS_HEADERS,
-						json: { ...row, ...PAGE_CONTENT, canWrite: true }
+						json: { ...PAGE_CONTENT, ...row, canWrite: true }
 					});
 				}
 			}
@@ -623,6 +630,97 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 			docsConsoleErrors(shield),
 			`no docs read reported a console error here: ${docsConsoleErrors(shield).join(' | ')}`
 		).toEqual([]);
+	});
+
+	test('imports a Markdown archive into Private and opens its page from the report', async ({ page, fixture }) => {
+		const documentId = 'imported-team-handbook';
+		const title = 'Team handbook';
+		const paragraph = 'Our planning day is Thursday.';
+		// A stored ZIP with one file, Handbook.md, containing the heading and paragraph above.
+		const zip = Buffer.from(
+			'UEsDBBQAAAAAAABgIVwSxmIZLwAAAC8AAAALAAAASGFuZGJvb2subWQjIFRlYW0gaGFuZGJvb2sKCk91ciBwbGFubmluZyBkYXkgaXMgVGh1cnNkYXkuClBLAQIUABQAAAAAAABgIVwSxmIZLwAAAC8AAAALAAAAAAAAAAAAAACAAQAAAABIYW5kYm9vay5tZFBLBQYAAAAAAQABADkAAABYAAAAAAA=',
+			'base64'
+		);
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_DOCS_IMPORT_ENABLED: 'true' });
+		const state = await stubDocs(page, fixture, { count: 3, lists: true, single: true });
+		const forms: FormData[] = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === DOCS_PREFIX + '/imports',
+			async (route) => {
+				const request = route.request();
+				if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (request.method() === 'GET')
+					return route.fulfill({ headers: CORS_HEADERS, json: { items: [], maxZipBytes: 1048576 } });
+				if (request.method() !== 'POST') return route.fallback();
+				const data = request.postDataBuffer();
+				if (!data) return route.fulfill({ status: 400, headers: CORS_HEADERS, body: 'Missing archive' });
+				const form = await new Response(new Uint8Array(data), {
+					headers: { 'content-type': request.headers()['content-type'] }
+				}).formData();
+				forms.push(form);
+				state.created = pageRow(fixture, documentId, {
+					name: title,
+					visibility: form.get('visibility'),
+					contentJson: {
+						type: 'doc',
+						content: [
+							{ type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: title }] },
+							{ type: 'paragraph', content: [{ type: 'text', text: paragraph }] }
+						]
+					},
+					contentHtml: `<h1>${title}</h1><p>${paragraph}</p>`
+				});
+				return route.fulfill({
+					status: 201,
+					headers: CORS_HEADERS,
+					json: {
+						id: 'handbook-import',
+						status: 'COMPLETED',
+						phase: 'DONE',
+						fileName: 'notes.zip',
+						totalItems: 1,
+						processedItems: 1,
+						importedCount: 1,
+						skippedCount: 0,
+						failedCount: 0,
+						report: {
+							items: [{ path: 'Handbook.md', kind: 'PAGE', status: 'IMPORTED', documentId, name: title }]
+						}
+					}
+				});
+			}
+		);
+		await signInAndVisit(page, fixture, '/docs');
+		await docsPane(page).getByRole('button', { name: 'Import', exact: true }).click();
+		const dialog = page.getByRole('dialog', { name: 'Import pages', exact: true });
+		await dialog.getByRole('radio', { name: 'Private', exact: true }).click();
+		await dialog
+			.locator('input[type=file]')
+			.setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: zip });
+		await dialog.getByRole('button', { name: 'Start import', exact: true }).click();
+		await expect(dialog.getByText('1 imported, 0 skipped, 0 failed', { exact: true })).toBeVisible();
+		expect(forms).toHaveLength(1);
+		const [form] = forms;
+		expect([...form.keys()].sort()).toEqual(['file', 'organizationId', 'visibility']);
+		expect(form.get('visibility')).toBe('PRIVATE');
+		expect(form.get('organizationId')).toBe(fixture.ids.organizationA);
+		const file = form.get('file');
+		if (!file || typeof file === 'string') throw new Error('The import contained no archive file');
+		expect(file.name).toBe('notes.zip');
+		expect(Buffer.from(await file.arrayBuffer()).equals(zip)).toBe(true);
+		const [detail] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'GET' &&
+					new URL(response.url()).origin === MOCK_API_ORIGIN &&
+					new URL(response.url()).pathname === DOCS_BASE + '/' + documentId
+			),
+			dialog.getByRole('button', { name: title, exact: true }).click()
+		]);
+		expect(detail.ok()).toBe(true);
+		await expect(page).toHaveURL(new RegExp('/docs/' + documentId + '$'));
+		await expect(breadcrumb(page).locator('li[aria-current="page"]')).toHaveText(title);
+		await expect(docsPane(page).locator('[contenteditable="true"]')).toContainText(paragraph);
 	});
 
 	test("B · the count answered the mock's own {items,total} — available, because NaN is not an error", async ({
