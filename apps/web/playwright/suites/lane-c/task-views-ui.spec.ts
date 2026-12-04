@@ -386,7 +386,11 @@ async function serveTaskViews(page: Page, initial: ServedScript): Promise<TaskVi
 				if (!Array.isArray(taskIds) || !taskIds.every((taskId) => typeof taskId === 'string'))
 					return answer(400, { message: 'Expected a list of task IDs' });
 				if (expectedVersion !== undefined && expectedVersion !== found.version)
-					return answer(409, { code: 'TASK_VIEW_VERSION_CONFLICT', message: 'View version changed', view: found });
+					return answer(409, {
+						code: 'TASK_VIEW_VERSION_CONFLICT',
+						message: 'View version changed',
+						view: found
+					});
 				const ordered = { ...found, manualOrder: [...new Set<string>(taskIds)], version: found.version + 1 };
 				store.views = store.views.map((view) => (view.id === id ? ordered : view));
 				return answer(200, ordered);
