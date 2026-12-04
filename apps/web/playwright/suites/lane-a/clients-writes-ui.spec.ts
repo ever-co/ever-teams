@@ -1887,6 +1887,50 @@ test.describe("lane-a · the client's billing schedule (client-billing-schedule-
 		expect(consoleFindings(shield), 'nothing was refused in this arm').toEqual([]);
 	});
 
+	test('a weekly billing schedule keeps the start day picked for its client', async ({ page, fixture }) => {
+		const scope = workspaceOf(fixture);
+		const standIn = await openClients(page, fixture, {
+			...SCHEDULE_SCOPE,
+			store: {
+				clients: [
+					clientOf(scope, { id: 'probe-alpha', name: 'Alpha Client', primaryEmail: 'alpha@example.test' })
+				],
+				schedules: []
+			}
+		});
+		await setUpButton(page).click();
+		const weekly = dialogTab(page, TEXT.frequencyWeek);
+		const start = startDayField(page);
+		await expect(dialogTab(page, TEXT.frequencyMonth)).toHaveAttribute('aria-selected', 'true');
+		await expect(start).not.toHaveValue('04/16/2027');
+		await start.fill('04/16/2027');
+		await weekly.click();
+		await expect(weekly).toHaveAttribute('aria-selected', 'true');
+		await expect(start).toHaveValue('04/16/2027');
+		await byRole(page, 'button', TEXT.scheduleSave).click();
+		await expect(sectionButton(page, TEXT.scheduleEdit)).toBeVisible();
+		expect(standIn.bodyOf('POST', SCHEDULES_PATH)).toEqual({
+			organizationContactId: 'probe-alpha',
+			organizationId: scope.organizationId,
+			tenantId: scope.tenantId,
+			grouping: 'PROJECT',
+			sendInvoice: false,
+			frequency: 'WEEKLY',
+			startDay: '2027-04-16'
+		});
+
+		await page.reload();
+		await expect(section(page).getByText('Every week from Apr 16, 2027', { exact: true })).toBeVisible();
+		await sectionButton(page, TEXT.scheduleEdit).click();
+		await expect(weekly).toHaveAttribute('aria-selected', 'true');
+		await expect(start).toHaveValue('04/16/2027');
+		expect(
+			standIn.calls
+				.filter((call) => call.path.startsWith(SCHEDULES_PATH) && call.method !== 'GET')
+				.map((call) => [call.method, call.path])
+		).toEqual([['POST', SCHEDULES_PATH]]);
+	});
+
 	test('W11 · pausing, resuming and deleting the schedule', async ({ page, fixture, shield }) => {
 		const scope = workspaceOf(fixture);
 		const standIn = await openClients(page, fixture, {
