@@ -959,6 +959,64 @@ test.describe('lane-c · a family in the trash (docs-trash.tsx:61-81, docs.servi
 });
 
 test.describe('lane-c · a refusal the person can read (docs-page.tsx:170-176,441-447)', () => {
+	test('retrying a refused permanent deletion removes only the chosen trash page after reload', async ({
+		page,
+		fixture
+	}) => {
+		const refusals: Record<string, Refusal> = { [LOCKED]: REFUSAL_403 };
+		const harness = await openTrash(page, fixture, {
+			count: 1,
+			trash: [row(LOCKED), row(BETA)],
+			tree: [row(TREE_PAGE, { archivedAt: null })],
+			refuseDelete: refusals
+		});
+
+		await rowButton(page, NAMES[LOCKED], T.DELETE_FOREVER).click();
+		await expect(dialogBox(page)).toContainText(NAMES[LOCKED]);
+		await dialogAction(page).click();
+
+		await expect(toasts(page).filter({ hasText: REFUSAL_403.message }).first()).toBeVisible();
+		await expect(dialogBox(page)).toBeHidden();
+
+		await expect(trashRow(page, NAMES[LOCKED])).toBeVisible();
+		await expect(trashRow(page, NAMES[BETA])).toBeVisible();
+		await expect(page.locator(`a[data-docs-row="${TREE_PAGE}"]`)).toBeVisible();
+
+		delete refusals[LOCKED];
+
+		await rowButton(page, NAMES[LOCKED], T.DELETE_FOREVER).click();
+		await expect(dialogBox(page)).toContainText(NAMES[LOCKED]);
+		const [deleted] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'DELETE' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === `${DOCS_BASE}/${LOCKED}`
+				);
+			}),
+			dialogAction(page).click()
+		]);
+		expect(deleted.ok()).toBe(true);
+		await expect(trashRow(page, NAMES[LOCKED])).toHaveCount(0);
+		await expect(trashRow(page, NAMES[BETA])).toBeVisible();
+		await page.reload({ waitUntil: 'domcontentloaded' });
+
+		await expect(trashRow(page, NAMES[BETA])).toBeVisible();
+		await expect(trashRow(page, NAMES[LOCKED])).toHaveCount(0);
+		await expect(page.locator(`a[data-docs-row="${TREE_PAGE}"]`)).toBeVisible();
+
+		const attempts = harness.writes();
+		expect(attempts).toHaveLength(2);
+
+		for (const attempt of attempts) {
+			expect(attempt.method).toBe('DELETE');
+			expect(attempt.path).toBe(`${DOCS_BASE}/${LOCKED}`);
+			expect(attempt.search).toBe(deleteSearch(fixture));
+			expect(attempt.body).toBeNull();
+		}
+	});
+
 	test('E · a refused delete (403 with a message, then 500): its own words, the row stays, nothing re-read', async ({
 		page,
 		fixture,
