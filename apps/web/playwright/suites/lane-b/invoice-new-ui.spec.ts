@@ -2538,6 +2538,106 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 
 	// ------------------------------------------------ 14 · replacing a void invoice, and taking its time again
 
+	test('saving a replacement draft keeps the void invoice and assigns the copied lines to the new invoice', async ({
+		page,
+		fixture
+	}) => {
+		const note = 'Revised project hours';
+		const terms = `Billable time from ${LOG_DAYS[0]} to ${LOG_DAYS[3]}\n\n${note}`;
+		const lines = [
+			{
+				id: VOID_LINE_ID,
+				employeeId: MEMBER_ONE,
+				description: MEMBER_ONE_NAME,
+				price: 80,
+				quantity: 3,
+				totalValue: 240
+			},
+			{
+				id: 'void-second-line',
+				employeeId: MEMBER_TWO,
+				description: MEMBER_TWO_NAME,
+				price: 60,
+				quantity: 2,
+				totalValue: 120
+			}
+		].map((line) => ({
+			...line,
+			projectId: PROJECT_A,
+			project: { id: PROJECT_A, name: PROJECT_A_NAME },
+			applyTax: false,
+			applyDiscount: false
+		}));
+		const original = servedInvoiceOf({
+			id: VOID_INVOICE_ID,
+			invoiceNumber: NUMBER - 1,
+			status: 'VOID',
+			terms,
+			totalValue: 360,
+			invoiceItems: lines
+		});
+		const store = await serveNewInvoice(page, { ...baseScript(), invoices: [structuredClone(original)], logs: [] });
+		await signInAndVisit(page, fixture, `${NEW_PATH}?replaces=${original.id}`, { scenario: FULL_SET });
+		await expect(
+			contentRegion(page).getByText(filled(T.replace.NOTICE_TITLE, { number: original.invoiceNumber }), {
+				exact: true
+			})
+		).toBeVisible();
+		await expect(fieldInput(page, NEW.terms.NOTE)).toHaveValue(note);
+		await saveButton(page).click();
+		await primaryButton(page, NEW.SAVE).click();
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href, { timeout: 30_000 });
+
+		const [created] = store.created() as Record<string, unknown>[];
+		expect(created).toMatchObject({
+			terms,
+			invoiceNumber: NUMBER,
+			status: 'DRAFT',
+			toContactId: CLIENT_A,
+			totalValue: 360,
+			organizationId: ORG_ID,
+			tenantId: TENANT_ID
+		});
+		const id = String(created.id);
+		expect(id).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i);
+		expect(id).not.toBe(original.id);
+		const expectedItems = lines.map(({ employeeId, projectId, description, quantity, price, totalValue }) =>
+			expect.objectContaining({ invoiceId: id, employeeId, projectId, description, quantity, price, totalValue })
+		);
+		expect(created.invoiceItems).toHaveLength(lines.length);
+		expect(created.invoiceItems).toEqual(expect.arrayContaining(expectedItems));
+
+		const ledgerRead = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === '/api/invoices/pagination'
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await ledgerRead).response();
+		expect(response?.ok()).toBe(true);
+		const ledger = await response!.json();
+		expect(ledger.items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id, invoiceNumber: NUMBER, status: 'DRAFT', totalValue: 360 }),
+				original
+			])
+		);
+		const link = page.getByRole('link', { name: filled(T.NUMBER, { number: NUMBER }), exact: true });
+		await expect(link).toHaveAttribute('href', INVOICES_PATH + '/' + id);
+		const row = page.getByRole('listitem').filter({ has: link });
+		await expect(row).toContainText(T.status.DRAFT);
+		await expect(row).toContainText(money(360));
+		expect(store.writesOf().map(({ method, path }) => [method, path])).toEqual([['POST', '/invoices']]);
+	});
+
 	test('14 · ?replaces=<void>: the saved lines, then the time as it is now, then back to the saved lines', async ({
 		page,
 		fixture,
