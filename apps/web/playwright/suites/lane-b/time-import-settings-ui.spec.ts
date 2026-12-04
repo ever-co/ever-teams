@@ -12,7 +12,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * (`/settings/team/import`, `app/[locale]/(main)/settings/team/import/page.tsx` →
  * `core/components/settings/pages/time-import/time-import-settings-page.tsx`), on lane-b (app
  * `http://localhost:3032`, mock `http://127.0.0.1:3996`, control `3998`, `playwright/test-servers.ts` `LANE_PORTS`).
- * Entries mode only: the workspace import is touched in test 15, as far as the mode switch reaches it.
+ * The entries cases use the manual-time permission. The whole-workspace case also grants client and project
+ * permissions and serves the client list, client creation and a refused project creation on the loopback API.
  *
  * ## Where the numbers came from
  *
@@ -126,13 +127,12 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *
  * 1. **The mock's default role cannot import.** `mock-gauzy-server.mjs:49` gives five permissions and
  *    `ALLOW_MANUAL_TIME` is not one of them, so the page as it stands shows the no-permission notice (test 12);
- *    every other test signs in with `scenario.extraPermissions: ['ALLOW_MANUAL_TIME']`. This is the fixture's
- *    choice, not a defect.
+ *    the entries cases grant `ALLOW_MANUAL_TIME` through the fixture.
  * 2. **The workspace import is not offered to this fixture role.** With `extraPermissions: ['ALLOW_MANUAL_TIME']`
  *    only, `useWorkspaceImport`'s `rights.canStart` is false and the flow renders the `NO_RIGHTS` notice
  *    (`workspace-import-flow.tsx:54-66`) instead of its own file drop — measured: 0 file inputs, the notice's two
- *    sentences. Test 15 therefore pins the switch and that notice, not a workspace upload; the workspace import
- *    itself is out of scope for this file.
+ *    sentences. Test 15 pins the switch and that notice. The workspace import case grants the additional
+ *    permissions and follows a ready entry through the refusal of its project.
  * 3. **A file whose headers are all recognised and still miss a required part is refused outright**, not sent to
  *    the Columns step: `time-import-columns.ts:567-569` (`isMissing && !canChooseColumns`), which is why
  *    `no-time.csv` gets `These columns are missing: start time and end time or duration.` (test 4) while a file with
@@ -1556,6 +1556,126 @@ test.describe('time import settings ui', () => {
 		// re-read after the Retry is pinned: `use-time-import-access.ts:65-69` invalidates the permissions query
 		expect(served.permissionsReads()).toBeGreaterThan(readsBefore);
 		expect(await sectionText(page)).toContain(flatMsg('timeImport.DROP_TITLE'));
+	});
+
+	test('a workspace import keeps the client and stops before saving time when the project is refused', async ({
+		page,
+		fixture
+	}) => {
+		const clientName = 'Beacon Studio';
+		const projectName = 'Autumn survey';
+		const clientId = '11111111-1111-4111-8111-111111111111';
+		const contacts = '/api/organization-contact';
+		const projects = '/api/organization-projects';
+		const savedClients: Record<string, unknown>[] = [];
+		const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
+		let readBackClient = false;
+		const time = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
+		await page.route(
+			(url) =>
+				url.origin === MOCK_API_ORIGIN && [contacts, `${contacts}/pagination`, projects].includes(url.pathname),
+			async (route) => {
+				const request = route.request();
+				const path = new URL(request.url()).pathname;
+				if (request.method() === 'GET' && path === `${contacts}/pagination`) {
+					readBackClient ||= savedClients.length > 0;
+					return route.fulfill({
+						headers: CORS_HEADERS,
+						json: { items: savedClients, total: savedClients.length }
+					});
+				}
+				if (request.method() === 'POST' && (path === contacts || path === projects)) {
+					const body = request.postDataJSON() as Record<string, unknown>;
+					writes.push({ path, body });
+					if (path === contacts) {
+						const client = { ...body, id: clientId };
+						savedClients.push(client);
+						return route.fulfill({ status: 201, headers: CORS_HEADERS, json: client });
+					}
+					return route.fulfill({
+						status: 422,
+						headers: CORS_HEADERS,
+						json: { message: 'Project could not be created' }
+					});
+				}
+				return route.fallback();
+			}
+		);
+		await signInAndVisit(page, fixture, PAGE, {
+			scenario: {
+				extraPermissions: ['ALLOW_MANUAL_TIME', 'ORG_CONTACT_ADD', 'ORG_CONTACT_VIEW', 'ORG_PROJECT_ADD']
+			}
+		});
+		await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
+		const csv = (name: string, text: string) => ({ name, mimeType: 'text/csv', buffer: Buffer.from(text) });
+		await page
+			.getByTestId('workspace-import-files')
+			.setInputFiles([
+				csv('clients.csv', `Name\n${clientName}\n`),
+				csv('projects.csv', `Name,Client\n${projectName},${clientName}\n`),
+				csv(
+					'time-entries.csv',
+					`date,start time,end time,project,notes\n2026-11-03,09:00,10:00,${projectName},Survey planning\n`
+				)
+			]);
+		const project = page
+			.locator('#workspace-import-plan')
+			.getByRole('listitem')
+			.filter({ has: page.getByText(projectName, { exact: true }) });
+		await expect(project.getByText(clientName, { exact: true })).toBeVisible();
+		const confirm = page.getByRole('button', { name: 'Import 1 entry', exact: true });
+		await expect(confirm).toBeEnabled();
+		expect(time.lookups()).toEqual([expect.objectContaining({ employeeId: fixture.ids.employee })]);
+		expect(writes).toEqual([]);
+		expect(time.posts).toEqual([]);
+		await confirm.click();
+
+		const progress = page.locator('#workspace-import-progress');
+		await expect(
+			progress.getByText(msg('timeImport.workspace.FAILED_TITLE', { name: projectName }), { exact: true })
+		).toBeVisible();
+		await expect(progress).toContainText(msg('timeImport.workspace.FAILED_DESCRIPTION'));
+		const step = (name: string) =>
+			progress.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+		await expect(step('Clients')).toContainText('1 created · 0 reused · 0 failed');
+		await expect(step('Clients')).toContainText('Done');
+		await expect(step('Projects')).toContainText('0 created · 0 reused · 1 failed');
+		await expect(step('Projects')).toContainText('Failed');
+		await expect(step('Labels')).toContainText('Waiting');
+		expect(readBackClient).toBe(true);
+
+		// A fresh page plans the saved client as existing, even though its project was refused.
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
+		await page.getByTestId('workspace-import-files').setInputFiles(csv('clients.csv', `Name\n${clientName}\n`));
+		const plan = page.locator('#workspace-import-plan');
+		await expect(plan.getByText('Already in the workspace', { exact: true })).toBeVisible();
+		await expect(plan.getByText(clientName, { exact: true })).toBeVisible();
+		await expect(plan).toContainText(msg('timeImport.workspace.NOTHING_TO_DO'));
+		const scope = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+		expect(writes).toEqual([
+			{
+				path: contacts,
+				body: {
+					...scope,
+					name: clientName,
+					primaryEmail: null,
+					primaryPhone: null,
+					notes: null,
+					contactType: 'CLIENT'
+				}
+			},
+			{
+				path: projects,
+				body: expect.objectContaining({
+					...scope,
+					name: projectName,
+					organizationContactId: clientId,
+					teams: [expect.objectContaining({ id: fixture.ids.teamA })]
+				})
+			}
+		]);
+		expect(time.posts).toEqual([]);
 	});
 
 	test('the choice between the two imports, and the switch once a file is on its way', async ({
