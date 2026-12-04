@@ -90,6 +90,63 @@ test('distinguishes hosted meetings from invitations on the same agenda', async 
 	expect(writes).toEqual([]);
 });
 
+test('the open meeting agenda follows midnight until the member picks a day', async ({ page, fixture }) => {
+	const titles = ['Friday review', 'Saturday planning', 'Sunday handover'];
+	const clock = await page.evaluate(() => new Date(2027, 0, 15, 23, 50).getTime());
+	const path = '/api/employee-appointment';
+	for (const [index, title] of titles.entries()) {
+		const times = await page.evaluate(
+			(day) => ({
+				startDateTime: new Date(2027, 0, day, 12).toISOString(),
+				endDateTime: new Date(2027, 0, day, 13).toISOString()
+			}),
+			15 + index
+		);
+		const response = await page.request.post(MOCK_ORIGIN + path, {
+			data: {
+				...ownMeeting,
+				...times,
+				id: 'agenda-day-' + index,
+				agenda: title,
+				employeeId: fixture.ids.employee,
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA
+			}
+		});
+		expect(response.ok()).toBe(true);
+	}
+	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_ORIGIN &&
+			url.pathname.startsWith(path) &&
+			!['GET', 'OPTIONS'].includes(request.method())
+		) {
+			writes.push(request.method() + ' ' + url.pathname);
+		}
+	});
+	await page.clock.install({ time: new Date(clock) });
+	await signInAndVisit(page, fixture, '/meet', { requireShell: false });
+	const picker = page.getByTestId('meetings-agenda-day-picker');
+	const cards = page.getByTestId('meetings-agenda-day').getByTestId('scheduled-meeting');
+	const expectDay = async (label: string, title: string) => {
+		await expect(picker).toHaveText(label);
+		await expect(cards).toHaveCount(1);
+		await expect(cards.getByText(title, { exact: true })).toBeVisible();
+	};
+	await expectDay('Today, January 15, 2027', titles[0]);
+	await page.clock.fastForward(11 * 60_000);
+	await expectDay('Today, January 16, 2027', titles[1]);
+	await page.getByRole('button', { name: 'Previous day', exact: true }).click();
+	await expectDay('Yesterday, January 15, 2027', titles[0]);
+	await page.clock.fastForward(24 * 60 * 60_000);
+	await expectDay('Friday, January 15, 2027', titles[0]);
+	await page.getByRole('button', { name: 'Today', exact: true }).click();
+	await expectDay('Today, January 17, 2027', titles[2]);
+	expect(writes).toEqual([]);
+});
+
 test('an open invitee agenda follows a moved invitation after polling', async ({ page, fixture }) => {
 	const root = '/api/employee-appointment';
 	const invited = root + '/invited';
