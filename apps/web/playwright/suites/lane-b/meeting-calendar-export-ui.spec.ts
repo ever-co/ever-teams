@@ -111,6 +111,54 @@ test('downloading an edited meeting invitation keeps the original calendar ident
 	expect(ics).not.toContain(String.raw`SUMMARY:Old\, invite title`);
 });
 
+test('a long meeting title keeps its accented text in the downloaded calendar invitation', async ({ app }) => {
+	const page = await app('/meet');
+	const year = new Date().getUTCFullYear() + 1;
+	const title = 'Café '.repeat(13) + 'review; planning';
+
+	await page.getByTestId('meetings-schedule').click();
+	const dialog = page.getByRole('dialog');
+	await dialog.locator('#meeting-title').fill(title);
+	await dialog.locator('#meeting-date').fill(`${year}-01-15`);
+	await dialog.locator('#meeting-time').fill('10:00');
+
+	const [response] = await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.url() === `${MOCK_ORIGIN}/api/employee-appointment` && response.request().method() === 'POST'
+		),
+		dialog.getByRole('button', { name: 'Schedule' }).click()
+	]);
+	expect(response.ok()).toBe(true);
+	const appointment = await response.json();
+	expect(appointment.agenda).toBe(title);
+	await expect(dialog.getByTestId('meeting-scheduled')).toContainText(title);
+
+	const [download] = await Promise.all([
+		page.waitForEvent('download'),
+		dialog.getByRole('button', { name: 'Add to calendar', exact: true }).click()
+	]);
+
+	const stream = await download.createReadStream();
+	if (!stream) throw new Error('The calendar invitation has no readable download');
+	expect(download.suggestedFilename()).toMatch(/\.ics$/);
+	const lines = (await readText(stream)).split('\r\n');
+
+	const summaryStart = lines.findIndex((line) => line.startsWith('SUMMARY:'));
+	expect(summaryStart).toBeGreaterThanOrEqual(0);
+	const summaryLines = [lines[summaryStart]];
+	for (let i = summaryStart + 1; i < lines.length && lines[i].startsWith(' '); i += 1) summaryLines.push(lines[i]);
+
+	expect(summaryLines.length).toBeGreaterThan(1);
+	for (const line of summaryLines) expect(Buffer.byteLength(line, 'utf8')).toBeLessThanOrEqual(75);
+
+	const unfolded = summaryLines.map((line) => (line.startsWith(' ') ? line.slice(1) : line)).join('');
+	expect(unfolded).toBe(`SUMMARY:${title.replace(/;/g, '\\;')}`);
+	expect(lines).toContain(`UID:${appointment.id}@ever-teams`);
+	expect(lines.filter((line) => line === 'BEGIN:VEVENT').length).toBe(1);
+	expect(lines.filter((line) => line === 'END:VEVENT').length).toBe(1);
+});
+
 test('downloads a calendar invitation for the room and time just scheduled', async ({ app }) => {
 	const page = await app('/meet');
 	const year = new Date().getUTCFullYear() + 1;
