@@ -375,7 +375,7 @@ type ServedState = {
 	/** `"<method> <path>"` → the status to answer with; armed and changed mid-test. */
 	refusals: Record<string, number>;
 	/** `'offered'`: the split route exists (its empty-body probe is refused by validation). `'missing'`: 404 `Cannot POST …`. */
-	splitMode: 'offered' | 'missing';
+	splitMode: 'offered' | 'missing' | 'lose-first-response';
 };
 type ServedApi = {
 	state: ServedState;
@@ -475,6 +475,7 @@ const CORS_HEADERS = {
  */
 async function serveCalendarApi(page: Page, state: ServedState): Promise<ServedApi> {
 	const calls: ServedCall[] = [];
+	const lostSplitReplies = new Map<string, string>();
 	const jsonHeaders = { ...CORS_HEADERS, 'content-type': 'application/json' };
 
 	await page.route(
@@ -551,6 +552,11 @@ async function serveCalendarApi(page: Page, state: ServedState): Promise<ServedA
 					});
 				}
 				const splitAt = String(body['splitAt']);
+				const splitKey = JSON.stringify([path, body]);
+				const savedReply = lostSplitReplies.get(splitKey);
+				if (savedReply) {
+					return route.fulfill({ status: 201, headers: jsonHeaders, body: savedReply });
+				}
 				const first = { ...log, stoppedAt: splitAt };
 				const second = {
 					...log,
@@ -571,11 +577,16 @@ async function serveCalendarApi(page: Page, state: ServedState): Promise<ServedA
 					String(candidate.id) === id ? withDuration(first) : candidate
 				);
 				state.logs = [...state.logs, withDuration(second)];
-				return route.fulfill({
-					status: 201,
-					headers: jsonHeaders,
-					body: JSON.stringify({ first: withDuration(first), second: withDuration(second) })
-				});
+				const reply = JSON.stringify({ first: withDuration(first), second: withDuration(second) });
+				if (state.splitMode === 'lose-first-response') {
+					lostSplitReplies.set(splitKey, reply);
+					return route.fulfill({
+						status: 503,
+						headers: jsonHeaders,
+						json: { message: 'Split response unavailable' }
+					});
+				}
+				return route.fulfill({ status: 201, headers: jsonHeaders, body: reply });
 			}
 
 			if (method === 'PUT' && path.startsWith(`${LOGS_PATH}/`)) {
@@ -2674,6 +2685,103 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 			['POST', path, { ...scope, splitAt: splitAt.toISOString() }]
 		]);
 		expect(consoleFindingsWithout(shield, LOGGED_SPLIT_OF(DRAG_MANUAL_ID), 400)).toEqual([]);
+	});
+
+	test('retrying a calendar split with a lost response keeps the original two parts', async ({ fixture, page }) => {
+		const day = dragDayOffset();
+		const start = at(day, 10, 0);
+		const cut = at(day, 10, 20);
+		const end = at(day, 12, 0);
+		const title = fixture.names.task;
+		const path = SPLIT_PATH_OF(DRAG_MANUAL_ID);
+		const api = await serveCalendarApi(page, { ...splitServedFor(fixture), splitMode: 'lose-first-response' });
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await showWeekOf(page, day);
+		await openSplitOn(page, title);
+		const dialog = dialogOf(page);
+		const time = dialog.getByRole('textbox', { name: CAL.SPLIT.TIME_LABEL, exact: true });
+		const task = dialog.getByRole('button', { name: CAL.SPLIT.TASK_LABEL.replace('{task}', title), exact: true });
+		await time.fill(clockOf(cut));
+		await time.press('Tab');
+		const splitResponse = () =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' &&
+					response.url() === MOCK_API_ORIGIN + path &&
+					response.request().postDataJSON()?.splitAt
+			);
+		const [lost] = await Promise.all([splitResponse(), clickDialogButton(page, CAL.SPLIT.ACTION)]);
+		expect(lost.status()).toBe(503);
+		await expect(dialog.getByText(CAL.SPLIT.FAILED_RETRY, { exact: true })).toBeVisible();
+		await expect(time).toBeDisabled();
+		await expect(time).toHaveValue(clockOf(cut));
+		await expect(task).toBeDisabled();
+		await expect(dialog.getByRole('button', { name: CAL.SPLIT.ACTION, exact: true })).toBeEnabled();
+
+		const isMemberRead = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === LOGS_PATH &&
+			url.searchParams.get('employeeIds[0]') === fixture.ids.employee;
+		const retryRequests: string[] = [];
+		page.on('request', (request) => {
+			const url = new URL(request.url());
+			if (request.method() === 'GET' && isMemberRead(url)) retryRequests.push('read');
+			if (request.method() === 'POST' && url.origin === MOCK_API_ORIGIN && url.pathname === path)
+				retryRequests.push('split');
+		});
+		page.on('response', (response) => {
+			if (response.request().method() === 'GET' && isMemberRead(new URL(response.url()))) {
+				retryRequests.push('read response');
+			}
+		});
+		const [read, replay] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'GET' && isMemberRead(new URL(response.url()))
+			),
+			splitResponse(),
+			saveSplit(page)
+		]);
+		expect(retryRequests.slice(0, 3)).toEqual(['read', 'read response', 'split']);
+		expect(read.ok()).toBe(true);
+		const firstPart = {
+			id: DRAG_MANUAL_ID,
+			startedAt: start.toISOString(),
+			stoppedAt: cut.toISOString(),
+			duration: 1200
+		};
+		expect(replay.status()).toBe(201);
+		const parts = await replay.json();
+		expect(parts.first).toMatchObject(firstPart);
+		expect(parts.second).toMatchObject({
+			id: expect.any(String),
+			startedAt: cut.toISOString(),
+			stoppedAt: end.toISOString(),
+			duration: 6000
+		});
+		expect(parts.second.id).not.toBe(parts.first.id);
+		expect(parts.first.duration + parts.second.duration).toBe(7200);
+		expect(await read.json()).toEqual(
+			expect.arrayContaining([expect.objectContaining(parts.first), expect.objectContaining(parts.second)])
+		);
+
+		const labels = () => labelsOf(entryBlocksOf(page).filter({ hasText: title })).then((items) => items.sort());
+		const expected = [entryLabelOf(title, start, cut, 1200), entryLabelOf(title, cut, end, 6000)].sort();
+		await expect.poll(labels).toEqual(expected);
+		const weekReads = () => weekReadsOf(api, mondayOffset() - 7).length;
+		const previous = weekReads();
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await showWeekOf(page, day);
+		await expect.poll(weekReads).toBeGreaterThan(previous);
+		await expect.poll(labels).toEqual(expected);
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		const splitBody = { ...scope, splitAt: cut.toISOString() };
+		expect(api.writes().map((call) => [call.method, call.path, call.body])).toEqual([
+			['POST', path, scope],
+			['POST', path, splitBody],
+			['POST', path, splitBody]
+		]);
 	});
 
 	test('canceling a custom Calendar split restores the original entry and midpoint', async ({
