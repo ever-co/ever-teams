@@ -3278,4 +3278,99 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		await expect(rowOf(page, 'Suite draft task')).toBeVisible();
 		expect(api.writes()).toHaveLength(1);
 	});
+
+	test('switching members in Screenshots opens the latest tracked day for that member', async ({ page, fixture }) => {
+		const { ids, names } = fixture,
+			week = servedWeek();
+		const state = newStore(fixture, week);
+		// The manager last tracked Wednesday; the teammate last tracked Tuesday.
+		state.logs = state.logs.filter((log) => log.id !== 'teammate-inreview');
+		const api = await serveTimesheetApi(page, state);
+		const log = state.logs.find((log) => log.id === 'teammate-pending')!;
+		const first = state.logs.find((log) => log.id === 'own-pending')!;
+		const monday = String(first.startedAt).slice(0, 10),
+			tuesday = String(log.startedAt).slice(0, 10);
+		const slot = {
+			id: 'review-session',
+			employeeId: ids.teammateEmployee,
+			startedAt: String(log.startedAt),
+			stoppedAt: new Date(Date.parse(String(log.startedAt)) + 600_000).toISOString(),
+			duration: 600,
+			percentage: 72,
+			screenshots: [
+				{
+					id: 'review-shot',
+					thumbUrl: '/favicon.ico',
+					fullUrl: '/favicon.ico',
+					recordedAt: String(log.startedAt)
+				}
+			],
+			timeLogs: []
+		};
+		const slotPath = '/api/timesheet/statistics/time-slots';
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === slotPath,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const query = new URL(route.request().url()).searchParams;
+				const matches =
+					query.get('employeeIds[0]') === slot.employeeId &&
+					query.get('teamIds[0]') === ids.teamA &&
+					slot.startedAt >= String(query.get('startDate')) &&
+					slot.stoppedAt <= String(query.get('endDate'));
+				return route.fulfill({
+					headers: CORS_HEADERS,
+					json: matches ? [{ id: slot.employeeId, startedAt: slot.startedAt, timeSlots: [slot] }] : []
+				});
+			}
+		);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.SCREENSHOTS, exact: true }).click();
+		const rail = page.getByRole('navigation', { name: T.SHEET.MEMBERS_LABEL });
+		const member = (name: string) => rail.getByRole('button').filter({ hasText: name });
+		await expect(member(names.user)).toHaveAttribute('aria-pressed', 'true');
+		const strip = page.getByRole('list', { name: T.diary.DAY_STRIP });
+		const dayButton = (key: string) =>
+			strip.getByRole('button', {
+				name: copy(T.diary.DAY_TRACKED, {
+					day: formatWith({ weekday: 'long', month: 'long', day: 'numeric' }).format(atOn(key, 12))
+				}),
+				exact: true
+			});
+		await dayButton(monday).click();
+		await expect(dayButton(monday)).toHaveAttribute('aria-pressed', 'true');
+		const read = page.waitForRequest((req) => {
+			const url = new URL(req.url());
+			return (
+				req.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === slotPath &&
+				url.searchParams.get('employeeIds[0]') === ids.teammateEmployee
+			);
+		});
+		await member(names.teammate).click();
+		const request = await read;
+		const params = new URL(request.url()).searchParams;
+		expect(queryValuesOf(new URL(request.url()).search, 'employeeIds')).toEqual([ids.teammateEmployee]);
+		expect(queryValuesOf(new URL(request.url()).search, 'teamIds')).toEqual([ids.teamA]);
+		expect(params.get('startDate')).toBe(tuesday + 'T00:00:00.000Z');
+		expect(params.get('endDate')).toBe(tuesday + 'T23:59:59.999Z');
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([{ id: slot.employeeId, startedAt: slot.startedAt, timeSlots: [slot] }]);
+		await expect(member(names.teammate)).toHaveAttribute('aria-pressed', 'true');
+		await expect(dayButton(monday)).toHaveAttribute('aria-pressed', 'false');
+		await expect(dayButton(tuesday)).toHaveAttribute('aria-pressed', 'true');
+		const times = await page.evaluate(
+			({ startedAt, stoppedAt }) => {
+				const clock = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' });
+				return { start: clock.format(new Date(startedAt)), end: clock.format(new Date(stoppedAt)) };
+			},
+			{ startedAt: slot.startedAt, stoppedAt: slot.stoppedAt }
+		);
+		const label = copy(T.diary.SLOT_LABEL, times);
+		await page.getByRole('button', { name: label, exact: true }).click();
+		await expect(page.getByRole('dialog')).toContainText('72%');
+	});
 });
