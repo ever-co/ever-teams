@@ -901,6 +901,90 @@ test.describe('lane-c inbox', () => {
 		expect(consoleFindings(shield, [])).toEqual([]);
 	});
 
+	test('only the reminder for the running entry can stop work from the inbox', async ({ page, fixture, mock }) => {
+		const activeId = 'd9f6f1b8-7f2a-4f3c-9c2a-1b2c3d4e5f60';
+		const oldId = 'e1a2b3c4-d5e6-4f70-8a1b-c2d3e4f5a6b0';
+		const staleTitle = 'Your timer is still running after 16 hours';
+		const currentTitle = 'Your timer has been running for 8 hours';
+		const currentMessage = 'Stop it if you are done, or keep it running.';
+		await mock.scenario({
+			manager: false,
+			timerRunning: true,
+			timerLogId: activeId,
+			timerStartedAt: hoursAgo(9),
+			notifications: [
+				{
+					id: 'bbbbbbbb-0000-4000-8000-000000005022',
+					type: 'TimerReminder',
+					entity: 'TimeLog',
+					entityId: activeId,
+					title: currentTitle,
+					message: currentMessage,
+					isRead: true,
+					isArchived: false,
+					createdAt: hoursAgo(1)
+				}
+			]
+		});
+		await serveInbox(page, {
+			items: [
+				notice('old-reminder', {
+					type: 'TimerReminder',
+					title: staleTitle,
+					entity: 'TimeLog',
+					entityId: oldId,
+					taskId: fixture.ids.task,
+					createdAt: hoursAgo(30)
+				}),
+				notice('current-reminder', {
+					type: 'TimerReminder',
+					title: currentTitle,
+					body: currentMessage,
+					entity: 'TimeLog',
+					entityId: activeId,
+					createdAt: hoursAgo(1)
+				})
+			]
+		});
+		const stopPath = '/api/timesheet/timer/stop';
+		const statusUrl = MOCK_ORIGIN + '/api/timesheet/timer/status';
+		await openInbox(page, fixture);
+		const detail = aside(page);
+		const open = detail.getByRole('button', { name: 'Open timer', exact: true });
+		const stop = detail.getByRole('button', { name: 'Stop timer', exact: true });
+		await rowButton(page, 'old-reminder').click();
+		await expect(detail).toContainText(staleTitle);
+		await expect(open).toBeVisible();
+		await expect(stop).toHaveCount(0);
+		const before = await page.request.get(statusUrl);
+		expect(before.ok()).toBe(true);
+		expect(await before.json()).toMatchObject({ running: true, lastLog: { id: activeId } });
+		expect((await mock.calls(stopPath)).filter((req) => req.method === 'POST')).toHaveLength(0);
+
+		await rowButton(page, 'current-reminder').click();
+		await expect(detail).toContainText(currentTitle);
+		await expect(stop).toBeVisible();
+		const [stopped] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.url() === MOCK_ORIGIN + stopPath && response.request().method() === 'POST'
+			),
+			stop.click()
+		]);
+		expect(stopped.status()).toBe(200);
+		expect(stopped.request().postDataJSON()).toMatchObject({
+			taskId: fixture.ids.task,
+			source: 'TEAMS',
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		await expect(stop).toHaveCount(0);
+		await expect(open).toBeVisible();
+		const status = await page.request.get(statusUrl);
+		expect(status.ok()).toBe(true);
+		expect(await status.json()).toMatchObject({ running: false, lastLog: { id: activeId } });
+		expect((await mock.calls(stopPath)).filter((req) => req.method === 'POST')).toHaveLength(1);
+	});
+
 	test('opening a row: the detail pane, and the read it sends', async ({ page, fixture, shield }) => {
 		const harness = await serveInbox(page, { items: servedItems() });
 		await openInbox(page, fixture);
