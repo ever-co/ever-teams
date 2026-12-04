@@ -1626,9 +1626,49 @@ test.describe('time import settings ui', () => {
 			true
 		);
 
-		served.stopFailingPermissions();
+		// A background permissions read may arrive while Playwright is scrolling to Retry.
+		// The fixture recovers on the user's actual click so that read cannot dismiss the notice first.
+		const retryLabel = msg('timeImport.RETRY');
+		const retryMark = 'fixture-time-import-retry';
+		await page.evaluate(
+			({ label, mark }) => {
+				const recoverOnRetry = (event: MouseEvent) => {
+					if (
+						!event.isTrusted ||
+						!(event.target instanceof Element) ||
+						event.target.closest('button')?.textContent?.trim() !== label
+					)
+						return;
+					document.removeEventListener('click', recoverOnRetry, true);
+					performance.mark(mark);
+				};
+				document.addEventListener('click', recoverOnRetry, true);
+			},
+			{ label: retryLabel, mark: retryMark }
+		);
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === PERMISSIONS_ROUTE,
+			async (route) => {
+				if (
+					route.request().method() === 'GET' &&
+					(await page.evaluate((mark) => performance.getEntriesByName(mark, 'mark').length > 0, retryMark))
+				)
+					served.stopFailingPermissions();
+				return route.fallback();
+			}
+		);
 		const readsBefore = served.permissionsReads();
-		await page.getByRole('button', { name: msg('timeImport.RETRY'), exact: true }).click();
+		const accepted = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === PERMISSIONS_ROUTE &&
+				response.status() === 200
+			);
+		});
+		await page.getByRole('button', { name: retryLabel, exact: true }).click();
+		await accepted;
 		await expect(page.locator('#time-import input[type=file]')).toBeVisible({ timeout: 30_000 });
 		report('afterLoadRetry', {
 			permissionsReadsBefore: readsBefore,
@@ -1809,5 +1849,58 @@ test.describe('time import settings ui', () => {
 		report('tablistsAfterFile', { tablists });
 		expect(tablists).toEqual([msg('timeImport.filter.LABEL')]);
 		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('mapping two unnamed CSV columns by position imports the chosen date and description', async ({
+		page,
+		fixture
+	}) => {
+		const served = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+		const section = page.locator('#time-import'),
+			note = 'Site walkthrough';
+		const csv = [
+			['', CSV_HEADERS.startTime, '', CSV_HEADERS.endTime].join(','),
+			['2026-11-03', '09:00', note, '10:15'].join(',')
+		].join('\n');
+		await pickFile(page, 'columns.csv', Buffer.from(csv));
+		await expect(
+			section.getByRole('heading', { name: msg('timeImport.COLUMNS_TITLE'), exact: true })
+		).toBeVisible();
+		const first = msg('timeImport.mapping.UNNAMED_COLUMN', { position: 1 }),
+			third = msg('timeImport.mapping.UNNAMED_COLUMN', { position: 3 });
+		await chooseColumn(page, fieldCombo('DATE', 'REQUIRED'), first);
+		await chooseColumn(page, fieldCombo('NOTES'), third);
+		await expect(
+			section.getByRole('combobox', { name: fieldCombo('DATE', 'REQUIRED'), exact: true })
+		).toContainText(first);
+		await expect(section.getByRole('combobox', { name: fieldCombo('NOTES'), exact: true })).toContainText(third);
+		await section
+			.getByRole('button', { name: msg('timeImport.mapping.CONTINUE', { count: 1 }), exact: true })
+			.click();
+		await expect(
+			section.getByRole('heading', { name: msg('timeImport.PREVIEW_TITLE'), exact: true })
+		).toBeVisible();
+		await expect(section).toContainText(note);
+		expect(served.posts).toHaveLength(0);
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ACTION', { count: 1 }), exact: true }).click();
+		await expect(section.getByRole('heading', { name: msg('timeImport.REPORT_TITLE'), exact: true })).toBeVisible();
+		await expect(section).toContainText(msg('timeImport.DONE_TITLE', { count: 1 }));
+		await expect(section).toContainText(msg('timeImport.DONE_DESCRIPTION', { duration: '1h 15m' }));
+		expect(served.posts).toHaveLength(1);
+		expect(served.posts[0]).toMatchObject({
+			status: 201,
+			body: {
+				startedAt: '2026-11-03T08:00:00.000Z',
+				stoppedAt: '2026-11-03T09:15:00.000Z',
+				description: note,
+				employeeId: fixture.ids.employee,
+				organizationTeamId: fixture.ids.teamA,
+				tenantId: fixture.ids.tenantA,
+				organizationId: fixture.ids.organizationA,
+				logType: 'MANUAL',
+				source: 'BROWSER'
+			}
+		});
 	});
 });
