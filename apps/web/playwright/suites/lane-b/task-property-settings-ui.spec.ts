@@ -1450,6 +1450,67 @@ test.describe('lane-b · issue types: the Default section', () => {
 		expect(shield.pageErrors(), 'Make default threw in the page').toEqual([]);
 	});
 
+	test('deleting the default issue type lets the manager choose a replacement', async ({ page, fixture, shield }) => {
+		const harness = await serveTaskPropertyList(page, spec, fixture, servedRows(fixture, ISSUE_TYPE_ROWS));
+		await openPropertyPage(page, fixture, spec.path);
+		await expect(page.locator('[data-property-row]')).toHaveCount(3, { timeout: 25_000 });
+
+		await openRowMenu(page, BUG.id);
+		await page.getByRole('menuitem', { name: copy.menuDelete, exact: true }).click();
+
+		const dialog = page.getByRole('dialog', { name: copy.deleteTitle });
+		await expect(dialog).toBeVisible();
+		await dialog.getByRole('button', { name: copy.deleteConfirm, exact: true }).click();
+		await expect(dialog).toHaveCount(0);
+
+		await expect(page.locator('[data-property-row]')).toHaveCount(2, { timeout: 25_000 });
+		await expect(page.locator('[data-property-row]').filter({ hasText: BUG.name })).toHaveCount(0);
+		await expect(page.locator('[data-property-row]').filter({ hasText: STORY.name })).toHaveCount(1);
+		await expect(page.locator('[data-property-row]').filter({ hasText: CUSTOM.name })).toHaveCount(1);
+
+		await expect(page.getByText(ISSUE_TYPES.NO_DEFAULT!, { exact: true })).toBeVisible();
+		await expect(chipOf(page, STORY.id, copy.defaultChip)).toHaveCount(0);
+		await expect(chipOf(page, CUSTOM.id, copy.defaultChip)).toHaveCount(0);
+
+		await expect
+			.poll(async () => harness.deletes.length, {
+				message: 'Deleting the default issue type did not send a DELETE'
+			})
+			.toBe(1);
+		expect(harness.deletes[0]).toMatchObject({
+			method: 'DELETE',
+			path: `/api/issue-types/${BUG.id}`
+		});
+		expect(harness.puts).toHaveLength(0);
+
+		await openRowMenu(page, STORY.id);
+		await page.getByRole('menuitem', { name: copy.menuMakeDefault, exact: true }).click();
+
+		await expect.poll(async () => harness.puts.length, { message: 'Make default did not send the PUT' }).toBe(1);
+		expect(harness.puts[0]).toMatchObject({
+			method: 'PUT',
+			path: `/api/issue-types/${STORY.id}`,
+			body: { id: STORY.id, isDefault: true }
+		});
+		await expect(announceOf(page)).toHaveText(copy.announceDefault(STORY.name));
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+
+		await expect(page.locator('[data-property-row]')).toHaveCount(2);
+		await expect(page.locator('[data-property-row]').filter({ hasText: BUG.name })).toHaveCount(0);
+		await expect(page.locator('[data-property-row]').filter({ hasText: STORY.name })).toHaveCount(1);
+		await expect(page.locator('[data-property-row]').filter({ hasText: CUSTOM.name })).toHaveCount(1);
+
+		await expect(chipOf(page, STORY.id, copy.defaultChip)).toHaveCount(1);
+		await expect(chipOf(page, CUSTOM.id, copy.defaultChip)).toHaveCount(0);
+		await expect(page.getByRole('button', { name: copy.defaultTrigger(STORY.name), exact: true })).toBeVisible();
+
+		expect(harness.posts).toHaveLength(0);
+		expect(harness.deletes).toHaveLength(1);
+		expect(harness.puts).toHaveLength(1);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
 	test('choosing a new default clears both former issue types and survives reload', async ({
 		page,
 		fixture,
