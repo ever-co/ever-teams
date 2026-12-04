@@ -527,6 +527,36 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(original.dark);
 	});
 
+	test('deleting one selected drawing leaves the other rectangle and Undo restores both', async ({
+		app,
+		context
+	}) => {
+		await guardHosts(context);
+		const page = await app('/board');
+
+		const first = await paintRectangle(page);
+		const firstBox = first.darkBox;
+		if (!firstBox) throw new Error('The first rectangle was not painted');
+
+		await paintRectangle(page, { x: 295, y: 480 });
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxY ?? -1).toBeGreaterThan(firstBox.maxY);
+
+		const original = await canvasPaint(page);
+		const originalBox = original.darkBox;
+		if (!originalBox || !original.pageBox) throw new Error('Both rectangles must be visible');
+
+		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await page.mouse.click(original.pageBox.x + 350, original.pageBox.y + 480);
+		await page.keyboard.press('Delete');
+
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(firstBox);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(first.dark);
+
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(originalBox);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(original.dark);
+	});
+
 	test('undo removes a drawn rectangle and redo restores its painted bounds', async ({ app, context }) => {
 		await guardHosts(context);
 		const page = await app('/board');
