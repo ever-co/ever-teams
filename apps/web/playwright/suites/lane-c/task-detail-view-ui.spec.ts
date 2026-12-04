@@ -1309,6 +1309,88 @@ test('2 · the description: the rich body as rendered, the link the view hardens
 
 // --------------------------------------------------------------------------- 3. child issues and related issues
 
+test('opening a child issue saves the pending description on its parent', async ({ page, fixture }) => {
+	const parent = fixture.ids.task;
+	const parentPath = '/api/tasks/' + parent;
+	const childPath = '/api/tasks/' + CHILD_ID;
+	const original = 'Prepare the meeting agenda.';
+	const added = 'Attach the revised minutes.';
+	const served = await serveTaskDetail(page, fixture.ids, {
+		...relativesOf(fixture.ids),
+		task: { description: '<p>' + original + '</p>' }
+	});
+	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			[parentPath, childPath].includes(url.pathname) &&
+			request.method() === 'PUT'
+		)
+			writes.push(url.pathname);
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === parentPath,
+		async (route) => {
+			const request = route.request();
+			if (request.method() !== 'PUT') return route.fallback();
+			const body = request.postDataJSON() as { description: string };
+			served.store.task.description = body.description;
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: served.store.task });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(parent));
+	const description = sectionByHeading(page, C.DESCRIPTION);
+	await description.getByText(original, { exact: true }).dblclick();
+	const editor = description.locator('[contenteditable="true"]');
+	await expect(editor).toHaveText(original);
+	await editor.press('Control+End');
+	await editor.press('Enter');
+	await page.keyboard.insertText(added);
+	await expect(editor.getByText(added, { exact: true })).toBeVisible();
+	expect(writes).toEqual([]);
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'PUT' &&
+				new URL(resp.url()).origin === MOCK_API_ORIGIN &&
+				new URL(resp.url()).pathname === parentPath
+		),
+		sectionByHeading(page, C.CHILD_ISSUES).getByRole('link').filter({ hasText: CHILD_TITLE }).click()
+	]);
+	expect(saved.ok()).toBe(true);
+	const body = saved.request().postDataJSON() as { description: string };
+	expect(body.description).toContain(original);
+	expect(body.description).toContain(added);
+	await expect(page).toHaveURL(APP_ORIGIN + taskPage(CHILD_ID));
+	await expect(page.getByRole('heading', { name: CHILD_TITLE, level: 1 })).toBeVisible();
+	await expect(
+		sectionByHeading(page, C.DESCRIPTION).getByText('probe relative description', { exact: true })
+	).toBeVisible();
+	await page.goBack();
+	await expect(page.getByRole('heading', { name: TASK_TITLE, level: 1 })).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.method() === 'GET' &&
+					request.frame() === page.mainFrame() &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === parentPath
+				);
+			})
+		);
+	const [read] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+	const response = await read.response();
+	expect(response?.ok()).toBe(true);
+	expect(await response!.json()).toMatchObject({ id: parent, description: body.description });
+	await expect(description.getByText(original, { exact: true })).toBeVisible();
+	await expect(description.getByText(added, { exact: true })).toBeVisible();
+	expect(writes).toEqual([parentPath]);
+});
+
 test('copying a child issue number from its detail page replaces the parent number on the clipboard', async ({
 	page,
 	context,
