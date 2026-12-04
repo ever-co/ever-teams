@@ -1083,6 +1083,75 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 });
 
 test.describe('lane-c · the page tree on the Docs home (docs-tree.tsx, use-docs-tree.ts:37-67)', () => {
+	test('duplicating a document with its subpages opens the copied tree and preserves the original', async ({
+		page,
+		fixture
+	}) => {
+		const pages = TREE_ROWS(fixture);
+		const parentName = NAMES[PARENT_ID],
+			childName = NAMES[CHILD_ID],
+			copyName = 'Copy of ' + parentName;
+		const rootId = 'copied-handbook',
+			childId = 'copied-chapter';
+		await openDocs(page, fixture, '/docs/' + PARENT_ID, { count: 3, lists: true, single: true, pages });
+		const subpages = page.getByRole('region', { name: 'Sub-pages', exact: true });
+		const childLink = subpages.getByRole('link', { name: childName, exact: true });
+		await expect(childLink).toHaveAttribute('href', '/docs/' + CHILD_ID);
+		const duplicatePath = DOCS_BASE + '/' + PARENT_ID + '/duplicate';
+		const writes: unknown[] = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === duplicatePath,
+			(route) => {
+				if (route.request().method() === 'OPTIONS')
+					return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (route.request().method() !== 'POST') return route.fallback();
+				const body = route.request().postDataJSON();
+				writes.push(body);
+				const copy = pageRow(fixture, rootId, { name: body.name });
+				pages.push(copy);
+				if (body.deep === true) pages.push(pageRow(fixture, childId, { name: childName, parentId: rootId }));
+				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: copy });
+			}
+		);
+		const parentItem = treeItem(page, PARENT_ID);
+		await parentItem.hover();
+		await parentItem.getByRole('button', { name: 'Page actions', exact: true }).click();
+		const detailRead = (id: string) =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					new URL(req.url()).origin === MOCK_API_ORIGIN &&
+					new URL(req.url()).pathname === DOCS_BASE + '/' + id
+			);
+		const rootRead = detailRead(rootId);
+		await page.getByRole('menuitem', { name: 'Duplicate with sub-pages', exact: true }).click();
+		const rootResponse = await (await rootRead).response();
+		expect(rootResponse?.status()).toBe(200);
+		expect(await rootResponse!.json()).toMatchObject({ id: rootId, name: copyName, parentId: null });
+		await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + rootId);
+		await expect(titleField(page).first()).toHaveValue(copyName);
+		await expect(childLink).toHaveAttribute('href', '/docs/' + childId);
+		const childRead = detailRead(childId);
+		await childLink.click();
+		const read = await (await childRead).response();
+		expect(read?.status()).toBe(200);
+		expect(await read!.json()).toMatchObject({ id: childId, parentId: rootId, name: childName });
+		await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + childId);
+		await expect(titleField(page).first()).toHaveValue(childName);
+		const originalRead = detailRead(PARENT_ID);
+		await page.goto(APP_ORIGIN + '/docs/' + PARENT_ID, { waitUntil: 'domcontentloaded' });
+		const originalResponse = await (await originalRead).response();
+		expect(originalResponse?.status()).toBe(200);
+		expect(await originalResponse!.json()).toMatchObject({ id: PARENT_ID, name: parentName, parentId: null });
+		await expect(titleField(page).first()).toHaveValue(parentName);
+		await expect(subpages.getByRole('link')).toHaveCount(1);
+		await expect(childLink).toHaveAttribute('href', '/docs/' + CHILD_ID);
+		expect(writes).toEqual([
+			{ deep: true, name: copyName, organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+		]);
+	});
+
 	test('moving a document under another page keeps its subpage with it after reload', async ({ page, fixture }) => {
 		const pages = TREE_ROWS(fixture);
 		const requests = docsRequestsSeen(page, '/docs');
