@@ -82,15 +82,18 @@ const installProjectApi = async (page: Page, fixture: BootstrapFixture) => {
 	return { putRequests, projects };
 };
 
-test('creating a project with an inline client keeps their association after reload', async ({ page, fixture }) => {
+const contactsPath = '/api/organization-contact';
+const projectsPath = '/api/organization-projects';
+const createdClientId = '8bf12a75-10c4-4af6-93cc-d1a3e6acf037';
+const projectId = 'acbef322-dd29-41e3-9de8-58be71e28c07';
+
+async function installProjectComposerApi(
+	page: Page,
+	fixture: BootstrapFixture,
+	existingClients: Record<string, unknown>[] = []
+) {
 	const { projects } = await installProjectApi(page, fixture);
-	const contactsPath = '/api/organization-contact';
-	const projectsPath = '/api/organization-projects';
-	const clientId = '8bf12a75-10c4-4af6-93cc-d1a3e6acf037';
-	const projectId = 'acbef322-dd29-41e3-9de8-58be71e28c07';
-	const clientName = 'Studio North';
-	const projectName = 'Winter brochure';
-	const clients: Record<string, unknown>[] = [];
+	const clients: Record<string, unknown>[] = [...existingClients];
 	const writes: { path: string; body: Record<string, unknown> }[] = [];
 	const headers = { ...CORS, 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
 	let release = () => {};
@@ -113,7 +116,7 @@ test('creating a project with an inline client keeps their association after rel
 			writes.push({ path, body });
 			if (path === contactsPath) {
 				await held;
-				const client = { ...body, id: clientId };
+				const client = { ...body, id: createdClientId };
 				clients.push(client);
 				return route.fulfill({ status: 201, headers, json: client });
 			}
@@ -122,6 +125,38 @@ test('creating a project with an inline client keeps their association after rel
 			return route.fulfill({ status: 201, headers, json: saved });
 		}
 	);
+	const scopedPost = (path: string) =>
+		page.waitForRequest((request) => request.method() === 'POST' && request.url() === MOCK_ORIGIN + path);
+	return { writes, release, scopedPost };
+}
+
+async function reloadProjectLists(page: Page) {
+	const readList = async (path: string) => {
+		const request = await page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				request.frame() === page.mainFrame() &&
+				url.origin === MOCK_ORIGIN &&
+				url.pathname === path
+			);
+		});
+		const response = await request.response();
+		if (!response) throw new Error(`The reloaded page received no response for ${path}`);
+		expect(response.status()).toBe(200);
+		return (await response.json()).items;
+	};
+	const lists = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() => Promise.all([readList(projectsPath), readList(contactsPath + '/pagination')]));
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	return lists;
+}
+
+test('creating a project with an inline client keeps their association after reload', async ({ page, fixture }) => {
+	const clientName = 'Studio North';
+	const projectName = 'Winter brochure';
+	const { writes, release, scopedPost } = await installProjectComposerApi(page, fixture);
 	await signInAndVisit(page, fixture, '/projects', {
 		scenario: { extraPermissions: ['ORG_CONTACT_ADD', 'ORG_CONTACT_VIEW', 'ORG_PROJECT_ADD'] }
 	});
@@ -133,8 +168,6 @@ test('creating a project with an inline client keeps their association after rel
 	await expect(submit).toBeEnabled();
 	await dialog.getByRole('button', { name: 'Add client', exact: true }).click();
 	await page.getByRole('combobox', { name: 'Search clients', exact: true }).fill(clientName);
-	const scopedPost = (path: string) =>
-		page.waitForRequest((request) => request.method() === 'POST' && request.url() === MOCK_ORIGIN + path);
 	const creating = scopedPost(contactsPath);
 	try {
 		await page.getByRole('button', { name: `Create client “${clientName}”`, exact: true }).click();
@@ -155,7 +188,7 @@ test('creating a project with an inline client keeps their association after rel
 	}
 	const clientResponse = await (await creating).response();
 	expect(clientResponse?.status()).toBe(201);
-	expect(await clientResponse?.json()).toMatchObject({ id: clientId, name: clientName });
+	expect(await clientResponse?.json()).toMatchObject({ id: createdClientId, name: clientName });
 	await expect(
 		dialog.getByRole('button', { name: 'Change client', exact: true }).getByText(clientName, { exact: true })
 	).toBeVisible();
@@ -163,7 +196,7 @@ test('creating a project with an inline client keeps their association after rel
 	const [projectRequest] = await Promise.all([scopedPost(projectsPath), submit.click()]);
 	expect(projectRequest.postDataJSON()).toMatchObject({
 		name: projectName,
-		organizationContactId: clientId,
+		organizationContactId: createdClientId,
 		organizationId: fixture.ids.organizationA,
 		tenantId: fixture.ids.tenantA
 	});
@@ -171,32 +204,92 @@ test('creating a project with an inline client keeps their association after rel
 	await expect(dialog).toBeHidden();
 	const link = main.getByRole('link', { name: projectName, exact: true });
 	await expect(link).toHaveAttribute('href', '/projects/' + projectId);
-	const readList = async (path: string) => {
-		const request = await page.waitForRequest((request) => {
-			const url = new URL(request.url());
-			return (
-				request.method() === 'GET' &&
-				request.frame() === page.mainFrame() &&
-				url.origin === MOCK_ORIGIN &&
-				url.pathname === path
-			);
-		});
-		const response = await request.response();
-		if (!response) throw new Error(`The reloaded page received no response for ${path}`);
-		expect(response.status()).toBe(200);
-		return (await response.json()).items;
-	};
-	const lists = page
-		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
-		.then(() => Promise.all([readList(projectsPath), readList(contactsPath + '/pagination')]));
-	await page.reload({ waitUntil: 'domcontentloaded' });
-	const [savedProjects, savedClients] = await lists;
+	const [savedProjects, savedClients] = await reloadProjectLists(page);
 	expect(savedProjects).toContainEqual(
-		expect.objectContaining({ id: projectId, name: projectName, organizationContactId: clientId })
+		expect.objectContaining({ id: projectId, name: projectName, organizationContactId: createdClientId })
 	);
-	expect(savedClients).toContainEqual(expect.objectContaining({ id: clientId, name: clientName }));
+	expect(savedClients).toContainEqual(expect.objectContaining({ id: createdClientId, name: clientName }));
 	await expect(link).toHaveAttribute('href', '/projects/' + projectId);
 	await expect(main.getByText(clientName, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+	expect(writes.map((write) => write.path)).toEqual([contactsPath, projectsPath]);
+});
+
+test('saving with the client picked while another client is being created keeps the selected client after reload', async ({
+	page,
+	fixture
+}) => {
+	const existing = { id: '036840fd-fcc2-4c1c-899c-8a31821f233f', name: 'Acme West', contactType: 'CLIENT' };
+	const newName = 'Studio North';
+	const projectName = 'Autumn brochure';
+	const { writes, release, scopedPost } = await installProjectComposerApi(page, fixture, [existing]);
+	await signInAndVisit(page, fixture, '/projects', {
+		scenario: { extraPermissions: ['ORG_CONTACT_ADD', 'ORG_CONTACT_VIEW', 'ORG_PROJECT_ADD'] }
+	});
+	const main = page.getByRole('main');
+	await main.getByRole('button', { name: 'Create project', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByRole('textbox', { name: 'Project title', exact: true }).fill(projectName);
+	const submit = dialog.getByRole('button', { name: 'Create project', exact: true });
+	const addClient = dialog.getByRole('button', { name: 'Add client', exact: true });
+	const searchClients = page.getByRole('combobox', { name: 'Search clients', exact: true });
+	await addClient.click();
+	await searchClients.fill(newName);
+	const creating = scopedPost(contactsPath);
+	try {
+		await page.getByRole('button', { name: `Create client “${newName}”`, exact: true }).click();
+		const contactRequest = await creating;
+		expect(contactRequest.postDataJSON()).toMatchObject({
+			name: newName,
+			contactType: 'CLIENT',
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		await expect(submit).toBeDisabled();
+		await addClient.click();
+		await searchClients.fill(existing.name);
+		await page
+			.getByRole('option')
+			.filter({ has: page.getByText(existing.name, { exact: true }) })
+			.click();
+		await expect(
+			dialog.getByRole('button', { name: 'Change client', exact: true }).getByText(existing.name, { exact: true })
+		).toBeVisible();
+		await expect(submit).toBeEnabled();
+
+		// The project commits while the first client's response is still held.
+		const [request] = await Promise.all([scopedPost(projectsPath), submit.click()]);
+		expect(request.postDataJSON()).toMatchObject({
+			name: projectName,
+			organizationContactId: existing.id,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		const response = await request.response();
+		expect(response?.status()).toBe(201);
+		expect(await response?.json()).toMatchObject({ id: projectId, organizationContactId: existing.id });
+		await expect(dialog).toBeHidden();
+	} finally {
+		release();
+	}
+	const late = await (await creating).response();
+	expect(late?.status()).toBe(201);
+	expect(await late?.json()).toMatchObject({ id: createdClientId, name: newName });
+
+	const [projects, clients] = await reloadProjectLists(page);
+	expect(projects).toContainEqual(
+		expect.objectContaining({ id: projectId, name: projectName, organizationContactId: existing.id })
+	);
+	expect(clients).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: existing.id, name: existing.name }),
+			expect.objectContaining({ id: createdClientId, name: newName })
+		])
+	);
+	const link = main.getByRole('link', { name: projectName, exact: true });
+	await expect(link).toHaveAttribute('href', '/projects/' + projectId);
+	const row = link.locator('..');
+	await expect(row.getByText(existing.name, { exact: true }).filter({ visible: true })).toBeVisible();
+	await expect(row.getByText(newName, { exact: true })).toHaveCount(0);
 	expect(writes.map((write) => write.path)).toEqual([contactsPath, projectsPath]);
 });
 
