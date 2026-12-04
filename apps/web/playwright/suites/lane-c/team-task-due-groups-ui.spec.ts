@@ -22,6 +22,47 @@ async function serveTeamTasks(
 	);
 }
 
+test('reversing due date order keeps undated tasks last after reloading the team list', async ({ page, fixture }) => {
+	const tasks = [
+		{ id: '19191919-1111-4111-8111-111111111112', title: 'Late brief', dueDate: '2027-03-12T00:00:00.000Z' },
+		{ id: '19191919-1111-4111-8111-111111111113', title: 'Undated brief', dueDate: null },
+		{ id: fixture.ids.task, title: 'Early brief', dueDate: '2027-03-10T00:00:00.000Z' }
+	];
+
+	await serveTeamTasks(page, fixture, tasks);
+	await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const taskRows = grid.locator('[data-task-id]');
+
+	const assertOrder = async (expected: typeof tasks) => {
+		await expect(taskRows).toHaveCount(expected.length);
+		for (const [index, task] of expected.entries()) {
+			await expect(taskRows.nth(index)).toHaveAttribute('data-task-id', task.id);
+			await expect(taskRows.nth(index)).toContainText(task.title);
+		}
+	};
+
+	await page.getByRole('button', { name: 'Display', exact: true }).click();
+	const ordering = page.getByText('Ordering', { exact: true }).locator('..').getByRole('combobox');
+	await ordering.click();
+	await page.getByRole('option', { name: 'Due date', exact: true }).click();
+	await expect(ordering).toHaveText('Due date');
+
+	const ascending = page.getByRole('button', { name: 'Ascending', exact: true });
+	await expect(ascending).toBeVisible();
+	await assertOrder([tasks[2], tasks[0], tasks[1]]);
+
+	await ascending.click();
+	await expect(page.getByRole('button', { name: 'Descending', exact: true })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await assertOrder([tasks[0], tasks[2], tasks[1]]);
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(grid).toBeVisible();
+	await assertOrder([tasks[0], tasks[2], tasks[1]]);
+});
+
 test('separates done overdue work from open overdue work across scopes', async ({ page, fixture }) => {
 	const yesterday = '2027-01-19T00:00:00.000Z';
 	const tomorrow = '2027-01-21T00:00:00.000Z';
