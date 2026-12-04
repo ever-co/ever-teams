@@ -1,3 +1,4 @@
+import fr from '../../../locales/fr.json';
 import { expect, test } from '../../fixtures';
 import { APP_ORIGIN } from '../../helpers';
 
@@ -130,6 +131,42 @@ test.describe('lane-b · the locale surfaces render, with the direction of their
 			languageCookie?.value,
 			`the visit changed the app's language cookie (it now reads ${JSON.stringify(languageCookie?.value)}); the address locale alone is supposed to render the page`
 		).toBe('en');
+	});
+
+	test('following the French settings link to working hours restores French Preferences on back', async ({ app }) => {
+		const view = await app('/fr/settings/personal/preferences');
+
+		await expect(view.locator('html')).toHaveAttribute('lang', 'fr');
+		const settings = view.getByRole('navigation', { name: fr.common.SETTINGS, exact: true });
+		const workingHoursLink = settings.getByRole('link', {
+			name: fr.settings.entries.workingHours.TITLE,
+			exact: true
+		});
+		await expect(workingHoursLink).toBeVisible();
+
+		await workingHoursLink.click();
+
+		await expect(view).toHaveURL((url) => url.pathname === '/fr/settings/personal/working-hours');
+		const workingHoursLocale = await documentLocale(view);
+		expect(
+			workingHoursLocale.lang,
+			`the French working-hours settings page was served lang="${workingHoursLocale.lang}" instead of fr`
+		).toBe('fr');
+
+		await view.getByRole('button', { name: fr.settings.workingHours.COPY_MONDAY, exact: true }).click();
+		await expect(view.locator('#working-hours [aria-live="polite"]')).toHaveText(
+			fr.settings.workingHours.COPIED_MONDAY
+		);
+		await view.goBack();
+
+		await expect(view).toHaveURL(/\/fr\/settings\/personal\/preferences\/?(?:\?|$)/);
+		await expect(
+			settings.getByRole('link', { name: fr.settings.entries.preferences.TITLE, exact: true })
+		).toHaveAttribute('aria-current', 'page');
+		const backLocale = await documentLocale(view);
+		expect(backLocale.lang, `browser back did not restore French Preferences (lang was "${backLocale.lang}")`).toBe(
+			'fr'
+		);
 	});
 
 	test('the language list this deployment offers is empty, which is why no switcher here can switch', async ({
