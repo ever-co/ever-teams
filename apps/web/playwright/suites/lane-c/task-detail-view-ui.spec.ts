@@ -1283,6 +1283,94 @@ test('3 · child issues and related issues: the rows as printed, where their lin
 
 // --------------------------------------------------------------------------- 4. the Files section
 
+test('correcting a dependency moves only that linked task into Blocks after reload', async ({
+	page,
+	fixture,
+	mock
+}) => {
+	const ids = fixture.ids;
+	await mock.scenario({ manager: false });
+	const seed = relativesOf(ids);
+	const served = await serveTaskDetail(page, ids, seed);
+	const path = '/api/task-linked-issue/' + RELATED_LINK_ID;
+	const writes: Array<{ method: string; path: string; body: Record<string, unknown> | null }> = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			/^\/api\/task-linked-issue(?:\/|$)/.test(url.pathname) &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+		) {
+			writes.push({
+				method: request.method(),
+				path: url.pathname,
+				body: request.postData() ? request.postDataJSON() : null
+			});
+		}
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === path,
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() !== 'PUT') return route.fallback();
+			const change = request.postDataJSON();
+			const target = seed.linkedIssues.find((issue) => issue.id === RELATED_LINK_ID);
+			if (!target || change.id !== target.id) return route.fulfill({ status: 400, headers: CORS_HEADERS });
+			const updated = { ...target, action: change.action };
+			served.store.task.linkedIssues = seed.linkedIssues.map((issue) =>
+				issue.id === target.id ? updated : issue
+			);
+			return route.fulfill({ headers: CORS_HEADERS, json: updated });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const related = sectionByHeading(page, C.RELATED_ISSUES);
+	const group = (name: string) => related.getByRole('heading', { level: 3, name, exact: true }).locator('..');
+	const link = (groupName: string, id: string) => group(groupName).locator(`a[href="/task/${id}"]`);
+	const original = link(C.IS_BLOCKED_BY, RELATED_ID);
+	await expect(original).toContainText(RELATED_TITLE);
+	await expect(link(C.RELATES_TO, RELATED2_ID)).toContainText(RELATED2_TITLE);
+	const row = group(C.IS_BLOCKED_BY)
+		.getByRole('listitem')
+		.filter({ has: page.locator(`a[href="/task/${RELATED_ID}"]`) });
+	await row.hover();
+	await row.getByRole('button', { name: 'Change the relation', exact: true }).click();
+	const option = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(C.BLOCKS, { exact: true }) });
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + path
+		),
+		option.click()
+	]);
+	expect(saved.ok()).toBe(true);
+	await expect(link(C.BLOCKS, RELATED_ID)).toContainText(RELATED_TITLE);
+	await expect
+		.poll(() => writes)
+		.toEqual([
+			{
+				method: 'PUT',
+				path,
+				body: expect.objectContaining({
+					id: RELATED_LINK_ID,
+					taskFromId: RELATED_ID,
+					taskToId: ids.task,
+					action: 2
+				})
+			}
+		]);
+
+	await page.reload();
+	await expect(link(C.BLOCKS, RELATED_ID)).toContainText(RELATED_TITLE);
+	await expect(link(C.RELATES_TO, RELATED2_ID)).toContainText(RELATED2_TITLE);
+	await expect(related.getByRole('heading', { name: C.IS_BLOCKED_BY, exact: true })).toHaveCount(0);
+	await expect(related.getByRole('link')).toHaveCount(2);
+	expect(writes).toHaveLength(1);
+});
+
 test('4 · the Files section: each row as printed, that no row is a link, its read before and after the section comes into view, the empty copy, and a refused read', async ({
 	page,
 	fixture,
