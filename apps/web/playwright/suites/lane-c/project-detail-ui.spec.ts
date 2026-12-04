@@ -1,4 +1,4 @@
-// cspell:ignore projectdetail Projectopen
+// cspell:ignore projectdetail Projectopen filechooser
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -380,6 +380,7 @@ type ServedScript = {
 	reportRows?: Array<Record<string, unknown>>;
 	links?: ServedLink[];
 	docsPages?: Array<Record<string, unknown>>;
+	uploadedFiles?: ServedLink['document'][];
 	rates?: ServedRates;
 	/** A status the `GET …/rates` read answers instead of the rates row. */
 	ratesRefusal?: number;
@@ -605,14 +606,16 @@ async function serveProject(
 				entity: String(body.entity),
 				entityId: String(body.entityId),
 				createdAt: dayIso(0),
-				document: docsPage
-					? {
-							id: documentId,
-							name: String(docsPage.name),
-							kind: 'PAGE',
-							updatedAt: String(docsPage.updatedAt)
-						}
-					: { id: documentId, name: 'Attached page', kind: 'PAGE' }
+				document:
+					script.uploadedFiles?.find((file) => file.id === documentId) ??
+					(docsPage
+						? {
+								id: documentId,
+								name: String(docsPage.name),
+								kind: 'PAGE',
+								updatedAt: String(docsPage.updatedAt)
+							}
+						: { id: documentId, name: 'Attached page', kind: 'PAGE' })
 			};
 			store.links = [...store.links, link];
 			return answer(201, link);
@@ -2193,5 +2196,112 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		await expect(editor).toHaveCount(0);
 		await expect(section.getByText('Probe description', { exact: true })).toBeVisible();
 		expect(harness.writesAfter(beforeEdit)).toEqual([]);
+	});
+
+	test('attaching a file to a project keeps its bytes available after reload', async ({ page, context, fixture }) => {
+		const { ids, names } = fixture;
+		const filename = 'review-notes.txt';
+		const contents = 'Release checklist\nConfirm team sign-off.\n';
+		const docId = uuidOf('0000000000e5');
+		const documents: ServedLink['document'][] = [];
+		const project = await serveProject(page, ids, names, { uploadedFiles: documents });
+		const uploadPath = DOCS_DOCUMENTS_ROUTE + '/upload';
+		const downloadPath = DOCS_DOCUMENTS_ROUTE + '/' + docId + '/download';
+		const fileUrl = APP_ORIGIN + '/files/' + docId + '/' + filename;
+		const forms: FormData[] = [];
+		let bytes = Buffer.alloc(0);
+		const downloads: string[] = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [uploadPath, downloadPath].includes(url.pathname),
+			async (route) => {
+				const req = route.request();
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() === 'GET' && new URL(req.url()).pathname === downloadPath) {
+					downloads.push(req.url());
+					return route.fulfill({ headers: CORS_HEADERS, json: { url: fileUrl } });
+				}
+				if (req.method() !== 'POST' || new URL(req.url()).pathname !== uploadPath) return route.fallback();
+				const data = req.postDataBuffer();
+				if (!data) throw Error('Missing multipart body');
+				const form = await new Response(new Uint8Array(data), {
+					headers: { 'content-type': req.headers()['content-type'] }
+				}).formData();
+				forms.push(form);
+				const file = form.get('files');
+				if (!file || typeof file === 'string') throw Error('Expected file in multipart upload');
+				bytes = Buffer.from(await file.arrayBuffer());
+				const document = {
+					id: docId,
+					kind: 'FILE' as const,
+					name: file.name,
+					mimeType: file.type,
+					fileSize: file.size
+				};
+				documents.push(document);
+				return route.fulfill({
+					status: 201,
+					headers: CORS_HEADERS,
+					json: { results: [{ document }], rejected: [] }
+				});
+			}
+		);
+		await context.route(fileUrl, (route) =>
+			route.fulfill({ contentType: 'text/plain; charset=utf-8', body: bytes })
+		);
+		await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+		const files = page.getByRole('region', { name: FILES.TITLE, exact: true });
+		const choose = page.waitForEvent('filechooser');
+		await files.getByRole('button', { name: FILES.ATTACH, exact: true }).click();
+		await (await choose).setFiles({ name: filename, mimeType: 'text/plain', buffer: Buffer.from(contents) });
+		const fileButton = files.getByTitle(fill(FILES.OPEN, { name: filename }), { exact: true });
+		await expect(fileButton).toBeVisible();
+		expect(forms).toHaveLength(1);
+		expect([...forms[0].keys()].sort()).toEqual(['files', 'organizationId', 'tenantId']);
+		expect(forms[0].get('tenantId')).toBe(ids.tenantA);
+		expect(forms[0].get('organizationId')).toBe(ids.organizationA);
+		expect(bytes.toString('utf8')).toBe(contents);
+		const linkBody = {
+			documentId: docId,
+			entity: 'OrganizationProject',
+			entityId: ids.project,
+			tenantId: ids.tenantA,
+			organizationId: ids.organizationA
+		};
+		expect(project.bodyOf('POST', DOCS_LINKS_ROUTE)).toEqual(linkBody);
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === DOCS_LINKS_ROUTE &&
+						url.searchParams.get('entityId') === ids.project &&
+						url.searchParams.get('entity') === 'OrganizationProject' &&
+						url.searchParams.get('organizationId') === ids.organizationA
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await files.scrollIntoViewIfNeeded();
+		const response = await (await fresh).response();
+		expect(response?.status()).toBe(200);
+		expect((await response!.json()).items).toEqual([
+			expect.objectContaining({
+				documentId: docId,
+				entityId: ids.project,
+				document: expect.objectContaining({ name: filename, kind: 'FILE' })
+			})
+		]);
+		const opened = page.waitForEvent('popup');
+		await fileButton.click();
+		const popup = await opened;
+		await expect(popup).toHaveURL(fileUrl);
+		await expect(popup.locator('pre')).toHaveText(contents);
+		expect(downloads).toHaveLength(1);
+		expect(forms).toHaveLength(1);
+		expect(project.writesAfter(0)).toEqual(['POST ' + DOCS_LINKS_ROUTE]);
 	});
 });
