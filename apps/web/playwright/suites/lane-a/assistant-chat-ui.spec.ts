@@ -444,6 +444,54 @@ const DEFAULT_MODEL_TOGETHER = 'meta-llama/Llama-3.3-70B-Instruct-Turbo';
 
 const userNameOf = (fixture: { names: Record<string, string> }) => fixture.names.user.split(' ')[0];
 
+test.describe('Touch-screen Ever SI navigation', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+	test('sidebar Ever SI sheet, close, full page, and browser back', async ({ page, fixture }) => {
+		const chat = await serveChat(page);
+		const tasksUrl = APP_ORIGIN + '/team/tasks';
+
+		await signInAndVisit(page, fixture, '/team/tasks', { scenario: { manager: false } });
+
+		const sidebarTrigger = page.getByRole('button', { name: 'Show or hide the sidebar' });
+		const sidebarSheet = page.locator('[data-sidebar="sidebar"][data-mobile="true"]');
+		const everSiNavItem = sidebarSheet.getByRole('button', { name: 'Ever SI' });
+		const everSiSheet = page.getByRole('dialog', { name: 'Ever SI' });
+
+		await sidebarTrigger.tap();
+		await expect(sidebarSheet).toBeVisible();
+
+		await everSiNavItem.tap();
+		await expect(sidebarSheet).toBeHidden();
+		await expect(everSiSheet).toBeVisible();
+
+		await everSiSheet.getByRole('button', { name: 'Close Ever SI' }).tap();
+		await expect(page).toHaveURL(tasksUrl);
+		await expect(sidebarTrigger).toBeVisible();
+		await expect(everSiSheet).toBeHidden();
+
+		await sidebarTrigger.tap();
+		await expect(sidebarSheet).toBeVisible();
+		await everSiNavItem.tap();
+		await expect(everSiSheet).toBeVisible();
+
+		await everSiSheet.getByRole('link', { name: 'Open full page' }).tap();
+		await expect(page).toHaveURL(APP_ORIGIN + '/assistant', { timeout: 60_000 });
+		await expect(page.getByLabel(V.COMPOSER_LABEL, { exact: true })).toBeVisible();
+		await expect(everSiSheet).toBeHidden();
+		await expect(sidebarSheet).toBeHidden();
+
+		await page.goBack();
+		await expect(page).toHaveURL(tasksUrl);
+		await expect(everSiSheet).toBeHidden();
+		await expect(sidebarSheet).toBeHidden();
+
+		await sidebarTrigger.tap();
+		await expect(everSiNavItem).toBeVisible();
+		expect(chat.calls).toHaveLength(0);
+	});
+});
+
 test.describe('assistant chat UI (/assistant, lane-a)', () => {
 	test('1. signed in with no configuration: the page exactly as printed, and nothing sent', async ({
 		page,
