@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page, type BootstrapFixture } from '../../fixtures';
 import { signInAndVisit } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
@@ -112,6 +113,76 @@ async function serveInvoices(page: Page, fixture: BootstrapFixture, invoices: ty
 
 	return calls;
 }
+
+test.describe('Invoice ledger on a phone', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+	test('downloads the selected invoice from its row menu on a phone', async ({ page, fixture }) => {
+		const other = { ...futureOpen, status: 'VOID' };
+		const downloadPath = '/api/invoices/download/' + overdue.id;
+		// One-page PDF headed “Invoice 900 copy.”
+		const pdf = Buffer.from(
+			'JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9Db3VudCAxIC9LaWRzIFszIDAgUl0gPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAxODAgODBdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDQgMCBSID4+ID4+IC9Db250ZW50cyA1IDAgUiA+PgplbmRvYmoKNCAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCjUgMCBvYmoKPDwgL0xlbmd0aCA0OCA+PgpzdHJlYW0KQlQgL0YxIDEyIFRmIDEyIDYwIFRkIChJbnZvaWNlIDkwMCBjb3B5LikgVGogRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDAgMDAwMDAgbiAKMDAwMDAwMDMxMCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjQwNwolJUVPRgo=',
+			'base64'
+		);
+		const reads: string[] = [];
+		const writes: string[] = [];
+		page.on('request', (req) => {
+			const url = new URL(req.url());
+			if (url.origin !== MOCK_ORIGIN || !url.pathname.startsWith('/api/invoices/')) return;
+			if (req.method() === 'GET' && url.pathname.startsWith('/api/invoices/download/')) reads.push(url.pathname);
+			if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method()))
+				writes.push(req.method() + ' ' + url.pathname);
+		});
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === downloadPath,
+			async (route) => {
+				const headers = {
+					'Access-Control-Allow-Origin': APP_ORIGIN,
+					'Access-Control-Allow-Credentials': 'true',
+					'Access-Control-Allow-Methods': 'GET, OPTIONS',
+					'Access-Control-Allow-Headers':
+						'authorization,content-type,tenant-id,organization-id,organization-team-id'
+				};
+				if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+				if (route.request().method() !== 'GET') return route.fallback();
+				return route.fulfill({ status: 200, headers, contentType: 'application/pdf', body: pdf });
+			}
+		);
+		await serveInvoices(page, fixture, [overdue, other]);
+		await signInAndVisit(page, fixture, '/invoices', {
+			scenario: { extraPermissions: ['INVOICES_VIEW', 'INVOICES_EDIT'] }
+		});
+		const row = (id: string) =>
+			page.getByRole('listitem').filter({ has: page.locator(`a[href="/invoices/${id}"]`) });
+		const selected = row(overdue.id);
+		const sibling = row(other.id);
+		const direct = sibling.getByRole('button', {
+			name: 'Download invoice ' + other.invoiceNumber + ' as a PDF',
+			exact: true
+		});
+		await expect(direct).toBeVisible();
+		await expect(sibling.getByRole('button')).toHaveCount(1);
+		await expect(selected.getByRole('button')).toHaveCount(1);
+		await selected.getByRole('button', { name: 'Actions for invoice ' + overdue.invoiceNumber, exact: true }).tap();
+		const item = page.getByRole('menuitem', { name: 'Download PDF', exact: true });
+		const [download, response] = await Promise.all([
+			page.waitForEvent('download'),
+			page.waitForResponse((res) => res.request().method() === 'GET' && res.url() === MOCK_ORIGIN + downloadPath),
+			item.tap()
+		]);
+		expect(response.status()).toBe(200);
+		expect(response.headers()['content-type']).toContain('application/pdf');
+		expect(download.suggestedFilename()).toBe('invoice-' + overdue.invoiceNumber + '.pdf');
+		const path = await download.path();
+		if (!path) throw new Error('The downloaded invoice has no local file');
+		expect(await readFile(path)).toEqual(pdf);
+		expect(reads).toEqual([downloadPath]);
+		expect(writes).toEqual([]);
+		await expect(page).toHaveURL(APP_ORIGIN + '/invoices');
+		await expect(selected).toBeVisible();
+		await expect(direct).toBeVisible();
+	});
+});
 
 test.describe('an invoice ledger viewed outside the workspace time zone', () => {
 	test.use({ timezoneId: 'Europe/Madrid' });
