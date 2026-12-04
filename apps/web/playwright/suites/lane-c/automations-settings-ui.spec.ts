@@ -262,6 +262,8 @@ type ServedRule = {
 type Refusal = { status: number; message?: string; delayMs?: number };
 
 type ServedScript = {
+	holdUpdateReply?: Promise<void>;
+	holdList?: Promise<void>;
 	rules?: ServedRule[];
 	templates?: unknown[];
 	runs?: unknown[];
@@ -338,6 +340,7 @@ async function serveAutomations(page: Page, initial: ServedScript): Promise<Auto
 		}
 		if (url.pathname === ROUTE && method === 'GET') {
 			if (initial.listRefusal) return answerRefusal(initial.listRefusal);
+			if (initial.holdList) await initial.holdList;
 			return answer(200, store.rules);
 		}
 		if (url.pathname === ROUTE && method === 'POST') {
@@ -381,10 +384,9 @@ async function serveAutomations(page: Page, initial: ServedScript): Promise<Auto
 			store.rules = store.rules.map((rule) =>
 				rule.id === id ? { ...rule, ...JSON.parse(String(request.postData())) } : rule
 			);
-			return answer(
-				200,
-				store.rules.find((rule) => rule.id === id)
-			);
+			const updated = store.rules.find((rule) => rule.id === id);
+			if (initial.holdUpdateReply) await initial.holdUpdateReply;
+			return answer(200, updated);
 		}
 		if (id && method === 'DELETE') {
 			if (initial.removeRefusal) return answerRefusal(initial.removeRefusal);
@@ -1344,6 +1346,96 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 
 		report('switch-accepted', { calls: served.shapes(), switches: await switchStates(page) });
+	});
+
+	test('moving a rule twice keeps its new position when an earlier switch change finishes', async ({
+		page,
+		fixture
+	}) => {
+		await turnAutomationsOnHere(page);
+		const first = ruleOf('bbbb0000-0000-4000-8000-000000000070', 'First rule', { position: 0 });
+		const middle = ruleOf('bbbb0000-0000-4000-8000-000000000071', 'Middle rule', { position: 1 });
+		const last = ruleOf('bbbb0000-0000-4000-8000-000000000072', 'Last rule', { position: 2 });
+		const script: ServedScript = { templates: [], rules: [first, middle, last] };
+		const served = await serveAutomations(page, script);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect.poll(() => ruleNames(page)).toEqual([first.name, middle.name, last.name]);
+		let releaseUpdate!: () => void;
+		let releaseList!: () => void;
+		script.holdUpdateReply = new Promise<void>((resolve) => {
+			releaseUpdate = resolve;
+		});
+		const listGate = new Promise<void>((resolve) => {
+			releaseList = resolve;
+		});
+		const updatePath = served.pathOf(last.id);
+		const putResponse = (path: string) =>
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return response.request().method() === 'PUT' && url.origin === MOCK_API_ORIGIN && url.pathname === path;
+			});
+		const switchName = (name: string) => filled('SWITCH_ARIA', { name });
+		const lastSwitch = page.getByRole('switch', { name: switchName(last.name), exact: true });
+		const scope = { organizationId: organizationIdOf(fixture), tenantId: tenantIdOf(fixture) };
+		const assertOrder = async () => {
+			await expect.poll(() => ruleNames(page)).toEqual([last.name, first.name, middle.name]);
+			await expect
+				.poll(() => switchStates(page))
+				.toEqual(
+					[last, first, middle].map((rule) => ({
+						label: switchName(rule.name),
+						checked: String(rule.id !== last.id)
+					}))
+				);
+		};
+		try {
+			await lastSwitch.click();
+			await expect(lastSwitch).not.toBeChecked();
+			await expect.poll(() => served.countOf('PUT', updatePath)).toBe(1);
+			const moveUp = rowButton(page, T.MOVE_UP, last.name);
+			for (const ids of [
+				[first.id, last.id, middle.id],
+				[last.id, first.id, middle.id]
+			]) {
+				const [moved] = await Promise.all([putResponse(ORDER_ROUTE), moveUp.click()]);
+				expect(moved.ok()).toBe(true);
+				expect(moved.request().postDataJSON()).toEqual({ ...scope, ids });
+			}
+			await assertOrder();
+			script.holdList = listGate;
+			const reconciliation = page.waitForRequest(
+				(request) => request.method() === 'GET' && request.url().split('?')[0] === MOCK_API_ORIGIN + ROUTE
+			);
+			const update = putResponse(updatePath);
+			releaseUpdate();
+			const [saved, read] = await Promise.all([update, reconciliation]);
+			expect(saved.ok()).toBe(true);
+			expect(saved.request().postDataJSON()).toEqual({ ...scope, isEnabled: false });
+			expect(await saved.json()).toMatchObject({ id: last.id, position: 2, isEnabled: false });
+			await page.evaluate(
+				() =>
+					new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+			);
+			await assertOrder();
+			releaseList();
+			const reconciled = await read.response();
+			expect(reconciled?.ok()).toBe(true);
+			expect(await reconciled!.json()).toEqual(
+				[last, first, middle].map((rule, position) =>
+					expect.objectContaining({ id: rule.id, position, isEnabled: rule.id !== last.id })
+				)
+			);
+			await page.reload({ waitUntil: 'domcontentloaded' });
+			await assertOrder();
+			expect(served.calls.filter((call) => call.method === 'PUT').map((call) => call.path)).toEqual([
+				updatePath,
+				ORDER_ROUTE,
+				ORDER_ROUTE
+			]);
+		} finally {
+			releaseUpdate();
+			releaseList();
+		}
 	});
 
 	// ---------------------------------------------------------------- 11. reorder
