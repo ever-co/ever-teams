@@ -1678,6 +1678,70 @@ test('10. Resend: the write it sends, the re-read that follows it, and what it s
 	expect(consoleFindings(shield), `console: ${JSON.stringify(shield.consoleErrors())}`).toEqual([]);
 });
 
+test('revoking a visible invitation brings the next waiting member into the collapsed list', async ({
+	page,
+	app,
+	fixture
+}) => {
+	const h = await serveEdges(page, fixture, { invitations: servedInvitations(fixture.ids) });
+	await app(MEMBERS_PATH, { scenario: TEAM_MANAGER });
+	await expect(membersSection(page).locator('li')).toHaveCount(PEOPLE.length, { timeout: 45_000 });
+
+	const dialog = await openInviteDialog(page);
+	await expect(pendingRows(dialog)).toHaveCount(4, { timeout: 30_000 });
+	await expect(pendingCount(dialog)).toHaveText('5', { timeout: 30_000 });
+	await expect(showMoreButton(dialog, 1)).toBeVisible({ timeout: 30_000 });
+
+	const [first, second, third, fourth, fifth] = h.invitations();
+	if (!first || !second || !third || !fourth || !fifth) {
+		throw new Error('this test needs five served invitations');
+	}
+
+	await expect(pendingRows(dialog).nth(0)).toContainText(first.email, { timeout: 30_000 });
+	await expect(pendingRows(dialog).filter({ hasText: fifth.email })).toHaveCount(0);
+	await revokeButton(dialog, first.email).click({ timeout: 15_000 });
+	await expect(revokeConfirm(dialog)).toBeVisible({ timeout: 10_000 });
+	const mark = h.calls.length;
+	await revokeConfirm(dialog).click({ timeout: 15_000 });
+	await h.callAfter(mark, 'DELETE', `/api/invite/${first.id}`);
+	await expect
+		.poll(
+			() => h.calls.filter((call) => call.method === 'DELETE' && call.path === `/api/invite/${first.id}`).length
+		)
+		.toBe(1);
+
+	await expect(pendingRows(dialog)).toHaveCount(4, { timeout: 30_000 });
+	await expect(pendingCount(dialog)).toHaveText('4', { timeout: 30_000 });
+	await expect(showMoreButton(dialog, 1)).toHaveCount(0);
+	await expect(pendingRows(dialog).filter({ hasText: first.email })).toHaveCount(0, { timeout: 30_000 });
+	const remaining = [second.email, third.email, fourth.email, fifth.email];
+	await expect(pendingRows(dialog)).toContainText(remaining);
+	await page.reload({ waitUntil: 'commit' });
+	const [read, reopened] = await Promise.all([
+		page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.frame() === page.mainFrame() &&
+				request.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === '/api/invite' &&
+				url.searchParams.get('where[status]') === 'INVITED'
+			);
+		}),
+		openInviteDialog(page)
+	]);
+	const response = await read.response();
+	if (!response) throw new Error('The invitations read finished without a response');
+	expect(response.status()).toBe(200);
+	const list = (await response.json()) as { items: { email: string }[] };
+	expect(list.items.map((item) => item.email)).toEqual(remaining);
+	await expect(pendingRows(reopened)).toHaveCount(4, { timeout: 30_000 });
+	await expect(pendingCount(reopened)).toHaveText('4', { timeout: 30_000 });
+	await expect(showMoreButton(reopened, 1)).toHaveCount(0);
+	await expect(pendingRows(reopened)).toContainText(remaining);
+	expect(h.calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([`/api/invite/${first.id}`]);
+});
+
 test('11. Revoke: its confirmation, the write, the invitation gone after the re-read; Cancel sends nothing', async ({
 	page,
 	app,
