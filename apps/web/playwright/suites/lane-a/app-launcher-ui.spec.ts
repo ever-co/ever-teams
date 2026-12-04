@@ -2,6 +2,58 @@ import { expect, test } from '../../fixtures';
 import { overrideRuntimeEnv } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
+test('replacing the sixth launcher pin keeps the new app pinned after reload', async ({ app, page }) => {
+	const ids = ['platform', 'works', 'teams', 'gauzy', 'rec', 'traduora', 'demand'];
+	await overrideRuntimeEnv(page, {
+		NEXT_PUBLIC_EVER_APP_LINKS: ids.map((id) => `${id}=${MOCK_ORIGIN}/${id}`).join(',')
+	});
+	await app('/', { scenario: { manager: false } });
+
+	const launcher = page.getByRole('button', { name: 'App Launcher', exact: true });
+	const menu = page.getByRole('menu', { name: 'App Launcher', exact: true });
+	const manageLink = menu.getByRole('menuitem', { name: 'Manage apps', exact: true });
+	const settings = page.locator('#manage-apps');
+	const ever = settings.getByRole('list', { name: 'Ever apps', exact: true });
+	const pinned = settings.getByRole('list', { name: 'Pinned', exact: true });
+	const pin = (name: string) => ({ name: `Pin ${name}`, exact: true });
+
+	const builtins = ['Ever Platform', 'Ever Works', 'Ever Teams', 'Ever Gauzy', 'Ever Rec', 'Ever Traduora'];
+	const demand = 'Ever Demand';
+	const swappedOut = 'Ever Traduora';
+
+	await launcher.click();
+	await manageLink.click();
+
+	for (const name of builtins) {
+		await ever.getByRole('checkbox', pin(name)).click();
+		await expect(pinned.getByRole('checkbox', pin(name))).toBeChecked();
+	}
+
+	await expect(ever.getByRole('checkbox', pin(demand))).toBeDisabled();
+
+	await pinned.getByRole('checkbox', pin(swappedOut)).click();
+	await expect(pinned.getByRole('checkbox', pin(swappedOut))).toHaveCount(0);
+	await expect(ever.getByRole('checkbox', pin(demand))).toBeEnabled();
+	await ever.getByRole('checkbox', pin(demand)).click();
+	await expect(pinned.getByRole('checkbox', pin(demand))).toBeChecked();
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await launcher.click();
+	await expect(manageLink).toBeVisible();
+
+	const pinnedMenu = menu.getByRole('group', { name: 'Pinned', exact: true });
+	await expect(pinnedMenu.getByRole('menuitem')).toHaveCount(6);
+	for (const name of [...builtins.slice(0, -1), demand]) {
+		await expect(pinnedMenu.getByText(name, { exact: true })).toBeVisible();
+	}
+	await expect(pinnedMenu.getByText(swappedOut, { exact: true })).toHaveCount(0);
+
+	await manageLink.click();
+	await expect(pinned.getByRole('checkbox', pin(demand))).toBeChecked();
+	await expect(pinned.getByRole('checkbox', pin(swappedOut))).toHaveCount(0);
+	await expect(ever.getByRole('checkbox', pin(swappedOut))).not.toBeChecked();
+});
+
 test('moving a pinned launcher shortcut', async ({ app, page }) => {
 	await overrideRuntimeEnv(page, { NEXT_PUBLIC_EVER_APP_LINKS: 'gauzy=' + MOCK_ORIGIN });
 	await app('/', { scenario: { manager: false } });
