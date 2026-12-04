@@ -1642,4 +1642,52 @@ test.describe('lane-a · Reports › Project budget: what the page shows and sen
 		await expectCostProject(projectsMeta(1));
 		expect(filterParamsOf(calls)).toEqual([]);
 	});
+
+	test('following a project budget link preserves the saved project filter', async ({ page, fixture }) => {
+		const calls = await openReport(page, fixture, { rows: REPORT_ROWS }, { listed: listedProjects(fixture) });
+		const near = { id: 'pb-near-hours', risk: B.RISK_NEAR, amount: left('0h 30m') };
+		const linked = { id: 'pb-over-hours', risk: B.RISK_OVER, amount: over('3h 45m') };
+		const nameOf = (project: typeof near) => 'Row ' + project.id;
+		const expectSelection = async (selected: typeof near, excluded: typeof near) => {
+			await expect(metaLine(page)).toHaveText(projectsMeta(1));
+			await expect(page.getByRole('button', { name: removeChip(nameOf(selected)), exact: true })).toBeVisible();
+			await expect(page.getByRole('button', { name: removeChip(nameOf(excluded)), exact: true })).toHaveCount(0);
+			const card = laneCards(page, selected.risk);
+			await expect(card).toHaveCount(1);
+			await expect(card).toContainText(nameOf(selected));
+			await expect(card).toContainText(selected.amount);
+			await expect(laneCards(page, excluded.risk)).toHaveCount(0);
+		};
+		const visit = async (path: string) => {
+			const fresh = page
+				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+				.then(() =>
+					page.waitForRequest((req) => {
+						const url = new URL(req.url());
+						return (
+							req.frame() === page.mainFrame() &&
+							req.method() === 'GET' &&
+							url.origin === MOCK_API_ORIGIN &&
+							url.pathname === REPORT_PATH &&
+							url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+							url.searchParams.get('tenantId') === fixture.ids.tenantA
+						);
+					})
+				);
+			await page.goto(APP_ORIGIN + path, { waitUntil: 'domcontentloaded' });
+			const response = await (await fresh).response();
+			expect(response?.status()).toBe(200);
+		};
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: B.FILTER_PROJECTS, exact: true }).click();
+		await menuOption(page, nameOf(near)).click();
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
+		await expectSelection(near, linked);
+		await visit(PAGE_PATH + '?project=' + linked.id);
+		await expectSelection(linked, near);
+		await visit(PAGE_PATH);
+		await expectSelection(near, linked);
+		expect(filterParamsOf(calls)).toEqual([]);
+	});
 });
