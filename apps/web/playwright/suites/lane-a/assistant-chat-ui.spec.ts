@@ -771,6 +771,45 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('resizing the assistant with the keyboard remembers its width until reset', async ({ page, fixture }) => {
+		await page.setViewportSize({ width: 1440, height: 900 });
+		const chat = await serveChat(page);
+		await signInAndVisit(page, fixture, '/team/tasks');
+		const taskGrid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+		await expect(taskGrid.locator(`[data-task-id="${fixture.ids.task}"]`)).toContainText(fixture.names.task);
+		await page.getByRole('button', { name: 'Open Ever SI', exact: true }).click();
+		const panel = page.getByRole('complementary', { name: 'Ever SI', exact: true });
+		const grip = page.getByRole('separator', { name: 'Resize Ever SI', exact: true });
+		const panelWidth = async () => (await panel.boundingBox())?.width;
+		await expect(panel).toBeVisible();
+		await grip.focus();
+		await expect(grip).toBeFocused();
+		await page.keyboard.press('Home');
+		await expect.poll(panelWidth).toBe(320);
+
+		await page.keyboard.press('Shift+ArrowRight');
+		await expect.poll(panelWidth).toBe(384);
+
+		await page.keyboard.press('End');
+		await expect.poll(panelWidth).toBe(640);
+
+		await page.keyboard.press('ArrowRight');
+		await expect.poll(panelWidth).toBe(640);
+
+		await expect(taskGrid).toBeVisible();
+
+		await page.keyboard.press('ArrowLeft');
+		await expect.poll(panelWidth).toBe(624);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(panel).toBeVisible();
+		await expect.poll(panelWidth).toBe(624);
+		await grip.dblclick();
+		await expect.poll(panelWidth).toBe(384);
+		await expect(taskGrid.locator(`[data-task-id="${fixture.ids.task}"]`)).toContainText(fixture.names.task);
+		expect(chat.calls).toHaveLength(0);
+	});
+
 	test('an unsent Ever SI draft follows the member from the panel to the full page and back', async ({
 		page,
 		fixture
