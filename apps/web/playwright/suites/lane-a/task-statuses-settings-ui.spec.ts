@@ -1878,6 +1878,41 @@ test('a person who may not write: the hint, no write control, and every row acti
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('changing only a task status color keeps its name and group after reload', async ({ page, fixture }) => {
+	const { api, statuses } = await openStatusesPage(page, fixture);
+	const id = statuses.signed.id;
+	const path = `${STATUSES_ROUTE}/${id}`;
+	const sibling = statuses.blocked;
+	const initialOrder = await orderOf(page);
+	await expect(iconOf(page, id)).toHaveAttribute('style', glyphStyle('#22c55e'));
+	await openEditorOf(page, id);
+	await editorOf(page).locator('button[aria-label="#EC4899"]').click();
+	const [response] = await Promise.all([
+		page.waitForResponse(
+			(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + path
+		),
+		saveButtonOf(page).click()
+	]);
+	expect(response.ok()).toBe(true);
+	await expect(iconOf(page, id)).toHaveAttribute('style', glyphStyle('#EC4899'));
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(iconOf(page, id)).toHaveAttribute('style', glyphStyle('#EC4899'));
+	await expect.poll(() => orderOf(page)).toEqual(initialOrder);
+	await expect(iconOf(page, sibling.id)).toHaveAttribute('style', glyphStyle('#ef4444'));
+	expect(api.writes()).toEqual([
+		expect.objectContaining({
+			method: 'PUT',
+			path,
+			body: expect.objectContaining({
+				name: statuses.signed.name,
+				color: '#EC4899',
+				tenantId: fixture.ids.tenantA,
+				organizationId: fixture.ids.organizationA
+			})
+		})
+	]);
+});
+
 test('a refused status rename can be corrected in the same editor and read back after reload', async ({
 	page,
 	fixture,
