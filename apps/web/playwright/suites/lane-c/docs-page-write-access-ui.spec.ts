@@ -390,7 +390,7 @@ async function openAutosavedDocument(page: Page, fixture: BootstrapFixture) {
 					contentJson: body.contentJson,
 					contentHtml: body.contentHtml,
 					version: Number(stored.version) + 1,
-					updatedAt: '2026-01-05T09:00:01.000Z'
+					updatedAt: new Date(Date.parse(String(stored.updatedAt)) + 1000).toISOString()
 				};
 				return route.fulfill({ status: 200, headers: CORS_HEADERS, json: stored });
 			}
@@ -686,6 +686,53 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 		const file = await download.path();
 		if (!file) throw new Error('The PDF download has no local file');
 		expect(readFileSync(file)).toEqual(pdf);
+	});
+
+	test('undoing an autosaved paragraph edit restores the original text after reload', async ({ page, fixture }) => {
+		const { documentUrl, contentUrl, initialPage, editor, saves } = await openAutosavedDocument(page, fixture);
+		const paragraph = (text: string) =>
+			expect.objectContaining({
+				type: 'paragraph',
+				attrs: expect.objectContaining({ blockId: BLOCK_PARAGRAPH }),
+				content: [{ type: 'text', text }]
+			});
+		const contentSave = () =>
+			page.waitForResponse(
+				(r) =>
+					r.request().method() === 'PUT' && new URL(r.url()).origin + new URL(r.url()).pathname === contentUrl
+			);
+		const updated = TEXT.paragraph + ' More.';
+		await editor.getByText(TEXT.paragraph, { exact: true }).click();
+		await page.keyboard.press('End');
+		const [first] = await Promise.all([contentSave(), page.keyboard.insertText(' More.')]);
+		expect(first.ok()).toBe(true);
+		const firstPage = await first.json();
+		expect(firstPage.version).toBe(2);
+		expect(firstPage.contentJson.content).toContainEqual(paragraph(updated));
+		await expect(blockAnchor(page, BLOCK_PARAGRAPH)).toHaveText(updated);
+		await expect(page.getByRole('status').getByText(EN_DOCS.SAVED, { exact: true })).toBeVisible();
+		const [undo] = await Promise.all([contentSave(), page.keyboard.press('Control+z')]);
+		expect(undo.ok()).toBe(true);
+		const undone = await undo.json();
+		expect(undone.version).toBe(3);
+		expect(undone.contentJson.content).toContainEqual(paragraph(TEXT.paragraph));
+		const [reloaded] = await Promise.all([
+			page.waitForResponse(
+				(r) =>
+					r.request().method() === 'GET' &&
+					new URL(r.url()).origin + new URL(r.url()).pathname === documentUrl
+			),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		expect(reloaded.ok()).toBe(true);
+		expect(await reloaded.json()).toMatchObject({
+			version: 3,
+			updatedAt: undone.updatedAt,
+			contentJson: { content: expect.arrayContaining([paragraph(TEXT.paragraph)]) }
+		});
+		await expect(blockAnchor(page, BLOCK_PARAGRAPH)).toHaveText(TEXT.paragraph);
+		await expect(blockAnchor(page, BLOCK_HEADING)).toHaveText(TEXT.heading);
+		expect(saves.map((save) => save.expectedUpdatedAt)).toEqual([initialPage.updatedAt, firstPage.updatedAt]);
 	});
 
 	test('an autosaved paragraph and its heading reopen from the saved document', async ({ page, fixture, shield }) => {
