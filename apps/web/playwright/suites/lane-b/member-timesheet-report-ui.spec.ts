@@ -3373,4 +3373,98 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		await page.getByRole('button', { name: label, exact: true }).click();
 		await expect(page.getByRole('dialog')).toContainText('72%');
 	});
+
+	test('filtering timesheets by client keeps time booked to an archived project', async ({ page, fixture }) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const client = {
+			id: '82dd206d-1cf3-4f2a-9bba-594fb5337048',
+
+			name: 'Harbor Design',
+
+			contactType: 'CLIENT',
+
+			tenantId: fixture.ids.tenantA,
+
+			organizationId: fixture.ids.organizationA
+		};
+
+		const project = {
+			id: '9a84d986-e939-494d-a181-d903aef19e1f',
+
+			name: 'Completed site redesign',
+
+			public: true,
+
+			owner: null,
+
+			code: null,
+
+			organizationId: fixture.ids.organizationA,
+
+			tenantId: fixture.ids.tenantA,
+
+			isArchived: true,
+
+			organizationContactId: client.id,
+
+			organizationContact: client,
+
+			teams: [],
+
+			members: [],
+
+			tags: []
+		};
+		const pending = state.logs.find((log) => log.id === 'own-pending')!;
+		pending.projectId = project.id;
+		pending.project = { id: project.id, name: project.name };
+		const api = await serveTimesheetApi(page, state);
+		const projectsPath = '/api/organization-projects';
+		const archived = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === projectsPath &&
+			url.searchParams.get('where[isArchived]') === 'true';
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/organization-contact/pagination',
+			(route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				return route.fulfill({ status: 200, headers: CORS_HEADERS, json: { items: [client], total: 1 } });
+			}
+		);
+		await page.route(archived, (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: { items: [project], total: 1 } });
+		});
+		const archivedRead = page.waitForRequest(
+			(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && archived(new URL(req.url()))
+		);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: ['ORG_CONTACT_VIEW'] }
+		});
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		await expect(logRows(page)).toHaveCount(6);
+		const kept = rowOf(page, fixture.names.task);
+		const other = rowOf(page, 'Suite afternoon task');
+		await expect(kept).toBeVisible();
+		await expect(other).toBeVisible();
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: EN.clients.TITLE, exact: true }).click();
+		await page.getByRole('menuitemcheckbox', { name: client.name, exact: true }).click();
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
+		const response = await (await archivedRead).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toMatchObject({
+			items: [{ id: project.id, isArchived: true, organizationContactId: client.id }]
+		});
+		await expect(logRows(page)).toHaveCount(1);
+		await expect(kept).toBeVisible();
+		await expect(other).toHaveCount(0);
+		await page.getByRole('button', { name: C.CLEAR_FILTERS, exact: true }).click();
+		await expect(logRows(page)).toHaveCount(6);
+		await expect(other).toBeVisible();
+		expect(api.writes()).toHaveLength(0);
+	});
 });
