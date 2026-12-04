@@ -184,8 +184,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *
  * The PDF's bytes (only its file name is checked); `NO_MEMBERS_TITLE` (finding 10); the `UPDATING` bar and the skeletons
  * (`isUpdating` / `isLoading`, which need a slow read this file does not arm); the `MAX_CURRENCY_FIGURES = 3` tile cap
- * and the weekly tile columns past 31 days (`payments-due.ts:26`, `:905`, pinned by
- * `core/lib/utils/dashboards/payments-due-week-start.test.ts`); the `chart` the hook builds (finding 2); and what other
+ * (`payments-due.ts`); the `chart` the hook builds (finding 2); and what other
  * specs already pin for this page — `suites/lane-a/reports-gate-by-role-ui.spec.ts` (who may open it) and
  * `suites/api/**` (the Next route twins).
  */
@@ -923,6 +922,63 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 	});
 
 	// ---------------------------------------------------------- 6. one member owed in two currencies
+
+	test('comparing two pay weeks in a Sunday workspace separates Saturday and Sunday earnings', async ({
+		page,
+		fixture
+	}) => {
+		await page.clock.install({ time: new Date('2026-12-20T12:00:00Z') });
+		const orgPath = '/api/organization/' + fixture.ids.organizationA;
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === orgPath,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				return route.fulfill({ response, json: { ...(await response.json()), startWeekOn: 'SUNDAY' } });
+			}
+		);
+		const initial = await serveReport(page, { days: [] });
+		await signInAndVisit(page, fixture, PAGE_PATH, { requireShell: false });
+		await expect(pageHeading(page)).toBeVisible({ timeout: 30_000 });
+		await expect.poll(() => initial.length).toBeGreaterThan(0);
+		const periods = periodGroup(page);
+		await periods.getByRole('button', { name: C.THIS_MONTH, exact: true }).click();
+		const calendar = popover(page);
+		await calendar.getByRole('button', { name: 'Last month', exact: true }).click({ timeout: 15_000 });
+		await calendar.getByRole('gridcell', { name: '1', exact: true }).first().click();
+		await calendar.getByRole('button', { name: 'Next month', exact: true }).click({ timeout: 15_000 });
+		const rawBody = ['2026-11-07', '2026-11-08'].map((date, index) => {
+			const amount = (index + 1) * 10;
+			const [day] = servedDaysOf([
+				{
+					offset: 0,
+					entries: [
+						{ employeeId: fixture.ids.employee, seconds: 3600, rate: amount, amount, currency: 'USD' }
+					]
+				}
+			]);
+			return { ...day, date };
+		});
+		const calls = await serveReport(page, { rawBody });
+		await calendar.getByRole('gridcell', { name: '12', exact: true }).click();
+		const bounds = await page.evaluate(() => ({
+			startDate: new Date(2026, 10, 1).toISOString(),
+			endDate: new Date(2026, 11, 12, 23, 59, 59, 999).toISOString()
+		}));
+		await expect
+			.poll(() => calls.filter((call) => call.method === 'GET').map((call) => call.params))
+			.toContainEqual(
+				expect.objectContaining({
+					...bounds,
+					tenantId: fixture.ids.tenantA,
+					organizationId: fixture.ids.organizationA
+				})
+			);
+		const tile = tilesTile(page, 'USD');
+		await expect(tile).toContainText(moneyOf(30, 'USD'));
+		await expect(tile.getByTitle('Week of Sun, Nov 1 · ' + moneyOf(10, 'USD'), { exact: true })).toBeVisible();
+		await expect(tile.getByTitle('Week of Sun, Nov 8 · ' + moneyOf(20, 'USD'), { exact: true })).toBeVisible();
+	});
 
 	test('6 · a member owed in two currencies: two cards, two tiles, a heading per currency', async ({
 		page,
