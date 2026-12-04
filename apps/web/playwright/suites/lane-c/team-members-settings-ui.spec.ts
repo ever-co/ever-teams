@@ -1689,6 +1689,67 @@ test('13. deactivating a member', async ({ page, app, fixture, shield }) => {
 	expect(consoleFindings(shield, armed), `console: ${JSON.stringify(shield.consoleErrors())}`).toEqual([]);
 });
 
+test('retrying a restore that left the member inactive returns them to the active roster', async ({
+	page,
+	app,
+	fixture
+}) => {
+	const t = await serveTeam(page, fixture, { rosterSize: 9, inactiveEmails: ['enzo@example.test'] });
+	const [original] = t.inactive();
+	const member = t.people().find((person) => person.employeeId === original.employeeId);
+	if (!member) throw new Error('Missing inactive team member');
+	const endWork = original.employee.endWork ?? original.createdAt;
+	const employeePath = '/api/employee/' + member.employeeId;
+	const expectedWrite = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA, endWork: null };
+	let attempts = 0;
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === employeePath,
+		async (route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			attempts++;
+			if (attempts > 1) return route.fallback();
+			return route.fulfill({
+				status: 200,
+				headers: CORS_HEADERS,
+				json: { id: member.employeeId, isActive: false, endWork }
+			});
+		}
+	);
+	await app(PAGE_PATH, { scenario: MANAGER_SCENARIO });
+	await memberFilterTab(page, M.FILTER_INACTIVE).click();
+	const inactive = inactiveRow(page, member.name);
+	await expect(inactive).toContainText(member.email);
+	const restore = inactive.getByRole('button', { name: fill('RESTORE_MEMBER', { name: member.name }) });
+	const restoreOnce = async () => {
+		const [response] = await Promise.all([
+			page.waitForResponse(
+				(res) =>
+					new URL(res.url()).origin === MOCK_ORIGIN &&
+					new URL(res.url()).pathname === employeePath &&
+					res.request().method() === 'PUT'
+			),
+			restore.click()
+		]);
+		expect(response.status()).toBe(200);
+		expect(response.request().postDataJSON()).toEqual(expectedWrite);
+		return response.json();
+	};
+	expect(await restoreOnce()).toMatchObject({ id: member.employeeId, isActive: false, endWork });
+	await expect(toastOf(page, fill('RESTORE_FAILED', { name: member.name }))).toBeVisible();
+	await expect(inactive).toContainText(fill('DEACTIVATED_ON', { date: dayOf(String(endWork)) }));
+	expect(attempts).toBe(1);
+	expect(await restoreOnce()).toEqual({ isActive: true });
+	await expect(toastOf(page, fill('RESTORED', { name: member.name }))).toBeVisible();
+	await expect(page.getByText(M.INACTIVE_EMPTY)).toBeVisible();
+	await memberFilterTab(page, M.FILTER_ACTIVE).click();
+	await expect(memberRow(page, member.name)).toBeVisible();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(memberRow(page, member.name)).toBeVisible();
+	await memberFilterTab(page, M.FILTER_INACTIVE).click();
+	await expect(page.getByText(M.INACTIVE_EMPTY)).toBeVisible();
+	expect(attempts).toBe(2);
+});
+
 test('14. the Inactive filter and the restore of a member', async ({ page, app, fixture, shield }) => {
 	const inactiveEmail = 'enzo@example.test';
 	const t = await serveTeam(page, fixture, { rosterSize: 9, inactiveEmails: [inactiveEmail] });
