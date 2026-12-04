@@ -1629,6 +1629,39 @@ test.describe('lane-a chat dialogs', () => {
 		).toEqual([]);
 	});
 
+	test('dismissing a mention suggestion sends the typed text without tagging a teammate', async ({
+		page,
+		fixture
+	}) => {
+		const served = await serveChat(page, servedStore(fixture));
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const field = composerOf(page, NAME_RANDOM);
+		await expect(field).toBeVisible();
+
+		const typed = `ping @${fixture.names.teammate.slice(0, 3)}`;
+		await field.pressSequentially(typed, { delay: 25 });
+		await expect(page.getByRole('option', { name: fixture.names.teammate }).first()).toBeVisible();
+
+		const messagePath = `/api/chat/conversations/${ID_RANDOM}/messages`;
+		const messageWrites = () => served.calls.filter((call) => call.method === 'POST' && call.path === messagePath);
+		await field.press('Escape');
+		await expect(field).toHaveValue(typed);
+		await expect(page.getByRole('listbox', { name: T.MENTION_SOMEONE })).toBeHidden();
+		expect(messageWrites()).toEqual([]);
+		const message = typed + ' hello';
+		await field.pressSequentially(' hello');
+		await expect(field).toHaveValue(message);
+		await expect(page.getByRole('listbox', { name: T.MENTION_SOMEONE })).toBeHidden();
+		await field.press('Enter');
+		const sent = chatPane(page).locator('[data-message-id]').filter({ hasText: message });
+		await expect(sent).toHaveCount(1);
+		await expect(sent.getByText(message, { exact: true })).toBeVisible();
+		await expect(sent.locator('[data-employee-id]')).toHaveCount(0);
+		const writes = messageWrites();
+		expect(writes).toHaveLength(1);
+		expect(JSON.parse(String(writes[0].body))).toMatchObject({ body: message, mentionEmployeeIds: [] });
+	});
+
 	test('@ mentions: the suggestions, the token they put in the field, and the mention payload', async ({
 		page,
 		fixture,
