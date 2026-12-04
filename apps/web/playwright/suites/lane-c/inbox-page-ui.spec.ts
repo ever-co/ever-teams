@@ -1724,4 +1724,44 @@ test.describe('lane-c inbox', () => {
 		).toEqual([]);
 		await expect(shield.pageErrors()).toEqual([]);
 	});
+
+	test('closing a phone Inbox detail with Escape returns the keyboard to the opened row', async ({
+		page,
+		fixture
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		const harness = await serveInbox(page, { items: servedItems() });
+		await openInbox(page, fixture);
+		const inboxUrl = page.url();
+		const mention = rowButton(page, 'probe-mention');
+		const next = rowButton(page, 'probe-message');
+		await expect(mention).toBeVisible();
+		await mention.focus();
+		await expect(mention).toBeFocused();
+		const path = INBOX_API + '/items/probe-mention/state';
+		const marked = page.waitForResponse(
+			(response) => response.request().method() === 'PATCH' && response.url() === MOCK_ORIGIN + path
+		);
+		await page.keyboard.press('Enter');
+		const sheet = page.getByRole('dialog', { name: T.DETAIL.SHEET_LABEL, exact: true });
+		await expect(sheet).toBeFocused();
+		await expect(sheet).toContainText('Probe mention subject');
+		expect((await marked).ok()).toBe(true);
+		await page.keyboard.press('Escape');
+		await expect(sheet).toHaveCount(0);
+		await expect(mention).toBeFocused();
+		await page.keyboard.press('j');
+		await expect(next).toBeFocused();
+		await expect(page).toHaveURL(inboxUrl);
+		const mutations = harness.calls
+			.filter((call) => call.method !== 'GET')
+			.map((call) => ({ method: call.method, path: call.path, body: parseBody(call) }));
+		expect(mutations).toEqual([
+			{
+				method: 'PATCH',
+				path,
+				body: { isRead: true, organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+			}
+		]);
+	});
 });
