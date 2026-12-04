@@ -82,6 +82,124 @@ const installProjectApi = async (page: Page, fixture: BootstrapFixture) => {
 	return { putRequests, projects };
 };
 
+test('creating a project with an inline client keeps their association after reload', async ({ page, fixture }) => {
+	const { projects } = await installProjectApi(page, fixture);
+	const contactsPath = '/api/organization-contact';
+	const projectsPath = '/api/organization-projects';
+	const clientId = '8bf12a75-10c4-4af6-93cc-d1a3e6acf037';
+	const projectId = 'acbef322-dd29-41e3-9de8-58be71e28c07';
+	const clientName = 'Studio North';
+	const projectName = 'Winter brochure';
+	const clients: Record<string, unknown>[] = [];
+	const writes: { path: string; body: Record<string, unknown> }[] = [];
+	const headers = { ...CORS, 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(
+		(url) =>
+			url.origin === MOCK_ORIGIN &&
+			[contactsPath, contactsPath + '/pagination', projectsPath].includes(url.pathname),
+		async (route) => {
+			const request = route.request();
+			const path = new URL(request.url()).pathname;
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+			if (request.method() === 'GET' && path === contactsPath + '/pagination')
+				return route.fulfill({ headers, json: { items: clients, total: clients.length } });
+			if (request.method() !== 'POST' || (path !== projectsPath && path !== contactsPath))
+				return route.fallback();
+			const body = request.postDataJSON() as Record<string, unknown>;
+			writes.push({ path, body });
+			if (path === contactsPath) {
+				await held;
+				const client = { ...body, id: clientId };
+				clients.push(client);
+				return route.fulfill({ status: 201, headers, json: client });
+			}
+			const saved = { ...project(fixture, projectId, String(body.name)), ...body, id: projectId };
+			projects.set(projectId, saved);
+			return route.fulfill({ status: 201, headers, json: saved });
+		}
+	);
+	await signInAndVisit(page, fixture, '/projects', {
+		scenario: { extraPermissions: ['ORG_CONTACT_ADD', 'ORG_CONTACT_VIEW', 'ORG_PROJECT_ADD'] }
+	});
+	const main = page.getByRole('main');
+	await main.getByRole('button', { name: 'Create project', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByRole('textbox', { name: 'Project title', exact: true }).fill(projectName);
+	const submit = dialog.getByRole('button', { name: 'Create project', exact: true });
+	await expect(submit).toBeEnabled();
+	await dialog.getByRole('button', { name: 'Add client', exact: true }).click();
+	await page.getByRole('combobox', { name: 'Search clients', exact: true }).fill(clientName);
+	const scopedPost = (path: string) =>
+		page.waitForRequest((request) => request.method() === 'POST' && request.url() === MOCK_ORIGIN + path);
+	const creating = scopedPost(contactsPath);
+	try {
+		await page.getByRole('button', { name: `Create client “${clientName}”`, exact: true }).click();
+		const request = await creating;
+		expect(request.postDataJSON()).toEqual({
+			name: clientName,
+			primaryEmail: null,
+			primaryPhone: null,
+			notes: null,
+			contactType: 'CLIENT',
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		await expect(submit).toBeDisabled();
+		expect(writes.map((write) => write.path)).toEqual([contactsPath]);
+	} finally {
+		release();
+	}
+	const clientResponse = await (await creating).response();
+	expect(clientResponse?.status()).toBe(201);
+	expect(await clientResponse?.json()).toMatchObject({ id: clientId, name: clientName });
+	await expect(
+		dialog.getByRole('button', { name: 'Change client', exact: true }).getByText(clientName, { exact: true })
+	).toBeVisible();
+	await expect(submit).toBeEnabled();
+	const [projectRequest] = await Promise.all([scopedPost(projectsPath), submit.click()]);
+	expect(projectRequest.postDataJSON()).toMatchObject({
+		name: projectName,
+		organizationContactId: clientId,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	});
+	expect((await projectRequest.response())?.status()).toBe(201);
+	await expect(dialog).toBeHidden();
+	const link = main.getByRole('link', { name: projectName, exact: true });
+	await expect(link).toHaveAttribute('href', '/projects/' + projectId);
+	const readList = async (path: string) => {
+		const request = await page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				request.frame() === page.mainFrame() &&
+				url.origin === MOCK_ORIGIN &&
+				url.pathname === path
+			);
+		});
+		const response = await request.response();
+		if (!response) throw new Error(`The reloaded page received no response for ${path}`);
+		expect(response.status()).toBe(200);
+		return (await response.json()).items;
+	};
+	const lists = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() => Promise.all([readList(projectsPath), readList(contactsPath + '/pagination')]));
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const [savedProjects, savedClients] = await lists;
+	expect(savedProjects).toContainEqual(
+		expect.objectContaining({ id: projectId, name: projectName, organizationContactId: clientId })
+	);
+	expect(savedClients).toContainEqual(expect.objectContaining({ id: clientId, name: clientName }));
+	await expect(link).toHaveAttribute('href', '/projects/' + projectId);
+	await expect(main.getByText(clientName, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+	expect(writes.map((write) => write.path)).toEqual([contactsPath, projectsPath]);
+});
+
 test('archives selected active projects from search', async ({ page, fixture }) => {
 	const api = await installProjectApi(page, fixture);
 	await signInAndVisit(page, fixture, '/projects');
