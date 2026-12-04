@@ -236,6 +236,84 @@ test('removing a former client from a weekly goal persists its new scope', async
 	expect(unexpectedCalls).toEqual([]);
 });
 
+test('correcting a refused goal edit saves the revised target and keeps its tracked hours', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
+
+	const weeklyEditPath = '/api/time-goals/weekly-training';
+	const weeklyEditBody = (targetHours: number) => ({
+		name: 'Training week',
+		comparison: 'AT_LEAST',
+		targetHours,
+		period: 'WEEK',
+		billableOnly: false,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	});
+
+	const editUrl = MOCK_ORIGIN + weeklyEditPath;
+	const refusedBodies: unknown[] = [];
+	await page.route(editUrl, async (route) => {
+		if (route.request().method() !== 'PUT' || refusedBodies.length) return route.fallback();
+		refusedBodies.push(route.request().postDataJSON());
+		return route.fulfill({
+			status: 500,
+			headers: { 'access-control-allow-origin': APP_ORIGIN, 'access-control-allow-credentials': 'true' },
+			json: { message: 'Goal save refused' }
+		});
+	});
+
+	await signInAndVisit(page, fixture, '/goals');
+
+	const yourGoals = page.getByRole('region', { name: 'Your goals' });
+	const weeklyRow = yourGoals.getByRole('listitem').filter({ hasText: 'Training week' });
+
+	await expect(weeklyRow.getByText('8h 0m / 8h', { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(weeklyRow.getByText(/^100\s*%$/)).toBeVisible();
+
+	await weeklyRow.getByRole('button', { name: 'Actions for Training week', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Edit goal', exact: true }).click();
+
+	const dialog = page.getByRole('dialog', { name: 'Edit goal' });
+	await expect(dialog.getByLabel('Number of hours', { exact: true })).toHaveValue('8');
+
+	await dialog.getByLabel('Number of hours', { exact: true }).fill('10');
+	const save = dialog.getByRole('button', { name: 'Save changes', exact: true });
+	const [refused] = await Promise.all([
+		page.waitForResponse((response) => response.url() === editUrl && response.request().method() === 'PUT'),
+		save.click()
+	]);
+	expect(refused.status()).toBe(500);
+	await expect(dialog.getByRole('alert')).toHaveText('The goal could not be saved. Try again.');
+	await expect(dialog.getByLabel('Number of hours', { exact: true })).toHaveValue('10');
+	expect(mutations).toEqual([]);
+
+	await dialog.getByLabel('Number of hours', { exact: true }).fill('16');
+	await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
+
+	await expect(dialog).toHaveCount(0);
+	await expect(weeklyRow.getByText('8h 0m / 16h', { exact: true })).toBeVisible();
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	await expect(weeklyRow.getByText('8h 0m / 16h', { exact: true })).toBeVisible();
+	await expect(weeklyRow.getByText(/^50\s*%$/)).toBeVisible();
+
+	expect(refusedBodies).toEqual([weeklyEditBody(10)]);
+	expect(mutations).toEqual([
+		{
+			method: 'PUT',
+			path: weeklyEditPath,
+			body: weeklyEditBody(16)
+		}
+	]);
+	expect(unexpectedCalls).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+});
+
 test('raising a weekly goal target keeps the tracked time and mutations the percentage', async ({
 	page,
 	fixture,
