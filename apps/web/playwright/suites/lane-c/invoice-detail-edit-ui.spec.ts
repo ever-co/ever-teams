@@ -1607,6 +1607,50 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 
 	// ------------------------------------------------------------------------------ 17 · editing a line and the note, then saving
 
+	test('removing one invoice line preserves the other and recalculates the total', async ({ page, fixture }) => {
+		const store = await serveInvoices(page, { invoice: servedInvoice({ status: 'DRAFT' }) });
+		await signInAndVisit(page, fixture, `${INVOICES_PATH}/${INVOICE_ID}/edit`, { scenario: FULL_SET });
+
+		const remove = primaryButton(page, filled(NEW.REMOVE_LINE, { name: LINE_TWO }));
+		await expect(remove).toBeVisible({ timeout: 30_000 });
+		await remove.click({ timeout: 15_000 });
+
+		await expect(remove).toHaveCount(0);
+		await expect(fieldInput(page, filled(NEW.DESCRIPTION_OF, { name: LINE_ONE }))).toHaveValue(LINE_ONE, {
+			timeout: 30_000
+		});
+
+		await primaryButton(page, T.edit.SAVE).first().click();
+		const dialog = openDialog(page);
+		await expect(dialog).toBeVisible();
+		await dialog.getByRole('button', { name: T.edit.SAVE, exact: true }).click();
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href, { timeout: 30_000 });
+
+		const writes = store.writesOf();
+		expect(writes.map((write) => [write.method, write.path])).toEqual([['PUT', WITH_ITEMS_PATH]]);
+		expect(writes[0].body).toMatchObject({
+			expectedUpdatedAt: SERVED_UPDATED_AT,
+			status: 'DRAFT',
+			totalValue: SINGLE_TOTAL,
+			invoiceItems: [
+				{ description: LINE_ONE, price: LINE_ONE_RATE, quantity: LINE_ONE_HOURS, totalValue: SINGLE_SUBTOTAL }
+			]
+		});
+		const detailPath = `${INVOICES_PATH}/${INVOICE_ID}`;
+		const readsBefore = store.only('GET', DETAIL_READ_PATH).length;
+		await page.goto(new URL(detailPath, APP_ORIGIN).href, { waitUntil: 'domcontentloaded' });
+		await expect
+			.poll(() => store.only('GET', DETAIL_READ_PATH).length, { timeout: 30_000 })
+			.toBeGreaterThan(readsBefore);
+
+		const paper = contentRegion(page);
+		const cells = paper.getByRole('cell');
+		await expect(cells.getByText(LINE_ONE, { exact: true })).toBeVisible();
+		await expect(cells.getByText(LINE_TWO, { exact: true })).toHaveCount(0);
+
+		await expect.poll(() => totalsPairs(page)).toContain(`${NEW.TOTAL} = ${money(SINGLE_TOTAL)}`);
+	});
+
 	test('17 · rewriting a description and the note: the confirm dialog, the PUT …/with-items body, and the list after', async ({
 		page,
 		fixture,
@@ -1628,11 +1672,13 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		await expect(dialog).toContainText(T.edit.confirm.NOTE);
 		const dialogBeforeSave = await dialogText(page);
 
-		await primaryButton(page, T.edit.SAVE).last().click({ timeout: 15_000 });
-		await expect(page).toHaveURL(new RegExp(`${INVOICES_PATH}$`), { timeout: 30_000 });
-		await expect(page.getByText(filled(NEW.SAVED, { number: String(SERVED_NUMBER) })).first()).toBeVisible({
-			timeout: 25_000
-		});
+		await Promise.all([
+			expect(page.getByText(filled(NEW.SAVED, { number: String(SERVED_NUMBER) })).first()).toBeVisible({
+				timeout: 25_000
+			}),
+			expect(page).toHaveURL(new RegExp(`${INVOICES_PATH}$`), { timeout: 30_000 }),
+			primaryButton(page, T.edit.SAVE).last().click({ timeout: 15_000 })
+		]);
 
 		const writes = store.writesOf();
 		const body = (writes[0]?.body ?? {}) as Record<string, unknown>;
