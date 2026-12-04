@@ -1169,6 +1169,68 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		report('3 time by day', { memberCaption: memberView.caption, projectCaption: projectView.caption, legend });
 	});
 
+	test('switching the time split to clients includes work from an archived project', async ({ page, fixture }) => {
+		const client = {
+			id: '82dd206d-1cf3-4f2a-9bba-594fb5337048',
+			name: 'Harbor Design',
+			contactType: 'CLIENT',
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		};
+		const project = {
+			id: '9a84d986-e939-494d-a181-d903aef19e1f',
+			name: 'Completed site redesign',
+			public: true,
+			owner: null,
+			code: null,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			isArchived: true,
+			organizationContactId: client.id,
+			organizationContact: client,
+			teams: [],
+			members: [],
+			tags: []
+		};
+		const daily = dailyReportOf(
+			[{ ...SERVED_ROWS[0], project: { id: project.id, name: project.name }, seconds: 5 * 3600 }],
+			fixture
+		);
+		await serveReport(page, fixture, { daily });
+		const projectsPath = '/api/organization-projects';
+		await answer(page, projectsPath, { items: [], total: 0 });
+		await answer(page, '/api/organization-contact/pagination', { items: [client], total: 1 });
+		const archived = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === projectsPath &&
+			url.searchParams.get('where[isArchived]') === 'true';
+		await page.route(archived, async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: { items: [project], total: 1 } });
+		});
+		await signInAndVisit(page, fixture, pagePathOf(fixture.ids.teamA), {
+			scenario: { extraPermissions: ['ORG_CONTACT_VIEW'] }
+		});
+		const split = card(page, T.projects.TITLE);
+		const projects = ['100%' + project.name + '5h 0m'];
+		await expect.poll(() => cardRows(page, T.projects.TITLE)).toEqual(projects);
+		const read = page.waitForResponse((res) => res.request().method() === 'GET' && archived(new URL(res.url())));
+		await split.getByRole('tab', { name: 'By client', exact: true }).click();
+		const response = await read;
+		expect(response.status()).toBe(200);
+		expect(await response.json()).toMatchObject({
+			items: [{ id: project.id, isArchived: true, organizationContactId: client.id }],
+			total: 1
+		});
+		const params = new URL(response.url()).searchParams;
+		expect(params.get('where[organizationId]')).toBe(fixture.ids.organizationA);
+		expect(params.get('where[tenantId]')).toBe(fixture.ids.tenantA);
+		await expect.poll(() => cardRows(page, T.projects.TITLE)).toEqual(['100%' + client.name + '5h 0m']);
+		await expect(split).toContainText(EN.common.TOTAL + '5h 0m');
+		await split.getByRole('tab', { name: 'By project', exact: true }).click();
+		await expect.poll(() => cardRows(page, T.projects.TITLE)).toEqual(projects);
+	});
+
 	test('4 · Where the time went: the four groups, their whole-number shares and the total', async ({
 		page,
 		fixture
