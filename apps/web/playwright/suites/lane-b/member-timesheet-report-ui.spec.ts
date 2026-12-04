@@ -1402,6 +1402,34 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 
 	// ------------------------------------------------- 3. the same logs in the other four views
 
+	test('opening a tracked day from Month expands that day in the timesheet list', async ({ page, fixture }) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, week);
+		const day = dayKeysOf(week)[2];
+		const label = dayLabelOf(atOn(day, 12), LANE_TIME_ZONE);
+		const tab = (v: string) => viewTabs(page).getByRole('tab', { name: v, exact: true });
+		const dayGroup = page.locator(`#timesheet-day-${day}`);
+		const dayButton = dayGroup.getByRole('button', { name: label, exact: true });
+		const openDay = copy(T.OPEN_DAY, { day: label });
+		await tab(T.VIEWS.LIST).click();
+		await expect(dayButton).toHaveAttribute('aria-expanded', 'true');
+		await expect(dayGroup.getByText('Suite draft task', { exact: true })).toBeVisible();
+		await dayButton.click();
+		await expect(dayButton).toHaveAttribute('aria-expanded', 'false');
+		await expect(dayGroup.getByText('Suite draft task')).toBeHidden();
+		await tab(T.VIEWS.MONTH).click();
+		await page
+			.getByRole('button')
+			.filter({ has: page.getByText(openDay, { exact: true }) })
+			.press('Enter', { timeout: 15_000 });
+		await expect(tab(T.VIEWS.LIST)).toHaveAttribute('aria-selected', 'true');
+		await expect(dayButton).toHaveAttribute('aria-expanded', 'true');
+		await expect(dayGroup.getByText('Suite draft task')).toBeVisible();
+	});
+
 	test('3 · the same six logs in Sheet, Week, Month and Screenshots, and how the chosen view is kept', async ({
 		page,
 		fixture
