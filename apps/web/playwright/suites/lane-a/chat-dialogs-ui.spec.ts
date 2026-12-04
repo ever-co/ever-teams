@@ -1255,6 +1255,58 @@ test.describe('lane-a chat dialogs', () => {
 		).toEqual([]);
 	});
 
+	test('the command palette starts a direct chat and reopens the same conversation', async ({ page, fixture }) => {
+		const served = await serveChat(page, servedStore(fixture));
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const person = fixture.names.teammate;
+		const trigger = page.getByRole('button', { name: 'Command', exact: true });
+		const search = page.getByPlaceholder('Type a command or search');
+		const openSearch = async () => {
+			await trigger.click();
+			await search.fill(person);
+		};
+		const people = page.getByRole('group', { name: 'People', exact: true });
+		const conversations = page.getByRole('group', { name: 'Conversations', exact: true });
+		const personOption = people
+			.getByRole('option')
+			.filter({ has: page.getByText('Message ' + person, { exact: true }) });
+		const conversationOption = conversations
+			.getByRole('option')
+			.filter({ has: page.getByText(person, { exact: true }) });
+		const directPosts = () =>
+			served.writesFrom(0).filter((call) => call.method === 'POST' && call.path === '/api/chat/direct');
+		await openSearch();
+		await expect(personOption).toBeVisible();
+		await expect(conversationOption).toHaveCount(0);
+		const created = page.waitForResponse(
+			(response) =>
+				new URL(response.url()).pathname === '/api/chat/direct' && response.request().method() === 'POST'
+		);
+		await personOption.click();
+		const response = await created;
+		expect(response.status()).toBe(201);
+		expect(response.request().postDataJSON()).toEqual({ employeeIds: [fixture.ids.teammateEmployee] });
+		const { conversation } = (await response.json()) as { conversation: { id: string; kind: string } };
+		expect(conversation.kind).toBe('direct');
+		await expect(page).toHaveURL(APP_ORIGIN + '/chat/' + conversation.id);
+		const directRow = listPane(page).getByRole('link', { name: person });
+		await expect(directRow).toHaveAttribute('aria-current', 'page');
+		await expect(chatPane(page)).toContainText(filled('START_OF_DIRECT', { name: person }));
+		await listPane(page).locator(`a[href="/chat/${ID_RANDOM}"]`).click();
+		await expect(page).toHaveURL(APP_ORIGIN + '/chat/' + ID_RANDOM);
+		await openSearch();
+		await expect(conversationOption).toBeVisible();
+		await expect(personOption).toHaveCount(0);
+		await conversationOption.click();
+		await expect(page).toHaveURL(APP_ORIGIN + '/chat/' + conversation.id);
+		await expect(directRow).toHaveAttribute('aria-current', 'page');
+		await expect(chatPane(page)).toContainText(filled('START_OF_DIRECT', { name: person }));
+		expect(directPosts()).toHaveLength(1);
+		expect(
+			served.writesFrom(0).filter((call) => call.method === 'POST' && call.path.endsWith('/messages'))
+		).toEqual([]);
+	});
+
 	test('New direct: the picker, Start, the write, and the conversation it opens', async ({
 		page,
 		fixture,
