@@ -592,6 +592,79 @@ test.describe('lane-c · one stubbed client in the list (clients-list.tsx:192-20
 		await expect(createButton(page), `and no "${TEXT.newClient}" button either`).toHaveCount(0);
 	});
 
+	test('starting an invoice from a client card selects that client and reads only their project time', async ({
+		page,
+		fixture
+	}) => {
+		const projectId = fixture.ids.project;
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/organization-projects',
+			(route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const base = {
+					code: null,
+					public: true,
+					owner: null,
+					currency: 'USD',
+					tenantId: fixture.ids.tenantA,
+					organizationId: fixture.ids.organizationA
+				};
+				const items = [
+					{
+						...base,
+						id: projectId,
+						name: 'Client project',
+						organizationContactId: CLIENT_ID,
+						organizationContact: { id: CLIENT_ID, name: CLIENT_NAME }
+					},
+					{
+						...base,
+						id: '9ed6c831-f04a-423b-8f66-43535d59b535',
+						name: 'Unrelated project',
+						organizationContactId: 'other-client'
+					}
+				];
+				return route.fulfill({ headers: CORS_HEADERS, json: { items, total: items.length } });
+			}
+		);
+		await openClients(page, fixture, {
+			permissions: [P_VIEW, P_EDIT, ...INVOICE_CREATE_PERMISSIONS],
+			withClient: true
+		});
+		await page.getByRole('tab', { name: 'Cards', exact: true }).click();
+		const link = byRole(page, 'link', TEXT.newInvoice);
+		await expect(link).toHaveAttribute('href', NEW_INVOICE_HREF);
+		const writes: string[] = [];
+		page.on('request', (req) => {
+			const url = new URL(req.url());
+			if (
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname.startsWith('/api/invoices') &&
+				!['GET', 'OPTIONS'].includes(req.method())
+			)
+				writes.push(req.method() + ' ' + url.pathname);
+		});
+		const [read] = await Promise.all([
+			page.waitForRequest(
+				(req) =>
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + '/api/timesheet/time-log' &&
+					new URL(req.url()).searchParams.has('billableOnly')
+			),
+			link.click()
+		]);
+		await expect(page).toHaveURL(APP_ORIGIN + NEW_INVOICE_HREF);
+		await expect(page.getByRole('button', { name: 'Client', exact: true }).first()).toContainText(CLIENT_NAME);
+		const query = new URL(read.url()).searchParams;
+		expect([...query].filter(([key]) => key.startsWith('projectIds'))).toEqual([['projectIds[0]', projectId]]);
+		expect(query.get('billableOnly')).toBe('true');
+		expect(query.get('notInvoiced')).toBe('true');
+		expect(query.get('organizationId')).toBe(fixture.ids.organizationA);
+		expect(query.get('tenantId')).toBe(fixture.ids.tenantA);
+		expect((await read.response())?.status()).toBe(200);
+		expect(writes).toEqual([]);
+	});
+
 	test('D4 · + the invoice create permissions: a new-invoice entry with its href, in the menu and on the card', async ({
 		page,
 		fixture,
