@@ -723,6 +723,40 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('an unsent Ever SI draft follows the member from the panel to the full page and back', async ({
+		page,
+		fixture
+	}) => {
+		const chat = await serveChat(page);
+		await signInAndVisit(page, fixture, '/team/tasks', { scenario: { manager: false } });
+		await page.getByRole('button', { name: 'Open Ever SI', exact: true }).click();
+		const panel = page.getByRole('complementary', { name: 'Ever SI' });
+		await expect(panel).toBeVisible();
+		await configureWithFakeKey(page);
+		const original = 'Summarize the tasks due this week.';
+		const edited = 'Summarize the tasks due this week for our project.';
+		const answer = 'Two tasks are due this week.';
+		const dockedComposer = panel.getByLabel(V.COMPOSER_LABEL);
+		await dockedComposer.fill(original);
+		await panel.getByRole('link', { name: 'Open full page', exact: true }).click();
+		await expect(page).toHaveURL(/\/assistant$/);
+		const fullComposer = pageMain(page).getByLabel(V.COMPOSER_LABEL);
+		await expect(fullComposer).toHaveValue(original);
+		await fullComposer.fill(edited);
+
+		await page.getByRole('button', { name: 'Show Ever SI beside the page', exact: true }).click();
+		await expect(page).toHaveURL(/\/team\/tasks$/);
+		await expect(dockedComposer).toHaveValue(edited);
+		expect(chat.calls).toHaveLength(0);
+		chat.setScript({ kind: 'stream', deltas: [answer] });
+		await panel.getByRole('button', { name: V.SEND, exact: true }).click();
+		await expect(panel.getByText(answer, { exact: true })).toBeVisible();
+		await expect(panel.getByText(edited, { exact: true })).toBeVisible();
+		await expect(dockedComposer).toHaveValue('');
+		expect(chat.calls).toHaveLength(1);
+		expect(bodyShape(chat.lastPost()).messageTexts).toEqual([[edited]]);
+	});
+
 	test('5. a second message carries the whole conversation', async ({ page, fixture, shield }) => {
 		const chat = await serveChat(page);
 		await signInAndVisit(page, fixture, '/assistant');
