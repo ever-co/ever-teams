@@ -771,3 +771,54 @@ test('keeps the project grid and descending name order when returning to the lis
 		await expect(link).toContainText(reversedProjects[i].name);
 	}
 });
+
+test('a manager creates a private project and sees its private listing after reload', async ({ page, fixture }) => {
+	const name = 'Internal audit';
+	const privateHint = 'Listed only to its members and managers, and to admins.';
+	const { writes, scopedPost } = await installProjectComposerApi(page, fixture);
+	const organizationUrl = MOCK_ORIGIN + '/api/organization/' + fixture.ids.organizationA;
+	await page.route(
+		(url) => url.origin + url.pathname === organizationUrl,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			return route.fulfill({ response, json: { ...(await response.json()), enforcePrivateProjects: true } });
+		}
+	);
+	await signInAndVisit(page, fixture, '/projects', {
+		scenario: { extraPermissions: ['ORG_PROJECT_ADD', 'ORG_CONTACT_VIEW'] }
+	});
+	const main = page.getByRole('main');
+	await main.getByRole('button', { name: 'Create project', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await dialog.getByRole('textbox', { name: 'Project title', exact: true }).fill(name);
+	const visibility = dialog.getByRole('group', { name: 'Visibility', exact: true });
+	const everyone = visibility.getByRole('radio', { name: /^Everyone in the organization/ });
+	const members = visibility.getByRole('radio', { name: /^Members and managers only/ });
+	await expect(everyone).toBeChecked();
+	await members.focus();
+	await members.press('Space');
+	await expect(members).toBeChecked();
+	await expect(everyone).not.toBeChecked();
+	expect(writes).toEqual([]);
+	const [request] = await Promise.all([
+		scopedPost(projectsPath),
+		dialog.getByRole('button', { name: 'Create project', exact: true }).click()
+	]);
+	const expected = { name, public: false, tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+	expect(request.postDataJSON()).toMatchObject(expected);
+	const response = await request.response();
+	expect(response?.status()).toBe(201);
+	expect(await response?.json()).toMatchObject({ ...expected, id: projectId });
+	await expect(dialog).toBeHidden();
+	const [projects] = await reloadProjectLists(page);
+	expect(projects).toContainEqual(expect.objectContaining({ ...expected, id: projectId }));
+	expect(projects).toContainEqual(expect.objectContaining({ id: IDs.design, name: 'Launch design', public: true }));
+	const privateLink = main.locator('a[href="/projects/' + projectId + '"]');
+	const publicLink = main.locator('a[href="/projects/' + IDs.design + '"]');
+	await expect(privateLink).toContainText(name);
+	await expect(privateLink.getByRole('img', { name: privateHint, exact: true })).toBeVisible();
+	await expect(publicLink).toContainText('Launch design');
+	await expect(publicLink.getByRole('img', { name: privateHint, exact: true })).toHaveCount(0);
+	expect(writes.map((write) => write.path)).toEqual([projectsPath]);
+});
