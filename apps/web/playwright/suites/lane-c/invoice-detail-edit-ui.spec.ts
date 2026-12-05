@@ -123,10 +123,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   a half-written save the mock cannot imitate faithfully); the two-write fallback `isSaveAtOnceMissing`
  *   (`use-invoice-mutations.ts:547-557`), whose body pair is already pinned by
  *   `use-invoice-mutations.test.tsx:1543-1584`; "Take the time again"; the shared-link and schedule surfaces; and
- *   everything `invoice-access-ui.spec.ts` pins about who gets in. `invoices.send.NOT_MARKED`,
- *   `invoices.delete.CHANGED_MEANWHILE` and `invoices.replace.NOT_REBUILDABLE` are armed-but-unused copy: the first
- *   needs the e-mail to succeed while the status write fails (this file arms refusals per route, so it would arm both),
- *   the other two are guarded before the request is sent.
+ *   everything `invoice-access-ui.spec.ts` pins about who gets in. The replacement flow guards
+ *   `invoices.replace.NOT_REBUILDABLE` before the request is sent.
  */
 
 const MOCK_API_ORIGIN = new URL(MOCK_ORIGIN).origin;
@@ -2129,6 +2127,59 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 			]
 		});
 		await checkPaper();
+		expect(store.writesOf()).toEqual([]);
+	});
+
+	test('confirming deletion after another member sent the draft keeps the sent invoice', async ({
+		page,
+		fixture
+	}) => {
+		const store = await serveInvoices(page, { invoice: servedInvoice({ status: 'DRAFT' }) });
+		await signInAndVisit(page, fixture, INVOICES_PATH + '/' + INVOICE_ID, { scenario: FULL_SET });
+		await expect(standingBadge(page)).toHaveText(T.status.DRAFT);
+		await openMenu(page);
+		await menuItem(page, T.actions.DELETE).click();
+		const dialog = openDialog(page);
+		await expect(dialog).toContainText(filled(T.delete.TITLE, { number: String(SERVED_NUMBER) }));
+		// Another member sends this invoice while the first member is reading the confirmation.
+		const current = store.stored();
+		if (!current) throw new Error('The opened invoice is missing from the fixture');
+		const sentAt = new Date(Date.parse(current.updatedAt) + 60_000).toISOString();
+		current.status = 'SENT';
+		current.updatedAt = sentAt;
+		const sent = { id: INVOICE_ID, status: 'SENT', updatedAt: sentAt, totalValue: TOTAL };
+		const url = MOCK_API_ORIGIN + '/api' + DETAIL_READ_PATH;
+		const notice = page
+			.locator('[data-sonner-toast]')
+			.getByText(filled(T.delete.CHANGED_MEANWHILE, { number: String(SERVED_NUMBER) }), { exact: true });
+		const [guard] = await Promise.all([
+			page.waitForRequest((req) => req.method() === 'GET' && req.url() === url),
+			expect(notice).toBeVisible(),
+			dialog.getByRole('button', { name: T.delete.CONFIRM, exact: true }).click()
+		]);
+		const response = await guard.response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toMatchObject(sent);
+		await expect(dialog).toBeHidden();
+		await expect(standingBadge(page)).toHaveText(T.status.SENT);
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url().split('?')[0] === url &&
+						new URL(req.url()).searchParams.has('data')
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const reloaded = await (await fresh).response();
+		expect(reloaded?.status()).toBe(200);
+		expect(await reloaded!.json()).toMatchObject(sent);
+		await expect(standingBadge(page)).toHaveText(T.status.SENT);
+		await openMenu(page);
+		await expect(menuItem(page, T.actions.DELETE)).toHaveCount(0);
 		expect(store.writesOf()).toEqual([]);
 	});
 });
