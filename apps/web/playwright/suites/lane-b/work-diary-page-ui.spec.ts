@@ -2875,3 +2875,76 @@ test('the next day shows its screenshot after the previous day’s thumbnail fai
 		second.screenshots[0].fullUrl
 	);
 });
+
+test.describe('Work Diary with a profile a day ahead of the browser', () => {
+	test.use({ timezoneId: 'America/New_York' });
+	test('Today returns to the profile day when the browser is still on Saturday', async ({ page, fixture }) => {
+		const zone = 'Asia/Tokyo';
+		const base = newStore(fixture).logs[0];
+		const entry = (id: string, startedAt: string, minutes: number): ServedLog => {
+			const stoppedAt = new Date(Date.parse(startedAt) + minutes * 60_000).toISOString();
+			return {
+				...base,
+				id,
+				startedAt,
+				stoppedAt,
+				duration: minutes * 60,
+				timesheetId: 'sheet-' + id,
+				timesheet: { ...base.timesheet, id: 'sheet-' + id, startedAt, stoppedAt }
+			};
+		};
+		const store = newStore(fixture, {
+			logs: [
+				entry('planning', '2026-11-21T17:00:00.000Z', 44),
+				entry('review', '2026-11-22T01:00:00.000Z', 6),
+				entry('previous', '2026-11-21T08:00:00.000Z', 20)
+			],
+			slots: [],
+			activities: []
+		});
+		await serveDiaryApi(page, store, zone);
+		await signInAndVisit(page, fixture, '/team/tasks');
+		await page.clock.setFixedTime(new Date('2026-11-22T03:00:00.000Z'));
+		expect(await page.evaluate(() => [new Date().getDate(), new Date().getHours()])).toEqual([21, 22]);
+		const reads = recordMockCalls(page);
+		await page.goto(APP_ORIGIN + DIARY_PATH, { waitUntil: 'domcontentloaded' });
+		const todayButton = page.getByRole('button', { name: C.TODAY, exact: true });
+		const task = tasksRegionOf(page).getByRole('listitem').filter({ hasText: fixture.names.task });
+		const saturday = new Date(2026, 10, 21, 12),
+			sunday = new Date(2026, 10, 22, 12);
+		await expect.poll(() => dayMetaOf(page)).toBe(longDayOf(sunday));
+		await expect(task).toContainText(durationOf(50 * 60));
+		await expect(todayButton).toBeDisabled();
+		const dayScope = {
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			'employeeIds[0]': fixture.ids.employee
+		};
+		expect(reads).toContainEqual(
+			expect.objectContaining({
+				method: 'GET',
+				path: LOGS_PATH,
+				params: expect.objectContaining({ ...dayScope, timeZone: zone })
+			})
+		);
+		const slotFor = (start: string, end: string) =>
+			expect.objectContaining({
+				method: 'GET',
+				path: SLOTS_PATH,
+				params: expect.objectContaining({ todayStart: start, todayEnd: end, startDate: start, endDate: end })
+			});
+		await expect.poll(() => reads).toContainEqual(slotFor('2026-11-21T15:00:00.000Z', '2026-11-22T14:59:59.999Z'));
+		await stripOf(page)
+			.getByRole('button', { name: stripLabelOf(saturday, true), exact: true })
+			.click();
+		await expect(page).toHaveURL(APP_ORIGIN + DIARY_PATH + '?date=2026-11-21');
+		await expect.poll(() => dayMetaOf(page)).toBe(longDayOf(saturday));
+		await expect(task).toContainText(durationOf(20 * 60));
+		await expect.poll(() => reads).toContainEqual(slotFor('2026-11-20T15:00:00.000Z', '2026-11-21T14:59:59.999Z'));
+		await todayButton.click();
+		await expect(page).toHaveURL(APP_ORIGIN + DIARY_PATH);
+		await expect.poll(() => dayMetaOf(page)).toBe(longDayOf(sunday));
+		await expect(task).toContainText(durationOf(50 * 60));
+		await expect(todayButton).toBeDisabled();
+	});
+});
