@@ -1939,4 +1939,102 @@ test.describe('lane-a chat dialogs', () => {
 		await expect(option(names.teammate)).toHaveAttribute('aria-selected', 'true');
 		expect(writes).toEqual([expected]);
 	});
+
+	test('correcting a duplicate private channel name keeps its topic and invited teammate', async ({
+		page,
+		fixture
+	}) => {
+		const served = await serveChat(page, { ...servedStore(fixture), refuse: { create: 409 } });
+		const topic = 'Release notes';
+		const correctedName = 'Release planning';
+		const channels = '/api/chat/conversations';
+		const form = appDialog(page, T.NEW_CHANNEL);
+		const nameField = form.getByRole('textbox', { name: T.CHANNEL_NAME });
+		const topicField = form.getByRole('textbox', { name: T.CHANNEL_TOPIC });
+		const privateBox = form.getByRole('checkbox', { name: T.PRIVATE_CHANNEL });
+		const teammate = form.getByRole('button', { name: NAME_THIRD });
+		const submit = form.getByRole('button', { name: T.CREATE, exact: true });
+		const nextCreateResponse = () =>
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === channels &&
+					response.request().method() === 'POST'
+				);
+			});
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		await expect(listPane(page).locator(`a[href="/chat/${ID_GENERAL}"]`)).toContainText(NAME_GENERAL);
+		await listPane(page).getByRole('button', { name: T.NEW_CHANNEL }).click();
+		await nameField.fill(NAME_GENERAL);
+		await topicField.fill(topic);
+		await privateBox.check();
+		await teammate.click();
+		const fields = { topic, visibility: 'private', memberEmployeeIds: [EMP_THIRD] };
+		const [refused] = await Promise.all([nextCreateResponse(), submit.click()]);
+		expect(refused.status()).toBe(409);
+		expect(refused.request().postDataJSON()).toEqual({ name: NAME_GENERAL, ...fields });
+		await expect.poll(() => toastTexts(page)).toContainEqual(expect.stringContaining(T.UPDATE_FAILED));
+		await expect(submit).toBeEnabled();
+		await expect(nameField).toHaveValue(NAME_GENERAL);
+		await expect(topicField).toHaveValue(topic);
+		await expect(privateBox).toBeChecked();
+		await expect(teammate).toHaveAttribute('aria-pressed', 'true');
+		await nameField.fill(correctedName);
+		served.script.refuse = {};
+		const [created] = await Promise.all([nextCreateResponse(), submit.click()]);
+		expect(created.status()).toBe(201);
+		expect(created.request().postDataJSON()).toEqual({ name: correctedName, ...fields });
+		const { conversation } = (await created.json()) as { conversation: { id: string } };
+		expect(conversation).toMatchObject({
+			id: expect.any(String),
+			name: correctedName,
+			topic,
+			visibility: 'private'
+		});
+		expect(conversation.id.length).toBeGreaterThan(0);
+		const path = `/chat/${conversation.id}`;
+		await expect(page).toHaveURL(APP_ORIGIN + path);
+		await expect(form).toBeHidden();
+		await expect(chatPane(page)).toContainText(filled('START_OF_CHANNEL', { name: correctedName }));
+		const freshList = page
+			.waitForEvent(
+				'framenavigated',
+				(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname === path
+			)
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === channels
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await freshList).response();
+		expect(response?.status()).toBe(200);
+		const { conversations } = (await response!.json()) as { conversations: { id: string; name: string }[] };
+		expect(conversations.map((channel) => channel.id).sort()).toEqual(
+			[ID_GENERAL, ID_RANDOM, conversation.id].sort()
+		);
+		expect(conversations).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: ID_GENERAL, name: NAME_GENERAL }),
+				expect.objectContaining({
+					id: conversation.id,
+					name: correctedName,
+					topic,
+					visibility: 'private',
+					memberCount: 2
+				})
+			])
+		);
+		await expect(listPane(page).locator(`a[href="${path}"]`)).toHaveAttribute('aria-current', 'page');
+		await expect(chatPane(page)).toContainText(filled('START_OF_CHANNEL', { name: correctedName }));
+		await expect(chatPane(page)).toContainText(T.PRIVATE_CHANNEL);
+		expect(served.calls.filter((call) => call.method === 'POST' && call.path === channels)).toHaveLength(2);
+	});
 });
