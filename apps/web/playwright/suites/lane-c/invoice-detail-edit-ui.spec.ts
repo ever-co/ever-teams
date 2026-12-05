@@ -2008,4 +2008,64 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		expect(store.writesOf().map((call) => `${call.method} ${call.path}`)).toEqual([`PUT ${WITH_ITEMS_PATH}`]);
 		expect(consoleFindings(shield)).toEqual([]);
 	});
+
+	test('sending a draft explains an accepted email whose status change was refused', async ({ page, fixture }) => {
+		const store = await serveInvoices(page, {
+			invoice: servedInvoice({ status: 'DRAFT' }),
+			actionRefusal: { status: 503, message: 'Status temporarily unavailable' }
+		});
+		await signInAndVisit(page, fixture, INVOICES_PATH + '/' + INVOICE_ID, { scenario: FULL_SET });
+		await primaryButton(page, T.actions.SEND).click();
+		const dialog = openDialog(page);
+		await expect(fieldInput(page, T.send.RECIPIENT)).toHaveValue(CLIENT_EMAIL);
+		const emailPath = '/invoices/email/' + encodeURIComponent(CLIENT_EMAIL);
+		const put = (path: string) =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + '/api' + path
+			);
+		const [email, mark] = await Promise.all([
+			put(emailPath),
+			put(ACTION_PATH),
+			primaryButton(page, T.send.CONFIRM).click()
+		]);
+		expect(email.status()).toBe(202);
+		expect(email.request().postDataJSON()).toMatchObject({
+			params: { invoiceId: INVOICE_ID, invoiceNumber: SERVED_NUMBER, tenantId: TENANT_ID, organizationId: ORG_ID }
+		});
+		expect(mark.status()).toBe(503);
+		expect(mark.request().postDataJSON()).toEqual({
+			status: 'SENT',
+			organizationId: ORG_ID,
+			tenantId: TENANT_ID,
+			expectedUpdatedAt: SERVED_UPDATED_AT
+		});
+		await expect(dialog).toBeHidden();
+		const notice = page.locator('[data-sonner-toast]').filter({ hasText: T.send.NOT_MARKED });
+		await expect(notice).toContainText(filled(T.send.SENT, { number: String(SERVED_NUMBER), email: CLIENT_EMAIL }));
+		await expect(notice.getByText(T.send.NOT_MARKED, { exact: true })).toBeVisible();
+		await expect(standingBadge(page)).toHaveText(T.status.DRAFT);
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin + url.pathname === MOCK_API_ORIGIN + '/api' + DETAIL_READ_PATH
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const refreshed = await (await read).response();
+		expect(refreshed?.status()).toBe(200);
+		expect(await refreshed!.json()).toMatchObject({ id: INVOICE_ID, status: 'DRAFT' });
+		await expect(standingBadge(page)).toHaveText(T.status.DRAFT);
+		await expect(primaryButton(page, T.actions.SEND)).toBeVisible();
+		expect(store.writesOf().map((call) => [call.method, call.path])).toEqual([
+			['PUT', emailPath],
+			['PUT', ACTION_PATH]
+		]);
+	});
 });
