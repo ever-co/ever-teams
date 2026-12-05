@@ -8543,6 +8543,28 @@
 		"SAVE_FAILED_DESCRIPTION": "Профилът ви не е променен. Проверете връзката си и опитайте отново.",
 		"TRY_AGAIN": "Опитайте отново"
 	},
+	"licence": {
+		"SECTION": "Лиценз",
+		"OPTIONAL": "Лицензът не е задължителен. Всички функции работят и без него, за произволен брой членове.",
+		"CONNECTION_LABEL": "Връзка с Ever Platform",
+		"CONNECTED": "Свързано",
+		"NOT_CONNECTED": "Не е свързано",
+		"PLAN_LABEL": "Текущ план",
+		"FREE": "Безплатно под AGPL",
+		"PLAN_EXPIRED": "{plan} (изтекъл)",
+		"MEMBERS_LABEL": "Членове",
+		"MEMBERS": "{members, plural, one {# член} other {# членове}}",
+		"MEMBERS_COVERED": "{members, plural, one {# член} other {# членове}}, лицензът покрива {covered, number}",
+		"MEMBERS_COUNTED": "Активни хора: {employees, number} · Активни агенти: {agents, number}",
+		"ADD_MEMBERS": "Добавяне на членове",
+		"SEE_LICENCES": "Вижте лицензите",
+		"ADDRESS_HINT": "Копирайте адреса и го отворете в браузъра си",
+		"COPY_ADDRESS": "Копиране на адреса",
+		"ADDRESS_COPIED": "Адресът е копиран",
+		"ADDRESS_NOT_COPIED": "Адресът не можа да се копира. Маркирайте го и го копирайте ръчно.",
+		"NOTICE_OVER": "Имате {members, plural, one {# член} other {# членове}}. Лицензът ви покрива {covered, number}. Добавете {extra, plural, one {# член} other {# членове}}: {price} на член на месец.",
+		"NOTICE_NO_LICENCE": "Имате {members, plural, one {# член} other {# членове}}. Безплатно под AGPL. Използвате го за бизнеса си? Един лиценз покрива {covered, plural, one {# член} other {# членове}}, а всеки допълнителен член струва {price} на месец."
+	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "Само за четене",
 		"READ_ONLY": "Отчет само за четене, споделен от {app}. Данни към {time}.",

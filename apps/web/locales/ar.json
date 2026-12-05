@@ -8543,6 +8543,28 @@
 		"SAVE_FAILED_DESCRIPTION": "لم يتغير ملفك الشخصي. تحقق من اتصالك وحاول مرة أخرى.",
 		"TRY_AGAIN": "حاول مرة أخرى"
 	},
+	"licence": {
+		"SECTION": "الترخيص",
+		"OPTIONAL": "الترخيص اختياري. تعمل جميع الميزات بدونه، لأي عدد من الأعضاء.",
+		"CONNECTION_LABEL": "الاتصال بـ Ever Platform",
+		"CONNECTED": "متصل",
+		"NOT_CONNECTED": "غير متصل",
+		"PLAN_LABEL": "الخطة الحالية",
+		"FREE": "مجاني بموجب رخصة AGPL",
+		"PLAN_EXPIRED": "{plan} (منتهية)",
+		"MEMBERS_LABEL": "الأعضاء",
+		"MEMBERS": "{members, plural, zero {لا أعضاء} one {عضو واحد} two {عضوان} few {# أعضاء} many {# عضوًا} other {# عضو}}",
+		"MEMBERS_COVERED": "{members, plural, zero {لا أعضاء} one {عضو واحد} two {عضوان} few {# أعضاء} many {# عضوًا} other {# عضو}}، والترخيص يغطي {covered, number}",
+		"MEMBERS_COUNTED": "الأشخاص النشطون: {employees, number} · الوكلاء النشطون: {agents, number}",
+		"ADD_MEMBERS": "إضافة أعضاء",
+		"SEE_LICENCES": "عرض التراخيص",
+		"ADDRESS_HINT": "انسخ العنوان وافتحه في متصفحك",
+		"COPY_ADDRESS": "نسخ العنوان",
+		"ADDRESS_COPIED": "تم نسخ العنوان",
+		"ADDRESS_NOT_COPIED": "تعذر نسخ العنوان. حدده وانسخه يدويًا.",
+		"NOTICE_OVER": "لديك {members, plural, zero {لا أعضاء} one {عضو واحد} two {عضوان} few {# أعضاء} many {# عضوًا} other {# عضو}}. ترخيصك يغطي {covered, number}. أضف {extra, plural, zero {لا أعضاء} one {عضوًا واحدًا} two {عضوين} few {# أعضاء} many {# عضوًا} other {# عضو}}: {price} لكل عضو شهريًا.",
+		"NOTICE_NO_LICENCE": "لديك {members, plural, zero {لا أعضاء} one {عضو واحد} two {عضوان} few {# أعضاء} many {# عضوًا} other {# عضو}}. مجاني بموجب رخصة AGPL. هل تستخدمه في عملك؟ يغطي الترخيص {covered, plural, zero {لا أعضاء} one {عضوًا واحدًا} two {عضوين} few {# أعضاء} many {# عضوًا} other {# عضو}}، ثم {price} شهريًا لكل عضو إضافي."
+	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "للقراءة فقط",
 		"READ_ONLY": "تقرير للقراءة فقط تمت مشاركته من {app}. الأرقام حتى {time}.",

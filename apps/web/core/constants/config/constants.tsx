@@ -491,6 +491,15 @@ export const smtpConfiguration: () => I_SMTPRequest = () => ({
 	password: SMTP_PASSWORD
 });
 
+/**
+ * The domain of the hosted Ever Teams: its app, its API and its cookies live under it. This file is the one
+ * place an Ever host may be written (test/architecture/self-hostable-docker-image.test.ts), so the domain is
+ * named here for the server code that recognises a deployment Ever operates by it
+ * (core/lib/ever-platform/licence-links.ts). It is only compared with: nothing is requested from it, and
+ * nothing defaults to it.
+ */
+export const EVER_TEAMS_HOSTED_DOMAIN = 'ever.team';
+
 // Cookies
 export const COOKIE_DOMAINS = getNextPublicEnv('NEXT_PUBLIC_COOKIE_DOMAINS', {
 	default: process.env.NEXT_PUBLIC_COOKIE_DOMAINS || 'ever.team',

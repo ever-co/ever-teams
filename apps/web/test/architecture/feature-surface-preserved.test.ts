@@ -2101,10 +2101,12 @@ describe('Ever Teams feature surface preservation', () => {
 		// 419 files and 536 verbs with the sites the signed-in person signed in from (/api/embed/grants GET, [id] DELETE;
 		// #5595).
 		// 420 files and 537 verbs with the call that adds one assignee to a task (/api/tasks/[id]/members/[employeeId] PUT).
-		expect(routes.filter((value) => /\/route\.[jt]s$/.test(value))).toHaveLength(420);
+		// 421 files and 538 verbs with the licence summary of a self-hosted workspace (/api/licence-summary GET; #5960,
+		// ever-gauzy #12344).
+		expect(routes.filter((value) => /\/route\.[jt]s$/.test(value))).toHaveLength(421);
 		expect(
 			routes.filter((value) => /\/route\.[jt]s::(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(value))
-		).toHaveLength(537);
+		).toHaveLength(538);
 		expect(routes).toEqual(
 			expect.arrayContaining([
 				// Proxy mode twin of Gauzy's e-mail verification status (#5677)
@@ -2366,6 +2368,8 @@ describe('Ever Teams feature surface preservation', () => {
 				'apps/web/app/api/ever-stats/enabled/route.ts::PUT',
 				'apps/web/app/api/ever-stats/last/route.ts::GET',
 				'apps/web/app/api/ever-stats/status/route.ts::GET',
+				// The licence summary of a self-hosted workspace, read from its own Gauzy API (ever-gauzy #12344; #5960)
+				'apps/web/app/api/licence-summary/route.ts::GET',
 				// Public path of the workspace sign-in handler, which lives in a private folder the router skips
 				'apps/web/app/api/auth/signin-workspace/route.ts::POST'
 			])

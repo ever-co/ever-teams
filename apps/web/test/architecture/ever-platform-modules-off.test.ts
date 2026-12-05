@@ -11,6 +11,8 @@
  *   NEXT_PUBLIC_EVER_CONNECT_ENABLED unset, /api/ever-connect/* answers 404 without a request.
  * - The Ever Platform hosts appear in string literals only under core/lib/ever-platform and the section's
  *   own components, and the Ever Platform base URL variable only under core/lib/ever-platform.
+ * - The address check of the licence suggestions (core/lib/ever-platform/licence-links) names Ever hosts, so only
+ *   the server side of /api/licence-summary imports it: the browser gets the addresses checked, as text.
  *
  * Each scan is first run against a known-bad input, which it must flag.
  */
@@ -108,6 +110,16 @@ const RULES: Rule[] = [
 		reason: 'the server-side statistics settings never reach browser code'
 	},
 	{
+		guarded: /^core\/lib\/ever-platform\/licence-links(\.ts)?$/,
+		importers: [/^core\/services\/server\/ever-platform\//],
+		reason: 'the address check of the licence suggestions names Ever hosts, so it stays on the server (the browser gets the addresses checked from /api/licence-summary)'
+	},
+	{
+		guarded: /^core\/services\/server\/ever-platform\/licence-summary(\.ts)?$/,
+		importers: [/^app\/api\/licence-summary\//],
+		reason: 'the server side of the licence summary is reached only from its own route'
+	},
+	{
 		guarded: /^(core\/components\/pages\/settings\/team\/ever-|core\/hooks\/ever-platform\/|core\/services\/client\/api\/ever-platform(\/|$))/,
 		importers: [
 			/^app\/\[locale\]\/\(main\)\/settings\/team\/page\.tsx$/,
@@ -184,6 +196,31 @@ describe('the scanners (known-bad inputs)', () => {
 		];
 		expect(scanHosts(bad)).toHaveLength(2);
 		expect(scanHosts([{ file: 'core/lib/ever-platform/stats-config.ts', source: "const d = 'https://api.ever.co';\n" }])).toEqual([]);
+	});
+
+	it('flag the licence address check, or the server side of the summary, imported by browser code', () => {
+		const bad = [
+			{
+				file: 'core/components/settings/pages/workspace/workspace-licence-section.tsx',
+				source: "import { safeLicenceLink } from '@/core/lib/ever-platform/licence-links';\n"
+			},
+			{
+				file: 'core/hooks/licence/use-licence-summary.ts',
+				source: "import { checkedLicenceSummary } from '@/core/services/server/ever-platform/licence-summary';\n"
+			}
+		];
+		expect(scanImports(bad)).toHaveLength(2);
+		const good = [
+			{
+				file: 'core/services/server/ever-platform/licence-summary.ts',
+				source: "import { safeLicenceLink } from '@/core/lib/ever-platform/licence-links';\n"
+			},
+			{
+				file: 'app/api/licence-summary/route.ts',
+				source: "import { checkedLicenceSummary } from '@/core/services/server/ever-platform/licence-summary';\n"
+			}
+		];
+		expect(scanImports(good)).toEqual([]);
 	});
 });
 

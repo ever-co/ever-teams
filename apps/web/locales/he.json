@@ -8543,6 +8543,28 @@
 		"SAVE_FAILED_DESCRIPTION": "הפרופיל שלך לא השתנה. כדאי לבדוק את החיבור ולנסות שוב.",
 		"TRY_AGAIN": "לנסות שוב"
 	},
+	"licence": {
+		"SECTION": "רישיון",
+		"OPTIONAL": "הרישיון הוא רשות. כל היכולות פועלות גם בלעדיו, לכל מספר של חברים.",
+		"CONNECTION_LABEL": "חיבור ל־Ever Platform",
+		"CONNECTED": "מחובר",
+		"NOT_CONNECTED": "לא מחובר",
+		"PLAN_LABEL": "התוכנית הנוכחית",
+		"FREE": "חינם תחת AGPL",
+		"PLAN_EXPIRED": "{plan} (פג תוקף)",
+		"MEMBERS_LABEL": "חברים",
+		"MEMBERS": "{members, plural, one {חבר אחד} two {שני חברים} other {# חברים}}",
+		"MEMBERS_COVERED": "{members, plural, one {חבר אחד} two {שני חברים} other {# חברים}}, הרישיון מכסה {covered, number}",
+		"MEMBERS_COUNTED": "אנשים פעילים: {employees, number} · סוכנים פעילים: {agents, number}",
+		"ADD_MEMBERS": "הוספת חברים",
+		"SEE_LICENCES": "הצגת הרישיונות",
+		"ADDRESS_HINT": "העתיקו את הכתובת ופתחו אותה בדפדפן",
+		"COPY_ADDRESS": "העתקת הכתובת",
+		"ADDRESS_COPIED": "הכתובת הועתקה",
+		"ADDRESS_NOT_COPIED": "לא ניתן היה להעתיק את הכתובת. סמנו אותה והעתיקו ידנית.",
+		"NOTICE_OVER": "יש לכם {members, plural, one {חבר אחד} two {שני חברים} other {# חברים}}. הרישיון שלכם מכסה {covered, number}. הוסיפו {extra, plural, one {חבר אחד} two {שני חברים} other {# חברים}}: {price} לחבר לחודש.",
+		"NOTICE_NO_LICENCE": "יש לכם {members, plural, one {חבר אחד} two {שני חברים} other {# חברים}}. חינם תחת AGPL. משתמשים בו בעסק? רישיון מכסה {covered, plural, one {חבר אחד} two {שני חברים} other {# חברים}}, ועוד {price} לחודש לכל חבר נוסף."
+	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "קריאה בלבד",
 		"READ_ONLY": "דוח לקריאה בלבד ששותף מ-{app}. נתונים נכון ל-{time}.",

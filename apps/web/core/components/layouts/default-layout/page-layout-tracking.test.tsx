@@ -31,6 +31,8 @@ jest.mock('./global-header', () => ({
 // The time zone notice reads the signed-in user: its own test covers it
 jest.mock('./time-zone-notice', () => ({ TimeZoneNotice: () => null }));
 jest.mock('./tab-organization-notice', () => ({ TabOrganizationNotice: () => null }));
+// Says nothing unless a self-hosted workspace's administrator has a suggestion (licence-members-notice.test.tsx)
+jest.mock('./licence-members-notice', () => ({ LicenceMembersNotice: () => null }));
 jest.mock('./page-content-scroller', () => ({
 	PageContentScroller: ({ children }: { children: React.ReactNode }) => <div>{children}</div>
 }));

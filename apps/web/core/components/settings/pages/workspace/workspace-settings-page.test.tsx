@@ -61,6 +61,8 @@ jest.mock('next-intl', () => ({
 }));
 // The danger zone (#5207) reads its own hook, which these tests leave out
 jest.mock('./workspace-danger-section', () => ({ WorkspaceDangerSection: () => null }));
+// The Licence section reads its own answer (workspace-licence-section.test.tsx), which these tests leave out
+jest.mock('./workspace-licence-section', () => ({ WorkspaceLicenceSection: () => null }));
 jest.mock('@/core/hooks/settings/use-workspace-settings', () => ({
 	useWorkspaceSettings: () => mockSettings
 }));

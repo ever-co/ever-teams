@@ -8543,6 +8543,28 @@
 		"SAVE_FAILED_DESCRIPTION": "Ваш профиль не изменился. Проверьте подключение и попробуйте ещё раз.",
 		"TRY_AGAIN": "Попробовать ещё раз"
 	},
+	"licence": {
+		"SECTION": "Лицензия",
+		"OPTIONAL": "Лицензия необязательна. Все функции работают и без неё, при любом числе участников.",
+		"CONNECTION_LABEL": "Подключение к Ever Platform",
+		"CONNECTED": "Подключено",
+		"NOT_CONNECTED": "Не подключено",
+		"PLAN_LABEL": "Текущий тариф",
+		"FREE": "Бесплатно по лицензии AGPL",
+		"PLAN_EXPIRED": "{plan} (срок истёк)",
+		"MEMBERS_LABEL": "Участники",
+		"MEMBERS": "{members, plural, one {# участник} few {# участника} many {# участников} other {# участника}}",
+		"MEMBERS_COVERED": "{members, plural, one {# участник} few {# участника} many {# участников} other {# участника}}, лицензия покрывает {covered, number}",
+		"MEMBERS_COUNTED": "Активные люди: {employees, number} · Активные агенты: {agents, number}",
+		"ADD_MEMBERS": "Добавить участников",
+		"SEE_LICENCES": "Посмотреть лицензии",
+		"ADDRESS_HINT": "Скопируйте адрес и откройте его в браузере",
+		"COPY_ADDRESS": "Скопировать адрес",
+		"ADDRESS_COPIED": "Адрес скопирован",
+		"ADDRESS_NOT_COPIED": "Не удалось скопировать адрес. Выделите его и скопируйте вручную.",
+		"NOTICE_OVER": "У вас {members, plural, one {# участник} few {# участника} many {# участников} other {# участника}}. Ваша лицензия покрывает {covered, number}. Добавьте в лицензию {extra, plural, one {# место} few {# места} many {# мест} other {# места}}: {price} за участника в месяц.",
+		"NOTICE_NO_LICENCE": "У вас {members, plural, one {# участник} few {# участника} many {# участников} other {# участника}}. Бесплатно по лицензии AGPL. Используете в бизнесе? Лицензия покрывает {covered, plural, one {# участника} few {# участников} many {# участников} other {# участника}}, каждый следующий участник стоит {price} в месяц."
+	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "Только чтение",
 		"READ_ONLY": "Отчёт только для чтения из {app}. Данные на {time}.",

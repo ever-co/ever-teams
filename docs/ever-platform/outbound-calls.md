@@ -4,8 +4,9 @@
 
 Every call the optional Ever Platform features of the Ever Teams web app can make, with what it carries and
 what switches it off. With `EVER_STATS_ENABLED=false` and `NEXT_PUBLIC_EVER_CONNECT_ENABLED` unset, the web
-app makes none of them: the [egress audit](../../tools/egress-audit/README.md) proves it on every change, from
-the web server and from the UI in a real browser.
+app makes none of calls 1 to 6: the [egress audit](../../tools/egress-audit/README.md) proves it on every change,
+from the web server and from the UI in a real browser. Call 7 is not behind those settings because it never
+leaves the installation: it asks the Gauzy API the app is configured with, and nothing else.
 
 | # | Call | Made by | When | To | Carries | Switched off by |
 |---|---|---|---|---|---|---|
@@ -15,10 +16,24 @@ the web server and from the UI in a real browser.
 | 4 | Connection health | The browser of a signed-in team manager (or the web server's `/api/ever-connect` routes, when the browser reaches the API through this app) | When *Settings → Team* opens, at most every 5 minutes | `GET /api/ever-connect/health` on the Gauzy API | The person's own token and tenant | `NEXT_PUBLIC_EVER_CONNECT_ENABLED` unset (the default): never asked |
 | 5 | Connection parts | The same | While *Settings → Team* shows them | The Gauzy API's organization routes: `GET /api/ever-connect/{status,integrations,entitlement,audit}`, `POST /api/ever-connect/links`, `DELETE /api/ever-connect/links/{id}`, `POST /api/ever-connect/integrations/{key}/consent-url`, `POST /api/ever-connect/integrations/refresh`, `PUT /api/ever-connect/integrations/{key}` `{"enabled": false}`, `POST /api/ever-connect/entitlement/refresh` | The person's own token and tenant; a link code; the switch of one integration | `NEXT_PUBLIC_EVER_CONNECT_ENABLED` unset; the Gauzy API's `health` answering 404 or 401 |
 | 6 | App Launcher | The web server's `/api/ever-connect` routes, for a page of this app (the browser marks it same-origin) | When a page asks for the launcher's apps | `GET /api/ever-connect/launcher/config`, `GET /api/ever-connect/launcher/apps?organizationId=` on the Gauzy API | The person's own token and tenant; this app's origin (`NEXT_PUBLIC_WEB_APP_URL`, else the request's), which the Gauzy API must list in `EVER_APP_LAUNCHER_ORIGINS` | `NEXT_PUBLIC_EVER_CONNECT_ENABLED` unset; the Gauzy API's App Launcher off (its routes answer 404) |
+| 7 | Licence summary | The web server's `GET /api/licence-summary` route, for a signed-in workspace administrator (the `ADMIN` and `SUPER_ADMIN` roles); the browser asks that route only | When a page of the app opens, at most every 5 minutes | `GET /api/ever-connect/licence-summary` on the Gauzy API | The person's own token and tenant, and nothing else | Never asked for anyone who is not a workspace administrator, on a demo deployment (`NEXT_PUBLIC_DEMO=true`), or on a deployment Ever operates (`EVER_INSTALL_SOURCE=cloud`, a Gauzy API on one of Ever's domains, or a request that arrives on one of Ever's domains: the route then answers without asking). A Gauzy API without the route answers 404 and nothing is shown |
 
 Notes:
 
-- Calls 2 to 6 go to the Gauzy API the web app already uses for everything else. The web app never calls Ever
+- Call 7 only informs. A self-hosted workspace works in full with no account, no licence and no connection,
+  for any number of members: nothing in the app reads the summary to refuse, disable or limit anything. Its
+  administrators see one dismissible notice when the workspace has more members than its licence covers (or
+  more than a licence includes, when it has none), and a read-only *Licence* section in *Settings → Workspace*.
+- Whether Ever operates the deployment is never read from `NEXT_PUBLIC_WEB_APP_URL` or the branding links:
+  their defaults name Ever's hosted app, on a self-hosted installation too (`docker-compose.yml`). Such an
+  installation asks its own Gauzy API, which says "cloud" itself where Ever operates it. The address of the
+  Gauzy API does count, because it is where the request would really be sent.
+- The summary may name addresses on Ever's sites (to add members, to see the licences). The web server keeps
+  an address only when it is `https` on `ever.co`, `gauzy.co`, `ever.team` or `ever.works`, and drops any
+  other: its action is then not offered, and the app writes no address of its own in its place. The app shows
+  an address as text to copy, never as a link, image or form target: no page of a self-hosted app refers to
+  an Ever host because of it, and the browser requests nothing from one.
+- Calls 2 to 7 go to the Gauzy API the web app already uses for everything else. The web app never calls Ever
   Platform for the connection: the Gauzy API does, under its own switches (see the Gauzy documentation of
   its Ever Platform plugin). The browser never talks to an Ever Platform host.
 - The Gauzy API answers calls 2 and 4 only when it declares that it serves Ever Teams
