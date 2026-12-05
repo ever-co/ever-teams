@@ -363,103 +363,116 @@ test('scheduling from a page left open proposes midnight on the following day', 
 	expect(appointments).toHaveLength(1);
 });
 
-test('scheduling with a teammate and a guest stores the member invitation and guest email separately', async ({
-	app,
-	page,
-	fixture,
-	mock
-}) => {
-	const title = 'Teammate plus guest scheduling';
-	const guestEmail = 'guest@example.test';
-	await page.clock.setFixedTime(new Date('2027-03-22T12:00:00Z'));
-	const appointments = MOCK_ORIGIN + '/api/employee-appointment';
-	const invitedPath = appointments + '/invited';
-	await page.route(
-		(url) => url.origin + url.pathname === invitedPath,
-		async (route) => {
-			if (route.request().method() !== 'GET') return route.fallback();
-			const response = await route.fetch();
-			return route.fulfill({ response, status: 200, json: [] });
-		}
-	);
-	const [capability] = await Promise.all([
-		page.waitForResponse(
-			(response) => response.request().method() === 'GET' && response.url().split('?')[0] === invitedPath
-		),
-		app('/meet', { requireShell: false })
-	]);
-	expect(capability.ok()).toBe(true);
-	expect(await capability.json()).toEqual([]);
-	await page.getByTestId('meetings-schedule').click();
-	const dialog = page.getByRole('dialog');
-	await dialog.locator('#meeting-title').fill(title);
-
-	await dialog.getByTestId('meeting-team-members').click();
-	await page.getByRole('option').filter({ hasText: fixture.names.teammate }).click();
-
-	const address = dialog.getByRole('textbox', { name: 'Participants', exact: true });
-	const chips = dialog.getByRole('list', { name: 'Participants', exact: true }).getByRole('listitem');
-	await address.click();
-	await address.fill(guestEmail);
-	await address.press('Enter');
-	await expect(chips).toHaveText([fixture.names.teammate, guestEmail]);
-
-	const responsePromise = page.waitForResponse((response) => {
-		const url = new URL(response.url());
-		return (
-			response.request().method() === 'POST' &&
-			url.origin === MOCK_ORIGIN &&
-			url.pathname === '/api/employee-appointment'
+for (const example of [
+	{
+		name: 'scheduling with a teammate and a guest stores the member invitation and guest email separately',
+		supportsMemberInvitations: true
+	},
+	{
+		name: 'scheduling on an email only workspace keeps both the teammate and guest invitations',
+		supportsMemberInvitations: false
+	}
+]) {
+	test(example.name, async ({ app, page, fixture, mock }) => {
+		const title = 'Teammate plus guest scheduling';
+		const capabilityStatus = example.supportsMemberInvitations ? 200 : 404;
+		const capabilityBody = example.supportsMemberInvitations
+			? []
+			: { statusCode: 404, message: 'Invitations are unavailable' };
+		const guestEmail = 'guest@example.test';
+		await page.clock.setFixedTime(new Date('2027-03-22T12:00:00Z'));
+		const appointments = MOCK_ORIGIN + '/api/employee-appointment';
+		const invitedPath = appointments + '/invited';
+		await page.route(
+			(url) => url.origin + url.pathname === invitedPath,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				return route.fulfill({ response, status: capabilityStatus, json: capabilityBody });
+			}
 		);
+		const [capability] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'GET' && response.url().split('?')[0] === invitedPath
+			),
+			app('/meet', { requireShell: false })
+		]);
+		expect(capability.status()).toBe(capabilityStatus);
+		expect(await capability.json()).toEqual(capabilityBody);
+		await page.getByTestId('meetings-schedule').click();
+		const dialog = page.getByRole('dialog');
+		await dialog.locator('#meeting-title').fill(title);
+
+		await dialog.getByTestId('meeting-team-members').click();
+		await page.getByRole('option').filter({ hasText: fixture.names.teammate }).click();
+
+		const address = dialog.getByRole('textbox', { name: 'Participants', exact: true });
+		const chips = dialog.getByRole('list', { name: 'Participants', exact: true }).getByRole('listitem');
+		await address.click();
+		await address.fill(guestEmail);
+		await address.press('Enter');
+		await expect(chips).toHaveText([fixture.names.teammate, guestEmail]);
+
+		const responsePromise = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'POST' &&
+				url.origin === MOCK_ORIGIN &&
+				url.pathname === '/api/employee-appointment'
+			);
+		});
+		await dialog.getByRole('button', { name: 'Schedule', exact: true }).click();
+		const response = await responsePromise;
+		expect(response.ok()).toBe(true);
+		const recipientFields = {
+			agenda: title,
+			employeeId: fixture.ids.employee,
+			...(example.supportsMemberInvitations
+				? { inviteeEmployeeIds: [fixture.ids.teammateEmployee], emails: guestEmail }
+				: { emails: 'teammate@example.test, ' + guestEmail })
+		};
+		const posted = response.request().postDataJSON();
+		expect(posted).toMatchObject(recipientFields);
+		if (!example.supportsMemberInvitations) expect(posted).not.toHaveProperty('inviteeEmployeeIds');
+		const appointmentId = (await response.json()).id;
+		expect(appointmentId).toBeTruthy();
+
+		const confirmation = dialog.getByTestId('meeting-scheduled');
+		await expect(confirmation).toBeVisible();
+		await expect(confirmation).toContainText(title);
+		await expect(confirmation).toContainText('The people you added get a short email');
+
+		await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.method() === 'GET' &&
+						request.frame() === page.mainFrame() &&
+						url.origin === MOCK_ORIGIN &&
+						url.pathname === '/api/employee-appointment'
+					);
+				})
+			);
+		const [request] = await Promise.all([read, page.reload()]);
+		const stored = await request.response();
+		if (!stored) throw new Error('The reloaded page received no appointments response');
+		expect(stored.status()).toBe(200);
+		expect((await stored.json()).items).toContainEqual(
+			expect.objectContaining({ ...recipientFields, id: appointmentId })
+		);
+		await expect(
+			page.getByTestId('scheduled-meeting').getByRole('button', { name: `Actions for ${title}`, exact: true })
+		).toBeVisible();
+		expect(
+			(await mock.calls('/api/employee-appointment')).filter(
+				(call) => call.method === 'POST' && call.path === '/api/employee-appointment'
+			)
+		).toHaveLength(1);
 	});
-	await dialog.getByRole('button', { name: 'Schedule', exact: true }).click();
-	const response = await responsePromise;
-	expect(response.ok()).toBe(true);
-	const recipientFields = {
-		agenda: title,
-		employeeId: fixture.ids.employee,
-		inviteeEmployeeIds: [fixture.ids.teammateEmployee],
-		emails: guestEmail
-	};
-	expect(response.request().postDataJSON()).toMatchObject(recipientFields);
-	const appointmentId = (await response.json()).id;
-	expect(appointmentId).toBeTruthy();
-
-	const confirmation = dialog.getByTestId('meeting-scheduled');
-	await expect(confirmation).toBeVisible();
-	await expect(confirmation).toContainText(title);
-	await expect(confirmation).toContainText('The people you added get a short email');
-
-	await dialog.getByRole('button', { name: 'Done', exact: true }).click();
-	const read = page
-		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
-		.then(() =>
-			page.waitForRequest((request) => {
-				const url = new URL(request.url());
-				return (
-					request.method() === 'GET' &&
-					request.frame() === page.mainFrame() &&
-					url.origin === MOCK_ORIGIN &&
-					url.pathname === '/api/employee-appointment'
-				);
-			})
-		);
-	const [request] = await Promise.all([read, page.reload()]);
-	const stored = await request.response();
-	if (!stored) throw new Error('The reloaded page received no appointments response');
-	expect(stored.status()).toBe(200);
-	expect((await stored.json()).items).toContainEqual(
-		expect.objectContaining({ ...recipientFields, id: appointmentId })
-	);
-	await expect(
-		page.getByTestId('scheduled-meeting').getByRole('button', { name: `Actions for ${title}`, exact: true })
-	).toBeVisible();
-	expect(
-		(await mock.calls('/api/employee-appointment')).filter(
-			(call) => call.method === 'POST' && call.path === '/api/employee-appointment'
-		)
-	).toHaveLength(1);
-});
+}
 
 test('removing a guest before scheduling keeps only the intended participants', async ({ app, page }) => {
 	const title = 'Guest cleanup';
