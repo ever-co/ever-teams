@@ -324,7 +324,7 @@ const TOOL_TITLES = [
 	'Eraser — E or 0'
 ];
 
-async function paintRectangle(page: Page, corner = { x: 350, y: 300 }) {
+async function paintRectangle(page: Page, corner = { x: 350, y: 300 }, size = { width: 180, height: 120 }) {
 	// The tool: the toolbar button, because the shortcut in its title does not reach Excalidraw from this page
 	// (`probe-board-run-4.log` R1: pressing `r` left the active tool on `Selection — V or 1`).
 	await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Rectangle"]').click({ timeout: 15_000 });
@@ -334,9 +334,9 @@ async function paintRectangle(page: Page, corner = { x: 350, y: 300 }) {
 
 	const canvasBox = await page.locator('.excalidraw__canvas.static').boundingBox();
 	if (!canvasBox) throw new Error('the static canvas has no box to draw on');
-	// Draw a 180x120 rectangle. The default corner matches the original drawing probe.
+	// The default size and corner match the original drawing probe.
 	const start = { x: Math.round(canvasBox.x + corner.x), y: Math.round(canvasBox.y + corner.y) };
-	const end = { x: start.x + 180, y: start.y + 120 };
+	const end = { x: start.x + size.width, y: start.y + size.height };
 	await page.mouse.move(start.x, start.y);
 	await page.mouse.down();
 	await page.mouse.move(end.x, end.y, { steps: 12 });
@@ -1091,5 +1091,46 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		await page.keyboard.press('Control+z');
 		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(shape);
 		expectAllowedHosts(traffic, 'opening a drawing from disk');
+	});
+
+	test('copying a selected whiteboard shape into another tab keeps it editable', async ({ app, context }) => {
+		const traffic = await guardHosts(context);
+		const source = await app('/board');
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await source.evaluate(() => navigator.clipboard.writeText('Whiteboard copy pending'));
+		const upper = await paintRectangle(source);
+		if (!upper.darkBox || !upper.pageBox) throw new Error('The upper rectangle was not painted');
+		const upperBounds = upper.darkBox;
+		await paintRectangle(source, { x: 295, y: 480 }, { width: 95, height: 65 });
+		await expect
+			.poll(async () => (await canvasPaint(source)).darkBox?.maxY ?? -1)
+			.toBeGreaterThan(upperBounds.maxY);
+		const originalBounds = (await canvasPaint(source)).darkBox;
+		await source.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await source.mouse.click(upper.pageBox.x + 440, upper.pageBox.y + 300);
+		await source.keyboard.press('Control+c');
+		const readText = () => source.evaluate(() => navigator.clipboard.readText());
+		await expect.poll(readText).toContain('excalidraw/clipboard');
+		const copied = JSON.parse(await readText());
+		expect(copied.type).toBe('excalidraw/clipboard');
+		expect(copied.elements).toEqual([expect.objectContaining({ type: 'rectangle', width: 180, height: 120 })]);
+
+		const reader = await context.newPage();
+		await stubNextAuthSession(reader);
+		await reader.goto(APP_ORIGIN + '/board', { waitUntil: 'domcontentloaded' });
+		const canvas = reader.locator('.excalidraw__canvas.interactive');
+		await expect(canvas).toBeVisible();
+		expect((await canvasPaint(reader)).darkBox).toBeNull();
+		await canvas.click({ position: { x: 420, y: 335 } });
+		await reader.keyboard.press('Control+v');
+		await expect.poll(async () => (await canvasPaint(reader)).darkBox).not.toBeNull();
+		const pasted = (await canvasPaint(reader)).darkBox;
+		if (!pasted) throw new Error('The destination board has no painted shape');
+		expect(Math.abs(pasted.width - upperBounds.width)).toBeLessThanOrEqual(3);
+		expect(Math.abs(pasted.height - upperBounds.height)).toBeLessThanOrEqual(3);
+		await reader.keyboard.press('Delete');
+		await expect.poll(async () => (await canvasPaint(reader)).darkBox).toBeNull();
+		expect((await canvasPaint(source)).darkBox).toEqual(originalBounds);
+		expectAllowedHosts(traffic, 'copying a drawing between board tabs');
 	});
 });
