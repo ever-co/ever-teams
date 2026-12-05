@@ -2678,4 +2678,72 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		);
 		expect([...new Set(trackedTaskIds)]).toEqual([fixture.ids.task]);
 	});
+
+	test('filtering corrections by the day they were edited separates entries worked on the same day', async ({
+		page,
+		fixture
+	}) => {
+		const corrected = (id: string, title: string, hour: number, editDay: Date) => ({
+			...editedLogs(fixture)[0],
+			id,
+			taskId: id + '-task',
+			task: { id: id + '-task', title },
+			startedAt: isoOf(at(-4, hour)),
+			stoppedAt: isoOf(at(-4, hour + 1)),
+			duration: 3600,
+			editedAt: isoOf(editDay)
+		});
+		const laterDay = at(-1, 12);
+		const first = corrected('first-correction', 'Review invoices', 9, at(-2, 12));
+		const second = corrected('second-correction', 'Prepare the agenda', 11, laterDay);
+		const added = {
+			...addedLogs(fixture)[0],
+			id: 'added-only',
+			taskId: 'added-task',
+			task: { id: 'added-task', title: 'Schedule calls' },
+			startedAt: isoOf(at(-4, 8)),
+			stoppedAt: isoOf(at(-4, 9)),
+			duration: 3600,
+			editedAt: null
+		};
+		const requests = await serveChangedLogs(page, { added: [added], edited: [first, second] });
+		await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { pages: [{ items: [], total: 0 }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await openPreset(page, C.FILTER_LAST_7_DAYS);
+		await expectEntries(page, 3, 'the two corrections and original manual entry are visible');
+		const entry = (title: string) => feedEntries(page).filter({ hasText: title });
+		for (const log of [added, first, second]) await expect(entry(log.task.title)).toBeVisible();
+		const label = formatWith({
+			weekday: 'short',
+			month: 'short',
+			day: 'numeric',
+			...(laterDay.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {})
+		}).format(laterDay);
+		await filterButton(page).click();
+		await page
+			.getByRole('menuitem')
+			.filter({ has: page.getByText(M.COLUMN_EDITED_AT, { exact: true }) })
+			.click();
+		await page.getByRole('menuitemcheckbox', { name: label, exact: true }).click();
+		await closeFilterMenu(page);
+		await expectEntries(page, 1, 'one correction was made on this day');
+		await expect(entry(second.task.title)).toBeVisible();
+		await expect(entry(first.task.title)).toHaveCount(0);
+		await expect(entry(added.task.title)).toHaveCount(0);
+		await filterChip(page, label).click();
+		await expectEntries(page, 3, 'clearing the edit date restores all three entries');
+		for (const log of [added, first, second]) await expect(entry(log.task.title)).toBeVisible();
+		expect(requests).toContainEqual(
+			expect.objectContaining({
+				method: 'GET',
+				path: LOGS_PATH,
+				params: expect.objectContaining({
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA,
+					isEdited: 'true'
+				})
+			})
+		);
+	});
 });
