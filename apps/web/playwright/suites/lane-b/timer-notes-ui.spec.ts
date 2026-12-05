@@ -344,3 +344,108 @@ test('notes edited while Start is pending are saved on the same entry when the t
 			(await mock.calls('/api/timesheet/timer/' + action)).filter((req) => req.method === 'POST')
 		).toHaveLength(1);
 });
+
+test('editing notes while a timer stop is pending warns about the unsent change and keeps the submitted notes', async ({
+	app,
+	fixture,
+	mock,
+	page
+}) => {
+	const base = MOCK_ORIGIN + '/api/timesheet/timer/';
+	const runId = 'c0d0a700-b133-4000-8000-000000000355';
+	let stored = 'Review the client brief';
+	const submitted = 'Reviewed the client brief';
+	const late = 'Reviewed the client brief and added comments';
+	let releaseStop!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		releaseStop = resolve;
+	});
+	await mock.scenario({
+		manager: false,
+		timerRunning: true,
+		timerLogId: runId,
+		timerStartedAt: new Date(Date.now() - 120_000).toISOString()
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === base + 'status',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const status = await response.json();
+			if (status.lastLog?.id !== runId) return route.fulfill({ response });
+			return route.fulfill({
+				response,
+				json: { ...status, lastLog: { ...status.lastLog, description: stored } }
+			});
+		}
+	);
+	await page.route(
+		(url) => url.origin + url.pathname === base + 'stop',
+		async (route) => {
+			if (route.request().method() !== 'POST') return route.fallback();
+			await gate;
+			const response = await route.fetch();
+			const description = route.request().postDataJSON().description;
+			if (response.ok() && typeof description === 'string') stored = description;
+			return route.fulfill({ response });
+		}
+	);
+	await app('/');
+	const timer = page.locator('[data-timer-surface]:visible');
+	const edit = timer.getByRole('button', { name: 'Edit timer notes', exact: true });
+	const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
+	await edit.click();
+	await expect(notes).toHaveValue(stored);
+	await notes.fill(submitted);
+	await notes.press('Escape');
+	await expect(notes).toBeHidden();
+	try {
+		const [stop] = await Promise.all([
+			page.waitForRequest(
+				(request) =>
+					request.frame() === page.mainFrame() &&
+					request.method() === 'POST' &&
+					request.url() === base + 'stop'
+			),
+			timer.getByRole('button', { name: 'Stop timer', exact: true }).click()
+		]);
+		expect(stop.postDataJSON()).toMatchObject({
+			description: submitted,
+			taskId: fixture.ids.task,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		await edit.click();
+		await expect(notes).toHaveValue(submitted);
+		await notes.fill(late);
+		await expect(notes).toHaveValue(late);
+		const refreshed = page.waitForRequest(
+			(request) =>
+				stored === submitted &&
+				request.frame() === page.mainFrame() &&
+				request.method() === 'GET' &&
+				request.url().split('?')[0] === base + 'status'
+		);
+		releaseStop();
+		expect((await stop.response())?.ok()).toBe(true);
+		const status = await (await refreshed).response();
+		expect(status?.ok()).toBe(true);
+		expect(await status!.json()).toMatchObject({
+			running: false,
+			lastLog: { id: runId, taskId: fixture.ids.task, description: submitted }
+		});
+	} finally {
+		releaseStop();
+	}
+	await expect(page.getByText('The notes changed while the timer ran were not saved', { exact: true })).toBeVisible();
+	await expect(timer.getByRole('button', { name: 'Start timer', exact: true })).toHaveAttribute(
+		'aria-disabled',
+		'false'
+	);
+	expect(await reloadAndReadTimerStatus(page)).toMatchObject({
+		running: false,
+		lastLog: { id: runId, taskId: fixture.ids.task, description: submitted }
+	});
+	expect((await mock.calls('/api/timesheet/timer/stop')).filter((req) => req.method === 'POST')).toHaveLength(1);
+	expect((await mock.calls('/api/timesheet/timer/start')).filter((req) => req.method === 'POST')).toHaveLength(0);
+});
