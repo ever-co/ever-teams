@@ -176,3 +176,33 @@ test('recently opened in Command remembers the project and moves the reopened ta
 	await expect(recent.nth(1).getByText(project, { exact: true })).toBeVisible();
 	expect((await mock.calls('/api/timesheet/timer/')).filter((request) => request.method === 'POST')).toEqual([]);
 });
+
+test('toggling the system theme in Command keeps the explicit choice after reload', async ({ app, page }) => {
+	await page.emulateMedia({ colorScheme: 'dark' });
+	await app('/settings/personal/preferences', { scenario: { manager: false } });
+	const group = page.getByRole('group', { name: 'Theme', exact: true });
+	const choice = group.locator('input:checked');
+	const html = page.locator('html');
+	const expectAppearance = async (preference: string, rendered: 'light' | 'dark') => {
+		await expect(choice).toHaveValue(preference);
+		await expect(html).toHaveClass(new RegExp('(^|\\s)' + rendered + '(\\s|$)'));
+		await expect(html).toHaveCSS('color-scheme', rendered);
+	};
+	await expectAppearance('system', 'dark');
+	await page.getByRole('button', { name: 'Command', exact: true }).click();
+	const search = page.getByPlaceholder('Type a command or search');
+	await search.fill('Toggle theme');
+	await page
+		.getByRole('option')
+		.filter({ has: page.getByText('Toggle theme', { exact: true }) })
+		.click();
+	await expect(search).toBeHidden();
+	await expectAppearance('light', 'light');
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expectAppearance('light', 'light');
+	await group
+		.locator('label')
+		.filter({ has: page.getByText('System', { exact: true }) })
+		.click();
+	await expectAppearance('system', 'dark');
+});
