@@ -56,7 +56,40 @@ const futureOpen = {
 
 const allInvoices = [...paidInvoices, futureOpen, overdue];
 
-async function serveInvoices(page: Page, fixture: BootstrapFixture, invoices: typeof allInvoices) {
+type LedgerInvoice = Omit<(typeof allInvoices)[number], 'invoiceNumber'> & { invoiceNumber: number | null };
+
+async function serveInvoiceDetail(page: Page, fixture: BootstrapFixture, target: LedgerInvoice) {
+	const detailPath = '/api/invoices/' + target.id;
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === detailPath,
+		async (route) => {
+			const headers = {
+				'access-control-allow-origin': APP_ORIGIN,
+				'access-control-allow-credentials': 'true',
+				'access-control-allow-methods': 'GET, OPTIONS',
+				'access-control-allow-headers':
+					'authorization,content-type,tenant-id,organization-id,organization-team-id'
+			};
+			if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({
+				status: 200,
+				headers,
+				json: {
+					...target,
+					tenantId: fixture.ids.tenantA,
+					organizationId: fixture.ids.organizationA,
+					updatedAt: '2026-01-05T09:00:00.000Z',
+					invoiceItems: [],
+					terms: '',
+					invoiceType: 'BY_PROJECT_HOURS'
+				}
+			});
+		}
+	);
+}
+
+async function serveInvoices(page: Page, fixture: BootstrapFixture, invoices: LedgerInvoice[]) {
 	const calls: Array<{ page: number; take: number; status: string | null }> = [];
 	const cors = {
 		'Access-Control-Allow-Origin': APP_ORIGIN,
@@ -120,33 +153,7 @@ test.describe('Invoice ledger on a phone', () => {
 		const target = { ...overdue, id: '797e867f-7973-4580-827f-727540404040' };
 		const detailPath = '/api/invoices/' + target.id;
 		await serveInvoices(page, fixture, [target, futureOpen]);
-		await page.route(
-			(url) => url.origin === MOCK_ORIGIN && url.pathname === detailPath,
-			async (route) => {
-				const headers = {
-					'access-control-allow-origin': APP_ORIGIN,
-					'access-control-allow-credentials': 'true',
-					'access-control-allow-methods': 'GET, OPTIONS',
-					'access-control-allow-headers':
-						'authorization,content-type,tenant-id,organization-id,organization-team-id'
-				};
-				if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
-				if (route.request().method() !== 'GET') return route.fallback();
-				return route.fulfill({
-					status: 200,
-					headers,
-					json: {
-						...target,
-						tenantId: fixture.ids.tenantA,
-						organizationId: fixture.ids.organizationA,
-						updatedAt: '2026-01-05T09:00:00.000Z',
-						invoiceItems: [],
-						terms: '',
-						invoiceType: 'BY_PROJECT_HOURS'
-					}
-				});
-			}
-		);
+		await serveInvoiceDetail(page, fixture, target);
 		const writes: string[] = [];
 		page.on('request', (req) => {
 			const url = new URL(req.url());
@@ -529,4 +536,53 @@ test('loads an older void invoice and retains the first page when showing all in
 	await expect(rowLink('void-first-page')).toBeVisible();
 	await expect(rowLink('void-second-page')).toBeVisible();
 	await expect(invoiceRows).toHaveCount(51);
+});
+
+test('opening the correct invoice by keyboard when two clients have no invoice number', async ({ page, fixture }) => {
+	const target = { ...futureOpen, id: '44984898-c33c-4c8b-b1b2-80e9c15ef001', invoiceNumber: null };
+	const other = { ...overdue, id: '44984898-c33c-4c8b-b1b2-80e9c15ef002', invoiceNumber: null };
+	await serveInvoices(page, fixture, [other, target]);
+	await serveInvoiceDetail(page, fixture, target);
+	const writes: string[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_ORIGIN &&
+			url.pathname.startsWith('/api/invoices') &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + url.pathname);
+	});
+	await signInAndVisit(page, fixture, '/invoices', { scenario: { extraPermissions: ['INVOICES_VIEW'] } });
+	const linkFor = (client: string) =>
+		page
+			.getByRole('listitem')
+			.filter({ has: page.getByText(client, { exact: true }) })
+			.getByRole('link', { name: 'No number', exact: true });
+	const chosen = linkFor(target.toContact.name);
+	await expect(linkFor(other.toContact.name)).toHaveAttribute('href', '/invoices/' + other.id);
+	await expect(chosen).toHaveAttribute('href', '/invoices/' + target.id);
+	await chosen.focus();
+	await expect(chosen).toBeFocused();
+	const reply = page.waitForResponse(
+		(resp) =>
+			resp.request().method() === 'GET' && resp.url().split('?')[0] === MOCK_ORIGIN + '/api/invoices/' + target.id
+	);
+	await page.keyboard.press('Enter');
+	const detail = await reply;
+	expect(detail.status()).toBe(200);
+	expect(await detail.json()).toMatchObject({
+		id: target.id,
+		invoiceNumber: null,
+		toContactId: target.toContactId,
+		totalValue: target.totalValue
+	});
+	await expect(page).toHaveURL(APP_ORIGIN + '/invoices/' + target.id);
+	await expect(page.getByRole('heading', { level: 1, name: 'Invoice', exact: true })).toBeVisible();
+	await expect(page.getByRole('link', { name: target.toContact.name, exact: true }).first()).toHaveAttribute(
+		'href',
+		'/clients/' + target.toContactId
+	);
+	await expect(page.getByRole('link', { name: other.toContact.name, exact: true })).toHaveCount(0);
+	expect(writes).toEqual([]);
 });
