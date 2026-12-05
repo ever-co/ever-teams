@@ -1827,3 +1827,65 @@ test('a member can answer an open Inbox question in their own words', async ({ p
 	await expect(submit).toHaveCount(0);
 	expect(posts().map((call) => [call.path, parseBody(call)])).toEqual([[replyPath, { text: answer }]]);
 });
+
+test('a narrowed Inbox keeps the answer on Escape and returns to the question after sending', async ({
+	page,
+	fixture
+}) => {
+	const id = 'probe-tablet-question';
+	const title = 'Which part is ready for review?';
+	const question = notice(id, {
+		kind: 'QUESTION',
+		source: 'SYSTEM',
+		externalSource: null,
+		title,
+		requireReason: false,
+		options: [],
+		createdAt: hoursAgo(1),
+		recipient: { isRead: true }
+	});
+	await page.setViewportSize({ width: 1280, height: 800 });
+	const harness = await serveInbox(page, { items: [question] });
+	await openInbox(page, fixture);
+	const row = rowButton(page, id);
+	await row.focus();
+	await page.keyboard.press('Enter');
+	await expect(aside(page).getByLabel(T.DECISION.ANSWER_LABEL)).toBeVisible();
+	await expect(row).toBeFocused();
+	await page.setViewportSize({ width: 820, height: 980 });
+	await expect(aside(page)).toBeHidden();
+	const sheet = page.getByRole('dialog', { name: T.DETAIL.SHEET_LABEL, exact: true });
+	await expect(sheet).toBeFocused();
+	await expect(sheet).toContainText(title);
+	const field = sheet.getByRole('textbox', { name: T.DECISION.ANSWER_LABEL, exact: true });
+	await field.click();
+	const draft = 'The weekly summary';
+	await page.keyboard.type(draft);
+	await page.keyboard.press('Escape');
+	await expect(sheet).toBeVisible();
+	await expect(field).toBeFocused();
+	await expect(field).toHaveValue(draft);
+	const replyPath = INBOX_API + '/items/' + id + '/reply';
+	const posts = () => harness.calls.filter((call) => call.method === 'POST' && call.path === replyPath);
+	expect(posts()).toHaveLength(0);
+	const suffix = ' is ready.';
+	await page.keyboard.type(suffix);
+	const text = draft + suffix;
+	const accepted = page.waitForResponse(
+		(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_ORIGIN + replyPath
+	);
+	await page.keyboard.press('Tab');
+	await expect(sheet.getByRole('button', { name: T.DECISION.SEND, exact: true })).toBeFocused();
+	await page.keyboard.press('Enter');
+	const response = await accepted;
+	expect(response.status()).toBe(200);
+	expect(response.request().postDataJSON()).toEqual({ text });
+	expect(await response.json()).toMatchObject({ id, status: 'ANSWERED', response: { text } });
+	const answered = sheet.locator('[data-test="inbox-decision-answered"]');
+	await expect(answered.getByText(text, { exact: true })).toBeVisible();
+	await sheet.getByRole('button', { name: T.DETAIL.CLOSE, exact: true }).click();
+	await expect(sheet).toBeHidden();
+	await expect(row).toBeVisible();
+	await expect(row).toBeFocused();
+	expect(posts().map((call) => parseBody(call))).toEqual([{ text }]);
+});
