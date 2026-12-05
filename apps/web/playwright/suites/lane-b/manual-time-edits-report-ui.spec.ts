@@ -515,7 +515,14 @@ const servedLog = (log: Record<string, unknown>) => log;
  */
 async function serveChangedLogs(
 	page: Page,
-	script: { added?: unknown[]; edited?: unknown[]; refusal?: number; raw?: unknown; honourIds?: boolean }
+	script: {
+		added?: unknown[];
+		addedForPeriod?: (params: ServedCall['params']) => unknown[];
+		edited?: unknown[];
+		refusal?: number;
+		raw?: unknown;
+		honourIds?: boolean;
+	}
 ): Promise<ServedCall[]> {
 	const calls: ServedCall[] = [];
 	await page.route(
@@ -535,7 +542,9 @@ async function serveChangedLogs(
 				});
 			}
 			const isAdded = url.searchParams.get('logType[0]') === 'MANUAL';
-			let body: unknown = script.raw ?? (isAdded ? (script.added ?? []) : (script.edited ?? []));
+			let body: unknown =
+				script.raw ??
+				(isAdded ? (script.addedForPeriod?.(params) ?? script.added ?? []) : (script.edited ?? []));
 			if (script.honourIds && script.raw === undefined) {
 				const asked = employeeIdsOf({ method: 'GET', path: url.pathname, search: url.search, params });
 				body = (body as unknown[]).filter((row) => asked.includes((row as { employeeId: string }).employeeId));
@@ -2745,5 +2754,94 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 				})
 			})
 		);
+	});
+
+	test('removing a named task filter in the previous week reveals that week’s time correction', async ({
+		page,
+		fixture
+	}) => {
+		const week = weekPeriod();
+		const previous = { from: shiftDay(week.from, -7), to: shiftDay(week.to, -7) };
+		const current = addedLogs(fixture)[0];
+		const currentDate = shiftDay(week.from, 0);
+		currentDate.setHours(9);
+		const previousDate = shiftDay(currentDate, -7);
+		const lastTask = { id: '54426900-0000-4000-8000-000000000312', title: 'Review last week’s invoices' };
+		const logAt = (start: Date) => ({
+			startedAt: isoOf(start),
+			stoppedAt: isoOf(new Date(start.getTime() + 7_200_000))
+		});
+		const thisLog = { ...current, ...logAt(currentDate) };
+		const lastLog = {
+			...current,
+			...logAt(previousDate),
+			id: 'previous-manual-entry',
+			taskId: lastTask.id,
+			task: lastTask
+		};
+		await serveChangedLogs(page, {
+			addedForPeriod: ({ startDate, endDate }) => {
+				if (startDate === isoOf(previous.from) && endDate === isoOf(previous.to)) return [lastLog];
+				if (startDate === isoOf(week.from) && endDate === isoOf(week.to)) return [thisLog];
+				return [];
+			}
+		});
+		const daily = await serveDailyReport(page, []);
+		await serveHistory(page, { pages: [{ items: [], total: 0 }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const pickedName = fixture.names.task;
+		const entry = (title: string) => feedEntries(page).filter({ hasText: title });
+		await expect(entry(pickedName)).toBeVisible();
+		await filterButton(page).click();
+		const tasksCategory = page.getByRole('menuitem').filter({ has: page.getByText(C.TASKS, { exact: true }) });
+		await tasksCategory.click();
+		await page.getByRole('menuitemcheckbox', { name: pickedName, exact: true }).click();
+		await closeFilterMenu(page);
+		const remove = filterChip(page, pickedName);
+		await expect(remove).toBeVisible();
+		const previousRead = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === isoOf(previous.from) &&
+				url.searchParams.get('endDate') === isoOf(previous.to) &&
+				url.searchParams.get('logType[0]') === 'MANUAL'
+			);
+		});
+		await periodGroup(page).getByRole('button', { name: PERIOD.PREVIOUS, exact: true }).click();
+		const response = await (await previousRead).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([lastLog]);
+		await expect(feedRegion(page).getByText(M.NO_MATCH_TITLE, { exact: true })).toBeVisible();
+		await expect(remove.locator('..').getByText(pickedName, { exact: true })).toBeVisible();
+		await expect
+			.poll(() =>
+				daily.some(
+					(call) =>
+						call.params['taskIds[0]'] === fixture.ids.task &&
+						call.params.startDate === isoOf(previous.from) &&
+						call.params.endDate === isoOf(previous.to) &&
+						call.params.tenantId === fixture.ids.tenantA &&
+						call.params.organizationId === fixture.ids.organizationA
+				)
+			)
+			.toBe(true);
+		await remove.click();
+		await expect(remove).toHaveCount(0);
+		await expectEntries(page, 1, 'only the manual entry of the previous week remains');
+		await expect
+			.poll(() =>
+				daily.some(
+					({ params }) =>
+						params.startDate === isoOf(previous.from) &&
+						params.endDate === isoOf(previous.to) &&
+						!Object.keys(params).some((key) => key.startsWith('taskIds['))
+				)
+			)
+			.toBe(true);
+		await expect(entry(lastTask.title)).toBeVisible();
+		await expect(entry(pickedName)).toHaveCount(0);
 	});
 });
