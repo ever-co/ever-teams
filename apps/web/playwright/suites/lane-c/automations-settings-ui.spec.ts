@@ -2314,4 +2314,71 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		await expect(firstSwitch).toBeChecked();
 		await expect(secondSwitch).not.toBeChecked();
 	});
+
+	test('refreshing an automation history shows a new run for the same rule', async ({ page, fixture }) => {
+		await turnAutomationsOnHere(page);
+		const rule = ruleOf('bbbb0000-0000-4000-8000-000000000339', 'Route completed tasks', { position: 0 });
+		const path = ROUTE + '/' + rule.id + '/runs';
+		const original = {
+			id: 'bbc00000-0000-4000-8000-000000000001',
+			ruleId: rule.id,
+			taskId: fixture.ids.task,
+			eventKey: 'completed-first',
+			triggerType: 'STATUS_CHANGED',
+			outcome: 'APPLIED',
+			depth: 0,
+			createdAt: dayIso(-2),
+			details: { note: 'Marked the release ready' }
+		};
+		const latest = {
+			...original,
+			id: 'bbc00000-0000-4000-8000-000000000002',
+			eventKey: 'completed-next',
+			outcome: 'FAILED',
+			createdAt: dayIso(-1),
+			details: { note: 'Attempted to mark the release ready' },
+			error: 'The destination status is archived'
+		};
+		const runs = [original];
+		const served = await serveAutomations(page, { templates: [], rules: [rule], runs });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect(rulesHeading(page)).toBeVisible();
+		await rowButton(page, T.HISTORY, rule.name).click();
+		const history = dialogOf(page);
+		const heading = history.getByRole('heading', {
+			name: filled('HISTORY_TITLE', { name: rule.name }),
+			exact: true
+		});
+		await expect(heading).toBeVisible();
+		const entries = history.getByRole('listitem');
+		await expect(entries).toHaveCount(1);
+		await expect(entries.first().getByText(original.details.note, { exact: true })).toBeVisible();
+		await expect(entries.first().getByText(T.outcomes.APPLIED, { exact: true })).toBeVisible();
+		const readsBefore = served.countOf('GET', path);
+		runs.unshift(latest);
+		const [request] = await Promise.all([
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + path
+			),
+			history.getByRole('button', { name: T.REFRESH, exact: true }).click()
+		]);
+		expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({
+			organizationId: organizationIdOf(fixture),
+			limit: '50'
+		});
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([latest, original]);
+		await expect(heading).toBeVisible();
+		await expect(entries).toHaveCount(2);
+		await expect(entries.first().getByText(latest.error, { exact: true })).toBeVisible();
+		await expect(entries.first().getByText(T.outcomes.FAILED, { exact: true })).toBeVisible();
+		await expect(entries.last().getByText(original.details.note, { exact: true })).toBeVisible();
+		await expect(entries.last().getByText(T.outcomes.APPLIED, { exact: true })).toBeVisible();
+		expect(served.countOf('GET', path)).toBe(readsBefore + 1);
+		expect(served.calls.filter((call) => call.method !== 'GET')).toEqual([]);
+	});
 });
