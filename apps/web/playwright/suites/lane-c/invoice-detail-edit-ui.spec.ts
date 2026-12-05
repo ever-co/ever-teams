@@ -2182,4 +2182,92 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		await expect(menuItem(page, T.actions.DELETE)).toHaveCount(0);
 		expect(store.writesOf()).toEqual([]);
 	});
+
+	test('saving an invoice after a conflict keeps the other editor’s updated line', async ({ page, fixture }) => {
+		const script: ServeScript = {
+			invoice: servedInvoice({ status: 'DRAFT' }),
+			withItemsRefusal: { status: 409, message: 'INVOICE_CHANGED: the invoice changed since it was read.' }
+		};
+		const store = await serveInvoices(page, script);
+		const detail = INVOICES_PATH + '/' + INVOICE_ID;
+		const invoiceUrl = MOCK_API_ORIGIN + '/api' + DETAIL_READ_PATH;
+		const writeUrl = MOCK_API_ORIGIN + '/api' + WITH_ITEMS_PATH;
+		const detailRead = () =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() && req.method() === 'GET' && req.url().split('?')[0] === invoiceUrl
+			);
+		const saved = () =>
+			page.waitForResponse((resp) => resp.request().method() === 'PUT' && resp.url() === writeUrl);
+		const remoteLine = 'Reconciled delivery work';
+		const finalNote = 'Please use the revised delivery reference';
+		const newerAt = new Date(Date.parse(SERVED_UPDATED_AT) + 60_000).toISOString();
+		await signInAndVisit(page, fixture, detail + '/edit', { scenario: FULL_SET });
+		const note = fieldInput(page, NEW.terms.NOTE);
+		await expect(note).toHaveValue(SERVED_NOTE);
+		await note.fill('First draft before reconciliation');
+		const dialog = openDialog(page);
+		const submit = async () => {
+			await primaryButton(page, T.edit.SAVE).first().click();
+			const [response] = await Promise.all([
+				saved(),
+				dialog.getByRole('button', { name: T.edit.SAVE, exact: true }).click()
+			]);
+			return response;
+		};
+		const refused = await submit();
+		expect(refused.status()).toBe(409);
+		expect(refused.request().postDataJSON()).toMatchObject({
+			expectedUpdatedAt: SERVED_UPDATED_AT,
+			terms: termsOf('First draft before reconciliation')
+		});
+		await expect(dialog).toContainText(T.edit.confirm.CHANGED_MEANWHILE);
+		const changed = store.stored();
+		if (!changed) throw new Error('The saved draft is missing');
+		changed.invoiceItems[0].description = remoteLine;
+		changed.updatedAt = newerAt;
+		script.withItemsRefusal = undefined;
+		const readAfterClose = detailRead();
+		await dialog.getByRole('button', { name: EN.common.CANCEL, exact: true }).click();
+		const refreshed = await (await readAfterClose).response();
+		expect(refreshed?.status()).toBe(200);
+		expect(await refreshed!.json()).toMatchObject({
+			id: INVOICE_ID,
+			updatedAt: newerAt,
+			terms: termsOf(SERVED_NOTE),
+			invoiceItems: [{ description: remoteLine }, { description: LINE_TWO }]
+		});
+		await expect(fieldInput(page, filled(NEW.DESCRIPTION_OF, { name: remoteLine }))).toHaveValue(remoteLine);
+		await expect(note).toHaveValue(SERVED_NOTE);
+		await note.fill(finalNote);
+		const savedLines = [
+			{ description: LINE_TWO, price: LINE_TWO_RATE, quantity: LINE_TWO_HOURS },
+			{ description: remoteLine, price: LINE_ONE_RATE, quantity: LINE_ONE_HOURS }
+		];
+		const accepted = await submit();
+		expect(accepted.status()).toBe(200);
+		expect(accepted.request().postDataJSON()).toMatchObject({
+			expectedUpdatedAt: newerAt,
+			terms: termsOf(finalNote),
+			invoiceItems: savedLines
+		});
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href);
+		const newDocument = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()).then(detailRead);
+		await page.goto(new URL(detail, APP_ORIGIN).href, { waitUntil: 'domcontentloaded' });
+		const persisted = await (await newDocument).response();
+		expect(persisted?.status()).toBe(200);
+		expect(await persisted!.json()).toMatchObject({
+			id: INVOICE_ID,
+			terms: termsOf(finalNote),
+			invoiceItems: savedLines
+		});
+		const paper = contentRegion(page);
+		await expect(paper.getByText(finalNote, { exact: true })).toBeVisible();
+		for (const title of [remoteLine, LINE_TWO])
+			await expect(paper.getByRole('cell').getByText(title, { exact: true })).toBeVisible();
+		expect(store.writesOf().map((call) => [call.method, call.path])).toEqual([
+			['PUT', WITH_ITEMS_PATH],
+			['PUT', WITH_ITEMS_PATH]
+		]);
+	});
 });
