@@ -1,3 +1,4 @@
+import { text as readText } from 'node:stream/consumers';
 import type { Page } from '@playwright/test';
 import { expect, test } from '../../fixtures';
 import { overrideRuntimeEnv, signInAndVisit, type BootstrapFixture } from '../../helpers';
@@ -394,4 +395,74 @@ test('scrolling the timeline beneath a held task changes its due date', async ({
 	);
 	await expect(bar).toHaveAccessibleName(label('12'));
 	expect(writes).toHaveLength(1);
+});
+
+test('exporting the team calendar includes due tasks outside the visible month', async ({ page, fixture }) => {
+	const marchTaskId = fixture.ids.task;
+	const julyTaskId = '4d2f6c34-2f71-4d7a-9d63-31b8c47d1249';
+	const undatedTaskId = 'f774c115-5f16-4d83-8701-91d117011859';
+
+	const tasks = [
+		{
+			id: marchTaskId,
+			title: 'March due task',
+			dueDate: '2027-03-12T12:00:00.000Z'
+		},
+		{
+			id: julyTaskId,
+			title: 'July offscreen task',
+			dueDate: '2027-07-20T12:00:00.000Z'
+		},
+		{
+			id: undatedTaskId,
+			title: 'Undated task',
+			dueDate: null
+		}
+	];
+
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await serveTeamTasks(page, fixture, tasks);
+	await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+
+	const grid = page.getByRole('grid', { name: "Team's tasks" });
+	for (const task of tasks) await expect(grid.locator('[data-task-id="' + task.id + '"]')).toContainText(task.title);
+	await page.clock.setFixedTime(new Date('2027-03-10T12:00:00Z'));
+
+	await page.getByRole('tab', { name: 'Calendar', exact: true }).click();
+
+	const calendar = page.getByRole('region', { name: 'Calendar', exact: true });
+	await expect(calendar).toBeVisible();
+
+	await expect(calendar.getByText('March due task', { exact: true })).toBeVisible();
+	await expect(calendar.getByText('July offscreen task', { exact: true })).toBeHidden();
+
+	const downloadPromise = page.waitForEvent('download');
+	await calendar.getByRole('button', { name: 'Export due dates (.ics)', exact: true }).click();
+	const download = await downloadPromise;
+
+	expect(download.suggestedFilename()).toBe('ever-teams-due-dates.ics');
+
+	const stream = await download.createReadStream();
+	if (!stream) throw new Error('Chrome returned no calendar file');
+	const file = await readText(stream);
+	// cspell:ignore VCALENDAR VEVENT DTSTART DTEND
+	expect(file).toMatch(/^BEGIN:VCALENDAR\r\n/);
+	const events = [...file.matchAll(/BEGIN:VEVENT\r\n([\s\S]*?)\r\nEND:VEVENT/g)].map((match) =>
+		match[1].split('\r\n')
+	);
+	expect(events).toHaveLength(2);
+	expect(events.flatMap((lines) => lines.filter((line) => line.startsWith('UID:'))).sort()).toEqual(
+		[marchTaskId, julyTaskId].map((id) => 'UID:task-' + id + '@ever-teams').sort()
+	);
+	for (const [task, start, end] of [
+		[tasks[0], '20270312', '20270313'],
+		[tasks[1], '20270720', '20270721']
+	] as const) {
+		const uid = 'UID:task-' + task.id + '@ever-teams';
+		const event = events.find((lines) => lines.includes(uid));
+		expect(event).toEqual(
+			expect.arrayContaining(['SUMMARY:' + task.title, 'DTSTART;VALUE=DATE:' + start, 'DTEND;VALUE=DATE:' + end])
+		);
+	}
+	expect(file).not.toContain('SUMMARY:' + tasks[2].title);
 });
