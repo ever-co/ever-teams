@@ -528,3 +528,85 @@ test('opening a hidden task from a crowded calendar day shows that same task in 
 		'/task/' + target.id
 	);
 });
+
+test('dragging an undated task onto the calendar respects its start and schedules only that task', async ({
+	page,
+	fixture
+}) => {
+	const { ids } = fixture;
+	const start = '2027-03-10T00:00:00.000Z';
+	const due = '2027-03-12T00:00:00.000Z';
+	const target = { id: ids.task, title: 'Review launch notes', startDate: start, dueDate: null as string | null };
+	const control = {
+		id: '19191919-1111-4111-8111-111111111115',
+		title: 'Draft retro notes',
+		startDate: null,
+		dueDate: null
+	};
+	const tasks = [target, control];
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await serveTeamTasks(page, fixture, tasks);
+	const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && tasks.some((task) => url.pathname === '/api/tasks/' + task.id),
+		async (route) => {
+			const req = route.request();
+			if (req.method() !== 'PUT') return route.fallback();
+			const path = new URL(req.url()).pathname;
+			const body = req.postDataJSON();
+			writes.push({ path, body });
+			const response = await route.fetch();
+			if (response.ok() && path === '/api/tasks/' + target.id) {
+				target.dueDate = body.dueDate;
+				if ('startDate' in body) target.startDate = body.startDate;
+			}
+			return route.fulfill({ response });
+		}
+	);
+	await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+	await expect(page.getByRole('grid', { name: "Team's tasks" }).locator('[data-task-id]')).toHaveCount(2);
+	await page.clock.setFixedTime(new Date('2027-03-09T12:00:00Z'));
+	await page.getByRole('tab', { name: 'Calendar', exact: true }).click();
+	const calendar = page.getByRole('region', { name: 'Calendar', exact: true });
+	const panel = calendar.getByRole('complementary', { name: 'No due date' });
+	const unscheduled = panel.getByRole('button', { name: target.title, exact: true });
+	const other = panel.getByRole('button', { name: control.title, exact: true });
+	const friday = calendar.getByRole('gridcell', { name: 'Friday, March 12', exact: true });
+	await calendar.getByRole('button', { name: /^No due date\s*2$/ }).click();
+	await expect(unscheduled).toHaveAttribute('draggable', 'true');
+	await unscheduled.dragTo(calendar.getByRole('gridcell', { name: 'Tuesday, March 9', exact: true }));
+	await expect(unscheduled).toBeVisible();
+	await expect(other).toBeVisible();
+	expect(writes).toEqual([]);
+
+	const reply = page.waitForResponse(
+		(resp) => resp.request().method() === 'PUT' && resp.url() === MOCK_ORIGIN + '/api/tasks/' + target.id
+	);
+	await unscheduled.dragTo(friday);
+	expect((await reply).status()).toBe(200);
+	expect(writes).toEqual([
+		{
+			path: '/api/tasks/' + target.id,
+			body: expect.objectContaining({ dueDate: due, tenantId: ids.tenantA, organizationId: ids.organizationA })
+		}
+	]);
+	await expect(friday.getByText(target.title, { exact: true })).toBeVisible();
+	await expect(unscheduled).toHaveCount(0);
+	await expect(other).toBeVisible();
+
+	const fresh = teamTasksAfterReload(page, ids.teamA);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect((await read!.json()).items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: target.id, startDate: start, dueDate: due }),
+			expect.objectContaining(control)
+		])
+	);
+	await expect(friday.getByText(target.title, { exact: true })).toBeVisible();
+	await calendar.getByRole('button', { name: /^No due date\s*1$/ }).click();
+	await expect(other).toBeVisible();
+	await expect(unscheduled).toHaveCount(0);
+	expect(writes).toHaveLength(1);
+});
