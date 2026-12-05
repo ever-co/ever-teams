@@ -1906,3 +1906,82 @@ test('mentioning the same teammate twice in a document preserves both mentions a
 	await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
 	await expect(rendered).toHaveText(['@' + label, '@' + label]);
 });
+
+test('following a muted document restores its subscription after reload', async ({ page, fixture }) => {
+	const detailPath = DOCS_BASE + '/' + PAGE_ID;
+	const followPath = detailPath + '/follow';
+	const mutePath = detailPath + '/mute';
+	const followed = { following: true, muted: false };
+	const muted = { following: false, muted: true };
+	let preference = followed;
+	const writes = docsWritesSent(page);
+	await page.route(
+		(url) =>
+			url.origin === MOCK_API_ORIGIN &&
+			[DOCS_BASE + '/count', DOCS_BASE + '/spaces', followPath, mutePath].includes(url.pathname),
+		async (route) => {
+			const req = route.request();
+			const path = new URL(req.url()).pathname;
+			if (req.method() === 'GET') {
+				if (path === DOCS_BASE + '/count') return route.fulfill({ headers: CORS_HEADERS, json: 1 });
+				if (path === DOCS_BASE + '/spaces')
+					return route.fulfill({
+						headers: CORS_HEADERS,
+						json: [{ kind: 'organization', name: 'Workspace', documentCount: 1 }]
+					});
+				if (path === followPath) return route.fulfill({ headers: CORS_HEADERS, json: preference });
+			}
+			if (req.method() === 'POST' && (path === followPath || path === mutePath)) {
+				preference = path === mutePath ? muted : followed;
+				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: preference });
+			}
+			return route.fallback();
+		}
+	);
+	await openDocsPage(page, fixture, { canWrite: false });
+	const menu = page.getByRole('button', { name: EN_DOCS.PAGE_MENU, exact: true });
+	const item = (name: string) => page.getByRole('menuitem', { name, exact: true });
+	await menu.click();
+	await expect(item(EN_DOCS.UNFOLLOW)).toBeVisible();
+	const change = async (label: string, path: string, expected: typeof followed) => {
+		const [response] = await Promise.all([
+			page.waitForResponse(
+				(resp) =>
+					resp.request().frame() === page.mainFrame() &&
+					resp.request().method() === 'POST' &&
+					resp.url() === MOCK_API_ORIGIN + path
+			),
+			item(label).click()
+		]);
+		expect(response.status()).toBe(201);
+		expect(response.request().postDataJSON()).toEqual({
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		expect(await response.json()).toEqual(expected);
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url() === MOCK_API_ORIGIN + followPath
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const fresh = await (await read).response();
+		expect(fresh?.status()).toBe(200);
+		expect(await fresh!.json()).toEqual(expected);
+		await menu.click();
+	};
+	await change(EN_DOCS.MUTE, mutePath, muted);
+	await expect(item(EN_DOCS.UNMUTE)).toBeVisible();
+	await change(EN_DOCS.FOLLOW, followPath, followed);
+	await expect(item(EN_DOCS.UNFOLLOW)).toBeVisible();
+	await expect(item(EN_DOCS.MUTE)).toBeVisible();
+	expect(writes).toEqual([
+		{ method: 'POST', path: mutePath },
+		{ method: 'POST', path: followPath }
+	]);
+});
