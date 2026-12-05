@@ -8553,8 +8553,8 @@
 		"FREE": "Gratuito sob AGPL",
 		"PLAN_EXPIRED": "{plan} (expirado)",
 		"MEMBERS_LABEL": "Membros",
-		"MEMBERS": "{members, plural, one {# membro} other {# membros}}",
-		"MEMBERS_COVERED": "{members, plural, one {# membro} other {# membros}}, a licença cobre {covered, number}",
+		"MEMBERS": "{members, plural, =0 {# membros} one {# membro} other {# membros}}",
+		"MEMBERS_COVERED": "{members, plural, =0 {# membros} one {# membro} other {# membros}}, a licença cobre {covered, number}",
 		"MEMBERS_COUNTED": "Pessoas ativas: {employees, number} · Agentes ativos: {agents, number}",
 		"ADD_MEMBERS": "Adicionar membros",
 		"SEE_LICENCES": "Ver licenças",
@@ -8562,8 +8562,8 @@
 		"COPY_ADDRESS": "Copiar endereço",
 		"ADDRESS_COPIED": "Endereço copiado",
 		"ADDRESS_NOT_COPIED": "Não foi possível copiar o endereço. Selecione-o e copie à mão.",
-		"NOTICE_OVER": "Você tem {members, plural, one {# membro} other {# membros}}. Sua licença cobre {covered, number}. Adicione {extra, plural, one {# membro} other {# membros}}: {price} por membro por mês.",
-		"NOTICE_NO_LICENCE": "Você tem {members, plural, one {# membro} other {# membros}}. Gratuito sob AGPL. Usa na sua empresa? Uma licença cobre {covered, plural, one {# membro} other {# membros}}, e cada membro adicional custa {price} por mês."
+		"NOTICE_OVER": "Você tem {members, plural, =0 {# membros} one {# membro} other {# membros}}. Sua licença cobre {covered, number}. Adicione {extra, plural, =0 {# membros} one {# membro} other {# membros}}: {price} por membro por mês.",
+		"NOTICE_NO_LICENCE": "Você tem {members, plural, =0 {# membros} one {# membro} other {# membros}}. Gratuito sob AGPL. Usa na sua empresa? Uma licença cobre {covered, plural, =0 {# membros} one {# membro} other {# membros}}, e cada membro adicional custa {price} por mês."
 	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "Somente leitura",
