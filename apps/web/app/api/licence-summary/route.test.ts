@@ -119,7 +119,7 @@ describe('GET /api/licence-summary', () => {
 		expect(body.links).toEqual(OVER.links);
 	});
 
-	it('replaces every other address by the known one', async () => {
+	it('hands on no other address, and makes none up: the rest of the summary still arrives', async () => {
 		gauzyAnswers(() =>
 			json({
 				...OVER,
@@ -131,13 +131,21 @@ describe('GET /api/licence-summary', () => {
 			})
 		);
 
+		const answer = await GET(request());
+		const body = await answer.json();
+
+		expect(answer.status).toBe(200);
+		expect(body.links).toEqual({ connect: '', addMembers: '', pricing: '' });
+		expect(body.state).toBe('over');
+		expect(body.notice).toEqual({ kind: 'over_licence', members: 27, covered: 25, extra: 2 });
+	});
+
+	it('answers a summary without addresses when the API names none', async () => {
+		gauzyAnswers(() => json({ ...OVER, links: undefined }));
+
 		const body = await (await GET(request())).json();
 
-		expect(body.links).toEqual({
-			connect: 'https://app.ever.co/connect/new?product=gauzy',
-			addMembers: 'https://app.ever.co/billing',
-			pricing: 'https://ever.team/pricing'
-		});
+		expect(body.links).toEqual({ connect: '', addMembers: '', pricing: '' });
 	});
 
 	it.each([

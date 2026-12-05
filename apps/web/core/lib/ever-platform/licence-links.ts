@@ -1,28 +1,28 @@
+import { EVER_TEAMS_HOSTED_DOMAIN } from '@/core/constants/config/constants';
+
 /**
- * The addresses the licence suggestions may show, and the domains Ever runs its own installations on.
+ * The domains Ever runs its own installations on, and the check of the addresses the licence suggestions may
+ * show.
  *
  * Server only: this file names Ever hosts, and browser code never does (the client bundle is scanned for
  * them, `tools/egress-audit`). The browser receives the checked addresses from `/api/licence-summary` and
  * shows them as text a person may copy.
+ *
+ * No address is written here, as a default or otherwise: what is shown comes from the installation's own
+ * Gauzy API, and an address that does not pass the check is not shown at all.
  */
 
 /**
- * The domains Ever operates (app.ever.team, app.gauzy.co, app.ever.works, app.ever.co and their stage, demo
- * and API hosts). Nobody else can answer on them.
+ * The domains Ever operates: the hosted Ever Teams, Gauzy, Ever Works and Ever Platform, with their stage,
+ * demo and API hosts. Nobody else can answer on them. The domain of the hosted Ever Teams comes from the
+ * constants, the one file that may write it (`test/architecture/self-hostable-docker-image.test.ts`).
  */
 export const EVER_OPERATED_DOMAINS: ReadonlyArray<string> = Object.freeze([
 	'ever.co',
 	'gauzy.co',
-	'ever.team',
+	EVER_TEAMS_HOSTED_DOMAIN,
 	'ever.works'
 ]);
-
-/** Where each action leads when the Gauzy API's answer names no usable address. */
-export const LICENCE_LINK_FALLBACKS = Object.freeze({
-	connect: 'https://app.ever.co/connect/new?product=gauzy',
-	addMembers: 'https://app.ever.co/billing',
-	pricing: 'https://ever.team/pricing'
-});
 
 const MAX_ADDRESS = 2048;
 
@@ -56,17 +56,18 @@ export function namesEverOperatedHost(value: string | null | undefined): boolean
 
 /**
  * `address` when it is an https address on one of Ever's domains (no credentials, no port of its own),
- * otherwise `fallback`. An answer can therefore never make this app show an address of anyone else.
+ * otherwise an empty string: the action that would have shown it is then not offered. An answer can
+ * therefore never make this app show an address of anyone else, and the app never makes one up.
  */
-export function safeLicenceLink(address: unknown, fallback: string): string {
-	if (typeof address !== 'string' || address.length > MAX_ADDRESS) return fallback;
+export function safeLicenceLink(address: unknown): string {
+	if (typeof address !== 'string' || address.length > MAX_ADDRESS) return '';
 	let url: URL;
 	try {
 		url = new URL(address.trim());
 	} catch {
-		return fallback;
+		return '';
 	}
-	if (url.protocol !== 'https:' || url.username || url.password || url.port) return fallback;
-	if (!isEverOperatedHostname(url.hostname)) return fallback;
+	if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+	if (!isEverOperatedHostname(url.hostname)) return '';
 	return url.href;
 }

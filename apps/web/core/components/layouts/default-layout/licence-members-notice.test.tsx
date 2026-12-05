@@ -144,6 +144,47 @@ describe('LicenceMembersNotice', () => {
 		expect(show(noLicence(25)).container.innerHTML).toBe('');
 	});
 
+	it.each([
+		['no address', ''],
+		['an address that is not https', 'http://ever.team/pricing'],
+		['something that is not an address', 'see the website']
+	])('keeps its sentence and offers no action when the answer names %s', (_name, pricing) => {
+		const summary = parseLicenceSummary({
+			...BASE,
+			connected: false,
+			licence: null,
+			members: { used: 31, employees: 31, agents: 0, covered: null },
+			state: 'not_connected',
+			notice: { kind: 'no_licence', members: 31, covered: 25, extra: 6 },
+			links: { ...BASE.links, pricing }
+		});
+
+		show(summary);
+
+		expect(screen.getByText(NO_LICENCE_TEXT)).toBeTruthy();
+		expect(screen.queryByRole('link')).toBeNull();
+		expect(screen.queryByText('See licences')).toBeNull();
+		expect(screen.getAllByRole('button')).toHaveLength(1);
+		expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
+	});
+
+	it('offers no "Add members" either when that address is missing', () => {
+		const summary = parseLicenceSummary({
+			...BASE,
+			connected: true,
+			licence: { ids: [], planCode: 'team', tier: 'team', status: 'valid' },
+			members: { used: 27, employees: 27, agents: 0, covered: 25 },
+			state: 'over',
+			notice: { kind: 'over_licence', members: 27, covered: 25, extra: 2 },
+			links: { ...BASE.links, addMembers: '' }
+		});
+
+		show(summary);
+
+		expect(screen.getByText(OVER_TEXT)).toBeTruthy();
+		expect(screen.queryByRole('link')).toBeNull();
+	});
+
 	it('says nothing about a licence that counts no members, even if the answer claimed "over"', () => {
 		// `members.covered: null`: an unlimited plan, or a document that names no number. Nobody is over that.
 		const claimed = parseLicenceSummary({

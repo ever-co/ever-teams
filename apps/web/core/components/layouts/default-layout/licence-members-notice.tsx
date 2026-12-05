@@ -11,6 +11,7 @@ import {
 	ILicenceNotice,
 	ILicenceSummary,
 	formatUsdPrice,
+	licenceActionOf,
 	noticeActionKindOf
 } from '@/core/lib/licence/licence-suggestions';
 
@@ -35,8 +36,8 @@ function messageOf(notice: ILicenceNotice, summary: ILicenceSummary, locale: str
 
 /**
  * Tells the administrators of a self-hosted workspace, once and quietly, that it has more members than its
- * licence covers, or more than a licence includes when it has none. One sentence, one action, and a close
- * button that keeps it away for 30 days at least. It sits in the page's flow with the other notices and
+ * licence covers, or more than a licence includes when it has none. One sentence, one action (when the
+ * answer names its address), and a close button that keeps it away for 30 days at least. It sits in the page's flow with the other notices and
  * blocks nothing: every page and every action works the same with or without it.
  */
 export function LicenceMembersNotice({ className }: Readonly<{ className?: string }>) {
@@ -48,8 +49,11 @@ export function LicenceMembersNotice({ className }: Readonly<{ className?: strin
 	}
 
 	const { notice, summary, dismiss } = reading;
-	const actionLabel =
-		noticeActionKindOf(notice) === 'add_members' ? t('licence.ADD_MEMBERS') : t('licence.SEE_LICENCES');
+	const actionKind = noticeActionKindOf(notice);
+	const actionLabel = actionKind === 'add_members' ? t('licence.ADD_MEMBERS') : t('licence.SEE_LICENCES');
+	// The action is offered only when the Licence section has its address to show. Without a usable address
+	// from the Gauzy API the notice keeps its sentence and its close button, and offers no action
+	const hasAction = licenceActionOf(summary)?.kind === actionKind;
 
 	return (
 		<Notice
@@ -57,11 +61,13 @@ export function LicenceMembersNotice({ className }: Readonly<{ className?: strin
 			glyph={<Users />}
 			title={<span className="font-normal tabular-nums">{messageOf(notice, summary, locale, t)}</span>}
 			actions={
-				<Button asChild variant="outline" size="sm" className="min-w-0 max-w-full">
-					<Link href={LICENCE_SECTION_HREF}>
-						<span className="truncate">{actionLabel}</span>
-					</Link>
-				</Button>
+				hasAction ? (
+					<Button asChild variant="outline" size="sm" className="min-w-0 max-w-full">
+						<Link href={LICENCE_SECTION_HREF}>
+							<span className="truncate">{actionLabel}</span>
+						</Link>
+					</Button>
+				) : undefined
 			}
 			onDismiss={dismiss}
 			dismissLabel={t('common.CLOSE')}

@@ -1,12 +1,6 @@
-import {
-	EVER_OPERATED_DOMAINS,
-	LICENCE_LINK_FALLBACKS,
-	isEverOperatedHostname,
-	namesEverOperatedHost,
-	safeLicenceLink
-} from './licence-links';
-
-const FALLBACK = LICENCE_LINK_FALLBACKS.pricing;
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { EVER_OPERATED_DOMAINS, isEverOperatedHostname, namesEverOperatedHost, safeLicenceLink } from './licence-links';
 
 describe('safeLicenceLink', () => {
 	it.each([
@@ -16,7 +10,7 @@ describe('safeLicenceLink', () => {
 		'https://ever.team/pricing',
 		'https://app.ever.works/billing?plan=team'
 	])('keeps %s: https, on an Ever domain', (address) => {
-		expect(safeLicenceLink(address, FALLBACK)).toBe(address);
+		expect(safeLicenceLink(address)).toBe(address);
 	});
 
 	it.each([
@@ -36,14 +30,15 @@ describe('safeLicenceLink', () => {
 		['a number', 7],
 		['no value', undefined],
 		['an address too long to be one', `https://app.ever.co/${'a'.repeat(3000)}`]
-	])('falls back to the known address for %s', (_name, address) => {
-		expect(safeLicenceLink(address, FALLBACK)).toBe(FALLBACK);
+	])('keeps nothing for %s: no address is shown, and none is made up', (_name, address) => {
+		expect(safeLicenceLink(address)).toBe('');
 	});
 
-	it('has a fallback that is itself https on an Ever domain, for each address', () => {
-		for (const address of Object.values(LICENCE_LINK_FALLBACKS)) {
-			expect(safeLicenceLink(address, 'https://example.invalid/')).toBe(address);
-		}
+	it('writes no address of its own: what is shown comes from the Gauzy API, or is not shown', () => {
+		const source = readFileSync(join(__dirname, 'licence-links.ts'), 'utf8');
+
+		expect(source).not.toMatch(/https?:\/\/[a-z0-9]/i);
+		expect(source).not.toMatch(/fallback/i);
 	});
 });
 

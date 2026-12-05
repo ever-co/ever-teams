@@ -145,6 +145,15 @@ describe('WorkspaceLicenceSection', () => {
 		expect(screen.queryByRole('button')).toBeNull();
 	});
 
+	it('offers no action when the answer names no usable address: the rest is shown as it is', () => {
+		show({ ...OVER, links: { ...LINKS, addMembers: '' } });
+
+		expect(within(rowOf('Members')).getByText('27 members, licence covers 25')).toBeTruthy();
+		expect(screen.queryByText('Add members')).toBeNull();
+		expect(screen.queryByTestId('licence-action-address')).toBeNull();
+		expect(screen.queryByRole('button')).toBeNull();
+	});
+
 	it('shows a connected workspace on the free plan as free under AGPL', () => {
 		show({
 			...NOT_CONNECTED,

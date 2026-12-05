@@ -11,8 +11,8 @@
  *   NEXT_PUBLIC_EVER_CONNECT_ENABLED unset, /api/ever-connect/* answers 404 without a request.
  * - The Ever Platform hosts appear in string literals only under core/lib/ever-platform and the section's
  *   own components, and the Ever Platform base URL variable only under core/lib/ever-platform.
- * - The addresses of the licence suggestions (core/lib/ever-platform/licence-links) name Ever hosts, so only
- *   the server side of /api/licence-summary imports them: the browser gets them checked, as text.
+ * - The address check of the licence suggestions (core/lib/ever-platform/licence-links) names Ever hosts, so only
+ *   the server side of /api/licence-summary imports it: the browser gets the addresses checked, as text.
  *
  * Each scan is first run against a known-bad input, which it must flag.
  */
@@ -112,7 +112,7 @@ const RULES: Rule[] = [
 	{
 		guarded: /^core\/lib\/ever-platform\/licence-links(\.ts)?$/,
 		importers: [/^core\/services\/server\/ever-platform\//],
-		reason: 'the licence addresses name Ever hosts, so they stay on the server (the browser gets them checked from /api/licence-summary)'
+		reason: 'the address check of the licence suggestions names Ever hosts, so it stays on the server (the browser gets the addresses checked from /api/licence-summary)'
 	},
 	{
 		guarded: /^core\/services\/server\/ever-platform\/licence-summary(\.ts)?$/,
@@ -198,11 +198,11 @@ describe('the scanners (known-bad inputs)', () => {
 		expect(scanHosts([{ file: 'core/lib/ever-platform/stats-config.ts', source: "const d = 'https://api.ever.co';\n" }])).toEqual([]);
 	});
 
-	it('flag the licence addresses, or the server side of the summary, imported by browser code', () => {
+	it('flag the licence address check, or the server side of the summary, imported by browser code', () => {
 		const bad = [
 			{
 				file: 'core/components/settings/pages/workspace/workspace-licence-section.tsx',
-				source: "import { LICENCE_LINK_FALLBACKS } from '@/core/lib/ever-platform/licence-links';\n"
+				source: "import { safeLicenceLink } from '@/core/lib/ever-platform/licence-links';\n"
 			},
 			{
 				file: 'core/hooks/licence/use-licence-summary.ts',

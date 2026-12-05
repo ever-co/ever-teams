@@ -1,4 +1,4 @@
-import { LICENCE_LINK_FALLBACKS, namesEverOperatedHost, safeLicenceLink } from '@/core/lib/ever-platform/licence-links';
+import { namesEverOperatedHost, safeLicenceLink } from '@/core/lib/ever-platform/licence-links';
 import { readInstallSource, readPairedApiUrl } from '@/core/lib/ever-platform/stats-config';
 import { ILicenceSummary, isCloudAnswer, parseLicenceSummary } from '@/core/lib/licence/licence-suggestions';
 
@@ -47,8 +47,9 @@ export function isEverOperatedDeployment(req: Request, env: Env = process.env as
 
 /**
  * The Gauzy API's answer as the browser gets it: only the fields of {@link ILicenceSummary} (the licence
- * certificate ids and anything unknown stay on the server), each address replaced by a known one unless it is
- * https on an Ever domain. `null` when the answer is not a summary; the cloud answer when it says so.
+ * certificate ids and anything unknown stay on the server), each address kept only when it is https on an
+ * Ever domain and emptied otherwise (its action is then not offered; no address is made up here). `null`
+ * when the answer is not a summary; the cloud answer when it says so.
  */
 export function checkedLicenceSummary(data: unknown): ILicenceSummary | typeof CLOUD_LICENCE_ANSWER | null {
 	const summary = parseLicenceSummary(data);
@@ -57,9 +58,9 @@ export function checkedLicenceSummary(data: unknown): ILicenceSummary | typeof C
 	return {
 		...summary,
 		links: {
-			connect: safeLicenceLink(summary.links.connect, LICENCE_LINK_FALLBACKS.connect),
-			addMembers: safeLicenceLink(summary.links.addMembers, LICENCE_LINK_FALLBACKS.addMembers),
-			pricing: safeLicenceLink(summary.links.pricing, LICENCE_LINK_FALLBACKS.pricing)
+			connect: safeLicenceLink(summary.links.connect),
+			addMembers: safeLicenceLink(summary.links.addMembers),
+			pricing: safeLicenceLink(summary.links.pricing)
 		}
 	};
 }
