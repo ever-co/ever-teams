@@ -1840,3 +1840,69 @@ test('downloading a document folder saves its Markdown pages together', async ({
 	await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + PAGE_ID);
 	expect(writes).toEqual([]);
 });
+
+test('mentioning the same teammate twice in a document preserves both mentions and one recipient', async ({
+	page,
+	fixture
+}) => {
+	const { documentUrl, contentUrl, editor } = await openAutosavedDocument(page, fixture);
+	const id = fixture.ids.teammateEmployee;
+	const label = fixture.names.teammate;
+	const option = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(label, { exact: true }) });
+	const rendered = editor.locator('span[data-type="mention"][data-id="' + id + '"]');
+	type Mention = { id?: string; label?: string };
+	type EditorNode = { type: string; attrs?: Mention; content?: EditorNode[] };
+	const mentionsOf = (node: EditorNode | null | undefined): Mention[] => {
+		if (node?.type === 'mention') return [{ id: node.attrs?.id, label: node.attrs?.label }];
+		return (node?.content ?? []).flatMap(mentionsOf);
+	};
+	await editor.getByText(TEXT.paragraph, { exact: true }).click();
+	await page.keyboard.press('End');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('@');
+	await option.click();
+	await expect(rendered).toHaveCount(1);
+	await page.keyboard.type('and @');
+	await expect(option).toBeVisible();
+	const [save] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'PUT' &&
+				resp.url().split('?')[0] === contentUrl &&
+				mentionsOf(resp.request().postDataJSON()?.contentJson).length === 2
+		),
+		option.click()
+	]);
+	expect(save.status()).toBe(200);
+	const saved = save.request().postDataJSON();
+	expect(saved).toMatchObject({
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		mentionEmployeeIds: [id]
+	});
+	const expected = [
+		{ id, label },
+		{ id, label }
+	];
+	expect(mentionsOf(saved.contentJson)).toEqual(expected);
+	await expect(rendered).toHaveText(['@' + label, '@' + label]);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === documentUrl
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect(mentionsOf((await read!.json()).contentJson)).toEqual(expected);
+	await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await expect(rendered).toHaveText(['@' + label, '@' + label]);
+});
