@@ -1405,6 +1405,72 @@ test.describe('My Week while traveling', () => {
 			.filter({ has: page.getByRole('rowheader', { name: label, exact: true }) })
 			.getByRole('cell');
 
+	test('My Week counts a stale running timer to its last heartbeat and a live timer to the read', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const staleTitle = 'Review the schedule';
+		const liveTitle = 'Prepare the release';
+		const stale = {
+			...logOf(fixture, {
+				id: 'stale-timer',
+				date: new Date('2026-11-24T05:00:00Z'),
+				seconds: 20 * 60,
+				taskId: 'schedule-review',
+				taskTitle: staleTitle
+			}),
+			duration: 0,
+			isRunning: true
+		};
+		const live = {
+			...logOf(fixture, {
+				id: 'live-timer',
+				date: new Date('2026-11-25T04:45:00Z'),
+				seconds: 42 * 60,
+				taskId: 'release-prep',
+				taskTitle: liveTitle
+			}),
+			duration: 0,
+			isRunning: true
+		};
+		await serveMyWeek(page, { logs: [stale, live], profileTimeZone: 'Asia/Tokyo (UTC +09:00)' });
+		const [read] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					response.status() === 200 &&
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === LOGS_PATH &&
+					url.searchParams.get('employeeIds[0]') === fixture.ids.employee &&
+					url.searchParams.get('tenantId') === fixture.ids.tenantA &&
+					url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+					url.searchParams.get('timeZone') === 'Asia/Tokyo' &&
+					url.searchParams.get('startDate') === '2026-11-21T15:00:00.000Z' &&
+					url.searchParams.get('endDate') === '2026-11-30T14:59:59.999Z' &&
+					url.searchParams.get('billableOnly') !== 'true'
+				);
+			}),
+			openTravelWeek(page, fixture, '2026-11-25T05:30:00Z')
+		]);
+		expect(await read.json()).toEqual([stale, live]);
+		await expect(weekFigureOf(page)).toHaveText(EN.dashboard.myWeek.TRACKED_THIS_WEEK);
+		await expect(summaryOf(page).locator('p > [aria-hidden="true"]')).toHaveText(durationOf(65 * 60));
+		await expect(dayTotal(page, 'Tuesday, Nov 24')).toHaveText(durationOf(20 * 60));
+		await expect(dayTotal(page, 'Wednesday, Nov 25')).toHaveText(durationOf(45 * 60));
+		for (const [title, minutes] of [
+			[staleTitle, 20],
+			[liveTitle, 45]
+		] as const) {
+			const row = recentOf(page)
+				.getByRole('listitem')
+				.filter({ has: page.getByRole('link', { name: title, exact: true }) });
+			await expect(row.getByText(durationOf(minutes * 60), { exact: true })).toBeVisible();
+		}
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
 	test('switching weeks assigns Sunday and Monday entries to the Tokyo workweek', async ({
 		page,
 		fixture,
