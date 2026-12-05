@@ -158,6 +158,25 @@ describe('across the tabs of the same person', () => {
 		expect(result.current?.notice.kind).toBe('over_licence');
 	});
 
+	it('takes only the kind closed here into the visit: an old record of the other kind does not outweigh a newer one', () => {
+		const fortyDaysAgo = Date.now() - 40 * 24 * 60 * 60 * 1000;
+		window.localStorage.setItem(KEY, JSON.stringify({ over_licence: { at: fortyDaysAgo, extra: 1 } }));
+		const { result, answer } = read(noLicence());
+		act(() => result.current?.dismiss());
+		expect(result.current).toBeNull();
+
+		// The answer changes: over the licence now, and the old dismissal has run out (40 days, a larger gap)
+		answer(overLicence());
+		expect(result.current?.notice.kind).toBe('over_licence');
+
+		// Another tab closes it: its record is newer than anything this visit holds of that kind
+		otherTabStores(
+			KEY,
+			JSON.stringify({ over_licence: { at: Date.now(), extra: 2 }, no_licence: { at: Date.now(), extra: 6 } })
+		);
+		expect(result.current).toBeNull();
+	});
+
 	it('comes back when another tab clears the site data, unless it was closed during this visit', () => {
 		window.localStorage.setItem(KEY, closedNow());
 		const { result, answer } = read(overLicence());

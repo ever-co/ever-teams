@@ -84,11 +84,14 @@ export function useLicenceMembersNotice(): LicenceMembersNoticeReading | null {
 	const dismiss = useCallback(() => {
 		if (!userId || !notice) return;
 		const dismissals = dismissNotice(browserStorage(), userId, notice, Date.now());
-		// Added to what this visit already holds: where the browser stores nothing, `dismissals` carries this
-		// kind only, and the other kind dismissed earlier in the visit must stay dismissed
+		// Only the kind closed here is added to what this visit already holds. `dismissals` is the whole stored
+		// record where the browser stores one: an old record of the other kind copied from it would outweigh a
+		// newer one written by another tab. The other kind closed earlier in the visit stays closed
+		const closed = dismissals[notice.kind];
+		if (!closed) return;
 		setDismissedHere((current: Record<string, LicenceDismissals>) => ({
 			...current,
-			[userId]: { ...current[userId], ...dismissals }
+			[userId]: { ...current[userId], [notice.kind]: closed }
 		}));
 	}, [userId, notice]);
 
