@@ -3130,3 +3130,77 @@ test('a diary week waiting for its entries hides the previous week’s hours', a
 		release();
 	}
 });
+
+test('comparing diary slots groups repeated app activity within each slot', async ({ page, fixture }) => {
+	const own = fixture.ids.employee;
+	const store = newStore(fixture);
+	const [first, second] = store.slots.filter((slot) => slot.employeeId === own);
+	const activity = (
+		id: string,
+		slot: ServedSlot,
+		minute: number,
+		title: string,
+		description: string,
+		seconds: number
+	) =>
+		activityOf({
+			id,
+			employeeId: own,
+			timeSlotId: slot.id,
+			offset: DAY,
+			startHour: 9,
+			startMinute: minute,
+			title,
+			description,
+			seconds,
+			fixture
+		});
+	store.activities = [
+		activity('editor-scratch', first, 0, 'Editor', 'Scratch notes', 60),
+		activity('editor-review', first, 1, 'Editor', 'Review plan', 180),
+		activity('browser-search', first, 4, 'Browser', 'Project search', 120),
+		activity('browser-guide', second, 10, 'Browser', 'Member guide', 300)
+	];
+	await serveDiaryApi(page, store);
+	const activityRead = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return (
+			response.request().method() === 'GET' &&
+			url.origin === MOCK_ORIGIN &&
+			url.pathname === ACTIVITY_PATH &&
+			url.searchParams.get('employeeIds[0]') === own &&
+			url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+			url.searchParams.get('tenantId') === fixture.ids.tenantA
+		);
+	});
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`);
+	const response = await activityRead;
+	expect(response.status()).toBe(200);
+	expect(await response.json()).toEqual(store.activities);
+
+	const shots = shotsRegionOf(page);
+	const openSlot = (slot: ServedSlot) =>
+		shots
+			.getByRole('button', {
+				name: copy(D.SLOT_LABEL, {
+					start: clockOf(new Date(slot.startedAt)),
+					end: clockOf(new Date(slot.stoppedAt))
+				}),
+				exact: true
+			})
+			.first()
+			.click();
+	const sheet = page.getByRole('dialog');
+	const rows = sheet
+		.locator('section')
+		.filter({ has: page.getByRole('heading', { name: D.APPS, exact: true }) })
+		.getByRole('listitem');
+	await openSlot(first);
+	await expect(sheet).toBeVisible();
+	await expect(rows).toHaveText(['67%EditorReview plan0h 4m', '33%BrowserProject search0h 2m']);
+	await page.keyboard.press('Escape');
+	await expect(sheet).toHaveCount(0);
+	await openSlot(second);
+	await expect(sheet).toBeVisible();
+	await expect(rows).toHaveText(['100%BrowserMember guide0h 5m']);
+});
