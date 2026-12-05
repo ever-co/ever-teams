@@ -530,3 +530,93 @@ test('a copied issue link opens the focused team task in a new tab', async ({ ap
 		await reader.close();
 	}
 });
+
+test('typing the Team tasks shortcut in a task title saves the letters before the shortcut opens the grid', async ({
+	app,
+	page,
+	fixture
+}) => {
+	const id = fixture.ids.task;
+	const taskUrl = MOCK_ORIGIN + '/api/tasks/' + id;
+	const listUrl = MOCK_ORIGIN + '/api/tasks/team';
+	const title = 'Review cable length';
+	let savedTitle: string | undefined;
+	const writes: string[] = [];
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await serveShortcutPreferences(page);
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_ORIGIN &&
+			/^\/api\/tasks(?:\/|$)/.test(url.pathname) &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + url.pathname);
+	});
+	await page.route(
+		(url) => [taskUrl, listUrl].includes(url.origin + url.pathname),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			const path = url.origin + url.pathname;
+			if (request.method() === 'PUT' && path === taskUrl) {
+				const response = await route.fetch();
+				const result = await response.json();
+				if (response.ok() && result.id === id) savedTitle = result.title;
+				return route.fulfill({ response });
+			}
+			if (request.method() !== 'GET' || savedTitle === undefined) return route.fallback();
+			const response = await route.fetch();
+			const result = await response.json();
+			if (path === taskUrl) return route.fulfill({ response, json: { ...result, title: savedTitle } });
+			const items = result.items.map((row: { id: string; title: string }) =>
+				row.id === id ? { ...row, title: savedTitle } : row
+			);
+			return route.fulfill({ response, json: { ...result, items } });
+		}
+	);
+	await app('/task/' + id);
+	const heading = page.getByRole('heading', { level: 1 });
+	await heading.getByRole('button', { name: fixture.names.task, exact: true }).click();
+	const editor = page.getByRole('textbox', { name: 'Edit task', exact: true });
+	await editor.fill('Review cable len');
+	await editor.pressSequentially('gth');
+	await expect(editor).toHaveValue(title);
+	await expect(editor).toBeFocused();
+	await expect(page).toHaveURL(APP_ORIGIN + '/task/' + id);
+	expect(writes).toEqual([]);
+
+	const [saved] = await Promise.all([
+		page.waitForResponse((resp) => {
+			const url = new URL(resp.url());
+			return resp.request().method() === 'PUT' && url.origin + url.pathname === taskUrl;
+		}),
+		editor.press('Enter')
+	]);
+	expect(saved.status()).toBe(200);
+	expect(saved.request().postDataJSON()).toMatchObject({ title });
+	expect(await saved.json()).toMatchObject({ id, title });
+	await expect(heading.getByRole('button', { name: title, exact: true })).toBeVisible();
+	await page.keyboard.press('g');
+	await page.keyboard.press('t');
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	await expect(page).toHaveURL(APP_ORIGIN + '/team/tasks');
+	const row = grid.locator('[data-task-id="' + id + '"]');
+	await expect(row).toContainText(title);
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() && req.method() === 'GET' && url.origin + url.pathname === listUrl
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await read).response();
+	expect(response?.status()).toBe(200);
+	expect((await response?.json())?.items).toContainEqual(expect.objectContaining({ id, title }));
+	await expect(row).toContainText(title);
+	expect(writes).toEqual(['PUT /api/tasks/' + id]);
+});
