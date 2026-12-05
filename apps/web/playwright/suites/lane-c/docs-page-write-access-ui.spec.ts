@@ -1472,9 +1472,27 @@ test('checking off one document action item preserves the unfinished item after 
 		});
 	const expectedList = (checked: boolean) =>
 		expect.objectContaining({ type: 'taskList', content: [item(names[0], checked), item(names[1], false)] });
-	await editor.getByText(TEXT.paragraph, { exact: true }).click();
-	await page.keyboard.press('End');
+	const paragraph = blockAnchor(page, BLOCK_PARAGRAPH);
+	await paragraph.click();
+	await page.keyboard.press('Control+End');
+	await expect
+		.poll(() =>
+			paragraph.evaluate((node) => {
+				const caret = window.getSelection();
+				return (
+					caret?.isCollapsed &&
+					caret.focusNode === node.lastChild &&
+					caret.focusOffset === node.textContent?.length
+				);
+			})
+		)
+		.toBe(true);
 	await page.keyboard.press('Enter');
+	const nextParagraph = paragraph.locator('+ p');
+	await expect(nextParagraph).toBeEmpty();
+	await expect
+		.poll(() => nextParagraph.evaluate((node) => node.contains(window.getSelection()?.focusNode ?? null)))
+		.toBe(true);
 	await page.keyboard.type('[ ] ');
 	await page.keyboard.insertText(names[0]);
 	await page.keyboard.press('Enter');
@@ -1520,4 +1538,65 @@ test('checking off one document action item preserves the unfinished item after 
 	await expect(editor.getByRole('listitem').getByRole('paragraph')).toHaveText(names);
 	await expect(firstBox).toBeChecked();
 	await expect(secondBox).not.toBeChecked();
+});
+
+test('opening a formatted document task link shows the task without leaving the document', async ({
+	page,
+	fixture
+}) => {
+	const taskHref = '/task/' + fixture.ids.task;
+	const link = { type: 'link', attrs: { href: taskHref } };
+	const contentJson = {
+		type: 'doc',
+		content: [
+			{
+				type: 'paragraph',
+				attrs: { blockId: BLOCK_PARAGRAPH },
+				content: [
+					{ type: 'text', text: 'Read the ', marks: [link] },
+					{ type: 'text', text: 'brief', marks: [link, { type: 'bold' }] }
+				]
+			}
+		]
+	};
+	const writes = docsWritesSent(page);
+	await stubDocsPage(page, fixture, { canWrite: true });
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === DOCS_BASE + '/' + PAGE_ID,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			return route.fulfill({
+				response,
+				status: 200,
+				json: {
+					...stubPageOf(fixture, { canWrite: true }),
+					contentJson,
+					contentHtml: `<p><a href="${taskHref}">Read the <strong>brief</strong></a></p>`
+				}
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const editor = editableEditor(page);
+	const chip = editor.locator('button.docs-task-chip[data-task-id="' + fixture.ids.task + '"]');
+	const taskLink = 'a[href="' + taskHref + '"]';
+	const boldWord = editor.locator(taskLink + ' strong, strong ' + taskLink);
+	await expect(editor).toContainText('Read the brief');
+	await expect(boldWord).toHaveText('brief');
+	await expect(chip).toHaveCount(1);
+	await expect(chip).toHaveAccessibleName(/Open task/);
+	await chip.click();
+	const fullPage = page.getByRole('link', { name: 'Open full page', exact: true });
+	const drawer = page.getByRole('dialog').filter({ has: fullPage });
+	await expect(
+		drawer.getByRole('heading', { level: 1 }).getByRole('button', { name: fixture.names.task, exact: true })
+	).toBeVisible();
+	await expect(fullPage).toHaveAttribute('href', taskHref);
+	await page.keyboard.press('Escape');
+	await expect(drawer).toBeHidden();
+	await expect(page).toHaveURL((url) => url.pathname.endsWith('/docs/' + PAGE_ID));
+	await expect(chip).toBeVisible();
+	await expect(boldWord).toBeVisible();
+	expect(writes).toEqual([]);
 });
