@@ -667,4 +667,81 @@ test.describe('team calendar on a phone', () => {
 			'/task/' + april.id
 		);
 	});
+
+	test('scheduling an undated team task from a phone places it under the chosen day', async ({ page, fixture }) => {
+		const { ids } = fixture;
+		const target = { id: ids.task, title: 'Check the packing list', dueDate: null as string | null };
+		const control = {
+			id: '5511af77-0000-4000-8000-000000000343',
+			title: 'Review the delivery address',
+			dueDate: null
+		};
+		const date = '2027-03-11T00:00:00.000Z';
+		const tasks = [control, target];
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		await serveTeamTasks(page, fixture, tasks);
+		const writes: Array<{ path: string; body: unknown }> = [];
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && tasks.some((t) => url.pathname === '/api/tasks/' + t.id),
+			async (route) => {
+				const req = route.request();
+				if (req.method() !== 'PUT') return route.fallback();
+				const path = new URL(req.url()).pathname;
+				const body = req.postDataJSON();
+				writes.push({ path, body });
+				const response = await route.fetch();
+				if (response.ok() && path === '/api/tasks/' + target.id) target.dueDate = body.dueDate;
+				return route.fulfill({ response });
+			}
+		);
+		await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+		const tab = page.getByRole('tab', { name: 'Calendar', exact: true });
+		await expect(tab).toBeVisible();
+		await page.clock.setFixedTime(new Date('2027-03-10T12:00:00Z'));
+		await tab.tap();
+		const calendar = page.getByRole('region', { name: 'Calendar', exact: true });
+		await calendar.getByRole('button', { name: /^No due date\s*2$/ }).tap();
+		const chooseDate = (title: string) =>
+			calendar.getByRole('button', { name: title + ', Set due date…', exact: true });
+		await expect(chooseDate(control.title)).toBeVisible();
+		await chooseDate(target.title).tap({ position: { x: 5, y: 5 }, timeout: 15_000 });
+		const [saved] = await Promise.all([
+			page.waitForResponse(
+				(resp) =>
+					resp.frame() === page.mainFrame() &&
+					resp.request().method() === 'PUT' &&
+					resp.url().split('?')[0] === MOCK_ORIGIN + '/api/tasks/' + target.id
+			),
+			page.getByRole('menuitem', { name: /^Tomorrow\b/ }).tap()
+		]);
+		expect(saved.status()).toBe(200);
+		const day = calendar
+			.getByRole('listitem')
+			.filter({ has: page.getByRole('heading', { name: 'Thursday, March 11', exact: true }) });
+		await expect(day.getByText(target.title, { exact: true })).toBeVisible();
+		const fresh = teamTasksAfterReload(page, ids.teamA);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.status()).toBe(200);
+		expect((await response!.json()).items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: target.id, dueDate: date }),
+				expect.objectContaining(control)
+			])
+		);
+		await expect(day.getByText(target.title, { exact: true })).toBeVisible();
+		await calendar.getByRole('button', { name: /^No due date\s*1$/ }).tap();
+		await expect(chooseDate(control.title)).toBeVisible();
+		await expect(chooseDate(target.title)).toHaveCount(0);
+		expect(writes).toEqual([
+			{
+				path: '/api/tasks/' + target.id,
+				body: expect.objectContaining({
+					dueDate: date,
+					tenantId: ids.tenantA,
+					organizationId: ids.organizationA
+				})
+			}
+		]);
+	});
 });
