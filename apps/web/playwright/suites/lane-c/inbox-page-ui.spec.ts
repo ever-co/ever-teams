@@ -1765,3 +1765,65 @@ test.describe('lane-c inbox', () => {
 		]);
 	});
 });
+
+test('a member can answer an open Inbox question in their own words', async ({ page, fixture }) => {
+	const id = 'probe-own-words';
+	const question = notice(id, {
+		kind: 'QUESTION',
+		source: 'SYSTEM',
+		externalSource: null,
+		title: 'What should we improve first?',
+		requireReason: false,
+		options: [],
+		createdAt: hoursAgo(1),
+		recipient: { isRead: true }
+	});
+	const harness = await serveInbox(page, { items: [question] });
+	await openInbox(page, fixture);
+	const row = rowButton(page, id);
+	await row.click({ timeout: 30000 });
+	const panel = aside(page);
+	const field = panel.getByLabel(T.DECISION.ANSWER_LABEL);
+	const submit = panel.getByRole('button', { name: T.DECISION.SEND, exact: true });
+	await expect(field).toBeVisible();
+	await expect(panel.getByRole('radio')).toHaveCount(0);
+	const replyPath = INBOX_API + '/items/' + id + '/reply';
+	const posts = () => harness.calls.filter((c) => c.method === 'POST');
+	await field.fill('  ');
+	await submit.click();
+	await expect(panel.getByText(T.DECISION.MISSING_ANSWER, { exact: true })).toBeVisible();
+	expect(posts()).toEqual([]);
+	const answer = 'Start the review on Friday.\nSend the summary on Monday.';
+	await field.fill('  ' + answer + '  ');
+	const accepted = page.waitForResponse(
+		(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_ORIGIN + replyPath
+	);
+	await submit.click();
+	const response = await accepted;
+	expect(response.status()).toBe(200);
+	expect(response.request().postDataJSON()).toEqual({ text: answer });
+	const saved = { id, status: 'ANSWERED', response: expect.objectContaining({ text: answer, optionId: null }) };
+	expect(await response.json()).toMatchObject(saved);
+	const answered = panel.locator('[data-test="inbox-decision-answered"]');
+	await expect(answered.getByText(T.DECISION.ANSWERED, { exact: true })).toBeVisible();
+	await expect(answered.locator('p').nth(1)).toHaveJSProperty('textContent', answer);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_ORIGIN + INBOX_API + '/items'
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect((await read!.json()).items).toContainEqual(expect.objectContaining(saved));
+	await row.click({ timeout: 30000 });
+	await expect(answered).toBeVisible();
+	await expect(answered.locator('p').nth(1)).toHaveJSProperty('textContent', answer);
+	await expect(submit).toHaveCount(0);
+	expect(posts().map((call) => [call.path, parseBody(call)])).toEqual([[replyPath, { text: answer }]]);
+});
