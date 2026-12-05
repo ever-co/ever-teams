@@ -2482,4 +2482,72 @@ test.describe('lane-a · Reports › Time and activity: what the page shows and 
 		await expect(rowHeaders).toContainText([EN.common.YESTERDAY, EN.common.TODAY, EN.common.TOTAL]);
 		expect(consoleFindings(shield, [armedRead(COUNTS_LOG_PATH, 500), FAILED_RESOURCE])).toEqual([]);
 	});
+
+	test('exporting tracked time after billable amounts fail keeps the entries and omits the unavailable amounts', async ({
+		page,
+		fixture
+	}) => {
+		const clock = await browserClock(page);
+		serveReport(page, servedScript(clock, fixture));
+		const isBillableRead = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === DAILY_PATH &&
+			url.searchParams.get('withClientRates') === 'true' &&
+			url.searchParams.get('billableOnly') === 'true';
+		await page.route(isBillableRead, (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({
+				status: 503,
+				headers: { ...CORS_HEADERS, 'content-type': 'application/json' },
+				json: { statusCode: 503, message: 'Amounts unavailable' }
+			});
+		});
+		const [billable, ordinary] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'GET' && isBillableRead(new URL(response.url()))
+			),
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === DAILY_PATH &&
+					!url.searchParams.has('billableOnly')
+				);
+			}),
+			openReport(page, fixture)
+		]);
+		expect(billable.status()).toBe(503);
+		expect(ordinary.status()).toBe(200);
+		await expect(bandFigure(page, 3)).toHaveAttribute('title', TA.figures.UNAVAILABLE);
+		await expect(bandValue(page, 0)).toHaveText('5h 15m');
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: TA.export.CSV, exact: true }).click()
+		]);
+		const path = await download.path();
+		if (!path) throw new Error('The time report CSV was not downloaded');
+		const { records, unclosedQuoteRecord } = parseCsv(readFileSync(path, 'utf8'));
+		expect(unclosedQuoteRecord).toBeNull();
+		const [headers, ...entries] = records;
+		const unavailableColumns = [TA.export.BILLABLE_HOURS, TA.columns.BILLABLE, TA.export.BILLABLE_CURRENCY];
+		expect(headers).toEqual(CSV_HEADER.split(',').filter((header) => !unavailableColumns.includes(header)));
+		for (const row of entries) expect(row).toHaveLength(headers.length);
+		const columns = [EN.common.DATE, EN.common.MEMBER, TA.export.TASK, TA.export.TRACKED_HOURS].map((header) =>
+			headers.indexOf(header)
+		);
+		const user = fixture.names.user;
+		const teammate = fixture.names.teammate;
+		expect(entries.map((row) => columns.map((index) => row[index])).sort()).toEqual(
+			[
+				[clock.yesterdayKey, user, 'Task ta-one', '1'],
+				[clock.yesterdayKey, user, 'Task ta-two', '0.5'],
+				[clock.yesterdayKey, user, 'Task ta-three', '1'],
+				[clock.yesterdayKey, teammate, 'Task ta-one', '0.5'],
+				[clock.todayKey, user, 'Task ta-one', '2'],
+				[clock.todayKey, teammate, 'Task ta-four', '0.25']
+			].sort()
+		);
+	});
 });
