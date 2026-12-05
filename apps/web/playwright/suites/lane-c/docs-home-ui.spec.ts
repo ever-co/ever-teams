@@ -2063,4 +2063,79 @@ test.describe('lane-c · the Docs trash (docs-trash.tsx, use-docs-tree.ts:70-81)
 		await expect(page.getByText(paragraph, { exact: true })).toBeVisible();
 		expect(requests.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toEqual([]);
 	});
+
+	test('a document found by its text in Command can be opened again from recent items', async ({ page, fixture }) => {
+		const query = 'cobalt';
+		const title = 'Factory handover';
+		const paragraph = 'The cobalt finish passed inspection on Tuesday.';
+		const row = pageRow(fixture, SIBLING_ID, {
+			name: title,
+			contentHtml: '<p>' + paragraph + '</p>',
+			contentJson: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: paragraph }] }] }
+		});
+		const path = '/work-diary';
+		const detailPath = '/docs/' + SIBLING_ID;
+		const traffic = docsRequestsSeen(page, path);
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		await openDocs(page, fixture, path, { count: 1, lists: true, single: true, pages: [row] });
+		const isSearch = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN && url.pathname === DOCS_BASE && url.searchParams.get('q') === query;
+		await page.route(isSearch, (route) =>
+			route.request().method() === 'GET'
+				? route.fulfill({ headers: CORS_HEADERS, json: { items: [row], total: 1 } })
+				: route.fallback()
+		);
+		const command = page.getByRole('button', { name: 'Command', exact: true });
+		const input = page.getByPlaceholder('Type a command or search');
+		const option = (group: string) =>
+			page
+				.getByRole('group', { name: group, exact: true })
+				.getByRole('option')
+				.filter({ has: page.getByText(title, { exact: true }) });
+		await command.click();
+		const [found] = await Promise.all([
+			page.waitForResponse((resp) => resp.request().method() === 'GET' && isSearch(new URL(resp.url()))),
+			input.fill(query)
+		]);
+		expect(found.status()).toBe(200);
+		expect(Object.fromEntries(new URL(found.url()).searchParams)).toMatchObject({
+			q: query,
+			searchIn: 'content',
+			'kind[0]': 'PAGE',
+			archived: 'exclude',
+			'where[tenantId]': fixture.ids.tenantA,
+			'where[organizationId]': fixture.ids.organizationA
+		});
+		expect((await found.json()).items.map((item: { id: string; name: string }) => [item.id, item.name])).toEqual([
+			[SIBLING_ID, title]
+		]);
+		const openFrom = async (group: string) => {
+			const [detail] = await Promise.all([
+				page.waitForResponse(
+					(resp) =>
+						resp.request().method() === 'GET' &&
+						resp.request().frame() === page.mainFrame() &&
+						resp.url().split('?')[0] === MOCK_API_ORIGIN + DOCS_BASE + '/' + SIBLING_ID
+				),
+				option(group).click()
+			]);
+			expect(detail.status()).toBe(200);
+			expect(await detail.json()).toMatchObject({
+				id: SIBLING_ID,
+				name: title,
+				contentHtml: '<p>' + paragraph + '</p>'
+			});
+			await expect(input).toBeHidden();
+			await expect(page).toHaveURL(APP_ORIGIN + detailPath);
+			await expect(page.getByText(paragraph, { exact: true })).toBeVisible();
+		};
+		await openFrom('Pages');
+		await page.goBack();
+		await expect(page).toHaveURL(APP_ORIGIN + path);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await command.click();
+		await expect(input).toHaveValue('');
+		await openFrom('Recently opened');
+		expect(traffic.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toEqual([]);
+	});
 });
