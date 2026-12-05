@@ -2226,4 +2226,92 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		await checkEditor();
 		expect(writes()).toHaveLength(1);
 	});
+
+	test('a refused automation switch rolls back only its own rule', async ({ page, fixture }) => {
+		await turnAutomationsOnHere(page);
+		const first = ruleOf('bbbb0000-0000-4000-8000-000000000274', 'Notify the reviewer', { position: 0 });
+		const second = ruleOf('bbbb0000-0000-4000-8000-000000000275', 'Notify the assignee', { position: 1 });
+		const script: ServedScript = { templates: [], rules: [first, second] };
+		const served = await serveAutomations(page, script);
+		const firstUrl = MOCK_API_ORIGIN + served.pathOf(first.id),
+			secondUrl = MOCK_API_ORIGIN + served.pathOf(second.id);
+		let releaseFirst!: () => void;
+		const firstGate = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		let releaseList!: () => void;
+		const listGate = new Promise<void>((resolve) => {
+			releaseList = resolve;
+		});
+		const writes: Array<{ url: string; body: unknown }> = [];
+		page.on('request', (req) => {
+			if (req.method() === 'PUT' && [firstUrl, secondUrl].includes(req.url().split('?')[0]))
+				writes.push({ url: req.url().split('?')[0], body: req.postDataJSON() });
+		});
+		await page.route(
+			(url) => url.origin + url.pathname === firstUrl,
+			async (route) => {
+				if (route.request().method() !== 'PUT') return route.fallback();
+				await firstGate;
+				return route.fulfill({
+					status: 500,
+					headers: CORS_HEADERS,
+					json: { statusCode: 500, message: 'Rule change refused' }
+				});
+			}
+		);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const toggle = (name: string) =>
+			page.getByRole('switch', { name: filled('SWITCH_ARIA', { name }), exact: true });
+		const firstSwitch = toggle(first.name),
+			secondSwitch = toggle(second.name);
+		await expect(firstSwitch).toBeChecked();
+		await expect(secondSwitch).toBeChecked();
+		const responseFor = (url: string) =>
+			page.waitForResponse((resp) => resp.request().method() === 'PUT' && resp.url().split('?')[0] === url);
+		try {
+			const held = page.waitForRequest((req) => req.method() === 'PUT' && req.url().split('?')[0] === firstUrl);
+			await firstSwitch.click();
+			await held;
+			await expect(firstSwitch).not.toBeChecked();
+			script.holdList = listGate;
+			const [accepted] = await Promise.all([responseFor(secondUrl), secondSwitch.click()]);
+			expect(accepted.ok()).toBe(true);
+			expect(await accepted.json()).toMatchObject({ id: second.id, isEnabled: false });
+			await expect(secondSwitch).not.toBeChecked();
+			const refused = responseFor(firstUrl);
+			releaseFirst();
+			expect((await refused).status()).toBe(500);
+			await expect(firstSwitch).toBeChecked();
+			await expect(secondSwitch).not.toBeChecked();
+		} finally {
+			releaseFirst();
+			releaseList();
+		}
+		const body = { tenantId: tenantIdOf(fixture), organizationId: organizationIdOf(fixture), isEnabled: false };
+		expect(writes).toEqual([
+			{ url: firstUrl, body },
+			{ url: secondUrl, body }
+		]);
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const fresh = page.waitForRequest(
+			(req) =>
+				reloaded &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				req.url().split('?')[0] === MOCK_API_ORIGIN + ROUTE
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const list = await (await fresh).response();
+		expect(list?.ok()).toBe(true);
+		expect(await list!.json()).toEqual([
+			expect.objectContaining({ id: first.id, isEnabled: true }),
+			expect.objectContaining({ id: second.id, isEnabled: false })
+		]);
+		await expect(firstSwitch).toBeChecked();
+		await expect(secondSwitch).not.toBeChecked();
+	});
 });
