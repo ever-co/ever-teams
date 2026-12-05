@@ -1,4 +1,4 @@
-// cspell:ignore maxlength profilesettings WRONGCOD
+// cspell:ignore maxlength profilesettings WRONGCOD filechooser
 /**
  * Settings › Personal › Profile (`/settings/personal`) on lane-b: what the page shows, and what every control on it
  * actually asks the API for — including every way it can be refused.
@@ -2587,4 +2587,104 @@ test('requesting a rate in another currency keeps the employee’s current billi
 	});
 	await expect(rates.getByText(currentRate, { exact: true })).toBeVisible();
 	expect(api.writes()).toEqual(['POST /api/employee/rate-change-request']);
+});
+
+test('retrying the same profile photo after its account update was refused saves the second upload', async ({
+	app,
+	fixture
+}) => {
+	const page = await app(PAGE_PATH);
+	const me = await mockUser();
+	const accountPath = '/api/user/' + me.id;
+	const uploadPath = '/api/image-assets/upload/' + AVATAR_FOLDER;
+	const firstAsset = {
+		id: '2f4dcc97-2222-4bbb-8ccc-000000000301',
+		name: 'profile-photo.png',
+		url: '/api/image-assets/profile-photo.png'
+	};
+	const secondAsset = { ...firstAsset, id: '2f4dcc97-2222-4bbb-8ccc-000000000302' };
+	let refuse = true;
+	const options: ServeOptions = {
+		user: { ...me, imageId: null, imageUrl: null },
+		imageAsset: firstAsset,
+		arm: (method, path) =>
+			method === 'PUT' && path === accountPath && refuse
+				? { status: 500, message: 'Profile update temporarily unavailable' }
+				: null
+	};
+	const harness = await serve(page, fixture, options);
+	const reloadUser = async () => {
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(request) =>
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						request.url().split('?')[0] === MOCK_API_ORIGIN + '/api/user/me'
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.status()).toBe(200);
+		return response!.json();
+	};
+	expect(await reloadUser()).toMatchObject({ id: me.id, imageId: null });
+	const general = section(page, 'general');
+	const upload = general.getByRole('button', { name: message('settings.profile.PHOTO_UPLOAD'), exact: true });
+	const hint = await photoHint(page);
+	const file = firstPng();
+	const pickPhoto = async () => {
+		const [chooser] = await Promise.all([page.waitForEvent('filechooser'), upload.click()]);
+		const [asset, account] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + uploadPath
+			),
+			page.waitForResponse(
+				(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + accountPath
+			),
+			chooser.setFiles(file)
+		]);
+		expect(asset.status()).toBe(201);
+		const uploaded = await asset.json();
+		expect(account.request().postDataJSON()).toEqual({
+			id: me.id,
+			imageId: uploaded.id,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		return { uploaded, account };
+	};
+	const first = await pickPhoto();
+	expect(first.uploaded.id).toBe(firstAsset.id);
+	expect(first.account.status()).toBe(500);
+	await expect(hint).toHaveText(
+		fill('settings.profile.PHOTO_UPLOAD_FAILED', { reason: message('toasts.REASONS.SERVER') })
+	);
+	await expect(upload).toBeEnabled();
+	expect(harness.user()).toMatchObject({ id: me.id, imageId: null });
+	await expect(page.locator('#general input[type="file"]')).toHaveValue('');
+
+	refuse = false;
+	options.imageAsset = secondAsset;
+	const second = await pickPhoto();
+	expect(second.uploaded.id).toBe(secondAsset.id);
+	expect(second.account.status()).toBe(200);
+	expect(await second.account.json()).toMatchObject({ id: me.id, imageId: secondAsset.id });
+	await expect(hint).toHaveText(
+		fill('settings.profile.PHOTO_HINT', { max: '5' }) + ' ' + message('settings.profile.PHOTO_SAVED')
+	);
+	expect(await reloadUser()).toMatchObject({ id: me.id, imageId: secondAsset.id });
+	await expect(
+		general.getByRole('button', { name: message('settings.profile.PHOTO_REPLACE'), exact: true })
+	).toBeVisible();
+	await expect(
+		general.getByRole('button', { name: message('settings.profile.PHOTO_REMOVE'), exact: true })
+	).toBeVisible();
+	expect(harness.writes()).toEqual([
+		'POST ' + uploadPath,
+		'PUT ' + accountPath,
+		'POST ' + uploadPath,
+		'PUT ' + accountPath
+	]);
 });
