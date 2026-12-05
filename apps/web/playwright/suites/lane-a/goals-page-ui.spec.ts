@@ -29,6 +29,8 @@ async function serveGoalPeriods(
 			.map((goal) => {
 				const weekly = goal.period === 'WEEK';
 				const trackedHours = trackedHoursById[goal.id] ?? 0;
+				const limitState = trackedHours > goal.targetHours ? 'EXCEEDED' : 'ON_TRACK';
+				const targetState = trackedHours >= goal.targetHours ? 'ACHIEVED' : 'IN_PROGRESS';
 				return {
 					goal,
 					goalId: goal.id,
@@ -39,7 +41,7 @@ async function serveGoalPeriods(
 					endDate: weekly ? '2026-12-06' : '2026-12-03',
 					targetSeconds: goal.targetHours * 3600,
 					trackedSeconds: trackedHours * 3600,
-					state: trackedHours >= goal.targetHours ? 'ACHIEVED' : 'IN_PROGRESS'
+					state: goal.comparison === 'AT_MOST' ? limitState : targetState
 				};
 			});
 	const headers = {
@@ -119,6 +121,8 @@ async function serveGoalPeriods(
 						}
 						if (goal && !action && typeof body.targetHours === 'number') {
 							goal.targetHours = body.targetHours;
+							if (body.comparison === 'AT_LEAST' || body.comparison === 'AT_MOST')
+								goal.comparison = body.comparison;
 							const contactIds = body.organizationContactIds;
 							if (Array.isArray(contactIds) && weeklyClients)
 								goal.organizationContacts = weeklyClients.filter((contact) =>
@@ -796,6 +800,94 @@ test('a manager assigns a daily goal to a teammate and sees it under that member
 				billableOnly: false,
 				projectIds: [],
 				organizationContactIds: [],
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA
+			}
+		}
+	]);
+	expect(unexpectedCalls).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+	expect(shield.externalCalls()).toEqual([]);
+});
+
+test('changing a weekly goal to a maximum shows the tracked time over the limit after reload', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
+	await signInAndVisit(page, fixture, '/goals');
+	const own = page.getByRole('region', { name: 'Your goals', exact: true });
+	const weekly = own.getByRole('listitem').filter({ hasText: 'Training week' });
+	const actions = weekly.getByRole('button', { name: 'Actions for Training week', exact: true });
+	const edit = page.getByRole('menuitem', { name: 'Edit goal', exact: true });
+	const dialog = page.getByRole('dialog', { name: 'Edit goal', exact: true });
+	await expect(weekly.getByText('8h 0m / 8h', { exact: true })).toBeVisible({ timeout: 30_000 });
+	await actions.click();
+	await edit.click();
+	await expect(dialog.getByRole('tab', { name: 'At least', exact: true })).toHaveAttribute('aria-selected', 'true');
+	await dialog.getByRole('tab', { name: 'At most', exact: true }).click();
+	await dialog.getByLabel('Number of hours', { exact: true }).fill('6');
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.request().frame() === page.mainFrame() &&
+				response.request().method() === 'PUT' &&
+				response.url() === MOCK_ORIGIN + '/api/time-goals/weekly-training'
+		),
+		dialog.getByRole('button', { name: 'Save changes', exact: true }).click()
+	]);
+	expect(saved.status()).toBe(200);
+	expect(await saved.json()).toMatchObject({ id: 'weekly-training', comparison: 'AT_MOST', targetHours: 6 });
+	await expect(dialog).toHaveCount(0);
+	await expect(weekly.getByText('2h 0m over the limit', { exact: true })).toBeVisible();
+
+	const progressRead = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === '/api/time-goals/progress' &&
+					!url.searchParams.has('organizationTeamId') &&
+					url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+					url.searchParams.get('tenantId') === fixture.ids.tenantA
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const fresh = await (await progressRead).response();
+	expect(fresh?.status()).toBe(200);
+	expect(await fresh?.json()).toContainEqual(
+		expect.objectContaining({
+			goalId: 'weekly-training',
+			employeeId: fixture.ids.employee,
+			trackedSeconds: 28800,
+			targetSeconds: 21600,
+			state: 'EXCEEDED',
+			goal: expect.objectContaining({ comparison: 'AT_MOST', targetHours: 6 })
+		})
+	);
+	await expect(weekly.getByText('8h 0m / 6h', { exact: true })).toBeVisible();
+	await expect(weekly.getByText('Exceeded', { exact: true })).toBeVisible();
+	await expect(weekly.getByText('2h 0m over the limit', { exact: true })).toBeVisible();
+	await actions.click();
+	await edit.click();
+	await expect(dialog.getByRole('tab', { name: 'At most', exact: true })).toHaveAttribute('aria-selected', 'true');
+	await expect(dialog.getByLabel('Number of hours', { exact: true })).toHaveValue('6');
+	expect(mutations).toEqual([
+		{
+			method: 'PUT',
+			path: '/api/time-goals/weekly-training',
+			body: {
+				name: 'Training week',
+				comparison: 'AT_MOST',
+				targetHours: 6,
+				period: 'WEEK',
+				billableOnly: false,
 				organizationId: fixture.ids.organizationA,
 				tenantId: fixture.ids.tenantA
 			}
