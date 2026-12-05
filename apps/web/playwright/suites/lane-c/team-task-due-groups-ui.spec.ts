@@ -745,3 +745,61 @@ test.describe('team calendar on a phone', () => {
 		]);
 	});
 });
+
+test('returning to Today on a scrolled task timeline opens the task due today', async ({ page, fixture }) => {
+	const today = {
+		id: fixture.ids.task,
+		title: fixture.names.task,
+		startDate: null,
+		dueDate: '2027-03-09T00:00:00.000Z'
+	};
+	const future = {
+		id: '19191919-1111-4111-8111-111111111158',
+		title: 'Deliver summer work',
+		startDate: null,
+		dueDate: '2027-05-18T00:00:00.000Z'
+	};
+	const writes: string[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_ORIGIN &&
+			/^\/api\/tasks(?:\/|$)/.test(url.pathname) &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + url.pathname);
+	});
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await page.clock.setFixedTime(new Date('2027-03-09T12:00:00Z'));
+	await serveTeamTasks(page, fixture, [today, future]);
+	await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+	await page.getByRole('tab', { name: 'Timeline', exact: true }).click();
+	const timeline = page.getByTestId('team-tasks-timeline');
+	const todayBar = timeline.getByTestId('timeline-bar-' + today.id);
+	const futureBar = timeline.getByTestId('timeline-bar-' + future.id);
+	await expect(todayBar).toBeInViewport({ ratio: 0.9 });
+	await expect(futureBar).not.toBeInViewport();
+	const currentBox = await todayBar.boundingBox();
+	const futureBox = await futureBar.boundingBox();
+	if (!currentBox || !futureBox) throw new Error('Both dated tasks must have timeline bars');
+	await todayBar.hover();
+	await page.mouse.wheel(Math.round(futureBox.x - currentBox.x), 0);
+	await expect(todayBar).not.toBeInViewport();
+	await expect(futureBar).toBeInViewport({ ratio: 0.9 });
+	await timeline.getByRole('button', { name: 'Today', exact: true }).click();
+	await expect(futureBar).not.toBeInViewport();
+	await expect(todayBar).toBeInViewport({ ratio: 0.9 });
+	await expect
+		.poll(() =>
+			todayBar.evaluate((bar) => {
+				const box = bar.getBoundingClientRect();
+				return bar.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+			})
+		)
+		.toBe(true);
+	await todayBar.click();
+	const fullPage = page.getByRole('dialog').getByRole('link', { name: 'Open full page', exact: true });
+	await expect(fullPage).toBeVisible();
+	await expect(fullPage).toHaveAttribute('href', '/task/' + today.id);
+	expect(writes).toEqual([]);
+});
