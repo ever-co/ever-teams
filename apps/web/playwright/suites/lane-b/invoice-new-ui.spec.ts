@@ -2898,4 +2898,85 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		]);
 		expect(consoleFindings(shield)).toEqual([]);
 	});
+
+	test('an invoice rounds each time entry before pricing the project line', async ({ page, fixture }) => {
+		const ids = [LOG_ONE, LOG_TWO, LOG_THREE];
+		const seconds = [420, 480, 1320];
+		const script = baseScript();
+		script.logs = ids.map((id, index) => ({ ...logsOf()[0], id, dayIndex: index + 1, duration: seconds[index] }));
+		const organizationUrl = MOCK_API_ORIGIN + '/api/organization/' + ORG_ID;
+		await page.route(
+			(url) => url.origin + url.pathname === organizationUrl,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const organization = await response.json();
+				return route.fulfill({
+					response,
+					json: { ...organization, durationRoundingInterval: 15, durationRoundingDirection: 'UP' }
+				});
+			}
+		);
+		const store = await serveNewInvoice(page, script);
+		await signInAndVisit(page, fixture, NEW_PATH, { scenario: FULL_SET });
+		await pickClient(page, CLIENT_A_NAME);
+		await expect(contentRegion(page).getByText('Each entry rounded up to 15 min', { exact: true })).toBeVisible();
+		const sheet = sheetSection(page);
+		await expect(sheet.getByRole('cell', { name: hoursCell(1), exact: true })).toBeVisible();
+		await expect(sheet.getByRole('cell', { name: rateCell(RATE_MEMBER), exact: true })).toBeVisible();
+		await expect(
+			sheet.getByRole('cell', { name: hoursCell(1) + ' · ' + money(RATE_MEMBER), exact: true })
+		).toBeVisible();
+		await saveButton(page).click();
+		const saved = page.waitForResponse(
+			(response) => response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + '/api/invoices'
+		);
+		await primaryButton(page, NEW.SAVE).click();
+		const response = await saved;
+		expect(response.status()).toBe(201);
+		const draft = {
+			toContactId: CLIENT_A,
+			organizationId: ORG_ID,
+			tenantId: TENANT_ID,
+			status: 'DRAFT',
+			currency: ORG_CURRENCY,
+			totalValue: RATE_MEMBER
+		};
+		const line = {
+			projectId: PROJECT_A,
+			employeeId: MEMBER_ONE,
+			quantity: 1,
+			price: RATE_MEMBER,
+			totalValue: RATE_MEMBER,
+			timeLogIds: expect.arrayContaining(ids)
+		};
+		const body = response.request().postDataJSON();
+		expect(body).toMatchObject({ ...draft, invoiceItems: [line] });
+		expect(body.invoiceItems[0].timeLogIds).toHaveLength(ids.length);
+		const { id } = await response.json();
+		await expect(page).toHaveURL(APP_ORIGIN + INVOICES_PATH);
+		const loaded = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === '/api/invoices/pagination'
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const read = await (await loaded).response();
+		expect(read?.ok()).toBe(true);
+		expect((await read!.json()).items).toContainEqual(
+			expect.objectContaining({ ...draft, id, invoiceItems: [expect.objectContaining(line)] })
+		);
+		const link = page.getByRole('link', { name: filled(T.NUMBER, { number: NUMBER }), exact: true });
+		await expect(link).toHaveAttribute('href', INVOICES_PATH + '/' + id);
+		await expect(page.getByRole('listitem').filter({ has: link })).toContainText(money(RATE_MEMBER));
+		expect(store.writesOf().map(({ method, path }) => [method, path])).toEqual([['POST', '/invoices']]);
+	});
 });
