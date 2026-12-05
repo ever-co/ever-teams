@@ -654,7 +654,12 @@ function workspaceFiles() {
 	];
 }
 
-async function openWorkspaceImport(page: Page, fixture: BootstrapFixture, outcome: 'refused' | 'response lost') {
+async function openWorkspaceImport(
+	page: Page,
+	fixture: BootstrapFixture,
+	outcome: 'refused' | 'response lost' | 'created',
+	files = workspaceFiles()
+) {
 	const savedClients: Record<string, unknown>[] = [];
 	const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
 	let readBackClient = false;
@@ -676,7 +681,7 @@ async function openWorkspaceImport(page: Page, fixture: BootstrapFixture, outcom
 				});
 			}
 			if (request.method() === 'GET' && path === projectsPath && savedProject) {
-				// Keep the fixture's existing projects alongside the project saved before the service error.
+				// Keep the fixture's existing projects alongside the imported project.
 				const response = await route.fetch();
 				const listing = await response.json();
 				readBackProject = true;
@@ -694,8 +699,10 @@ async function openWorkspaceImport(page: Page, fixture: BootstrapFixture, outcom
 				savedClients.push(client);
 				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: client });
 			}
-			if (outcome === 'response lost') {
+			if (outcome !== 'refused') {
 				savedProject = { ...body, id: workspaceProjectId, public: false, owner: null, code: null };
+				if (outcome === 'created')
+					return route.fulfill({ status: 201, headers: CORS_HEADERS, json: savedProject });
 				return route.fulfill({
 					status: 503,
 					headers: CORS_HEADERS,
@@ -713,7 +720,6 @@ async function openWorkspaceImport(page: Page, fixture: BootstrapFixture, outcom
 		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME', 'ORG_CONTACT_ADD', 'ORG_CONTACT_VIEW', 'ORG_PROJECT_ADD'] }
 	});
 	await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
-	const files = workspaceFiles();
 	await page.getByTestId('workspace-import-files').setInputFiles(files);
 	return { time, writes, files, readBackClient: () => readBackClient, readBackProject: () => readBackProject };
 }
@@ -1902,5 +1908,82 @@ test.describe('time import settings ui', () => {
 				source: 'BROWSER'
 			}
 		});
+	});
+
+	test('a workspace JSON file creates the client and project without importing time', async ({ page, fixture }) => {
+		const files = [
+			{
+				name: 'workspace.json',
+				mimeType: 'application/json',
+				buffer: Buffer.from(
+					JSON.stringify({
+						clients: [{ name: workspaceClientName }],
+						projects: [{ name: workspaceProjectName, client: workspaceClientName }]
+					})
+				)
+			}
+		];
+		const { time, writes } = await openWorkspaceImport(page, fixture, 'created', files);
+		const plan = page.locator('#workspace-import-plan');
+		const project = plan
+			.getByRole('listitem')
+			.filter({ has: page.getByText(workspaceProjectName, { exact: true }) });
+		await expect(project.getByText(workspaceClientName, { exact: true })).toBeVisible();
+		await expect(plan.getByText('To create', { exact: true })).toHaveCount(2);
+		const submit = plan.getByRole('button', { name: msg('timeImport.workspace.IMPORT_LISTS_ACTION'), exact: true });
+		expect(writes).toEqual([]);
+		await submit.click();
+		const progress = page.locator('#workspace-import-progress');
+		await expect(progress.getByText(msg('timeImport.workspace.CREATED_TITLE'), { exact: true })).toBeVisible();
+		for (const name of ['Clients', 'Projects']) {
+			const step = progress.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+			await expect(step).toContainText('1 created · 0 reused · 0 failed');
+			await expect(step.getByText('Done', { exact: true })).toBeVisible();
+		}
+		const scope = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+		expect(writes).toEqual([
+			{
+				path: contactsPath,
+				body: expect.objectContaining({ ...scope, name: workspaceClientName, contactType: 'CLIENT' })
+			},
+			{
+				path: projectsPath,
+				body: expect.objectContaining({
+					...scope,
+					name: workspaceProjectName,
+					organizationContactId: workspaceClientId,
+					teams: [expect.objectContaining({ id: fixture.ids.teamA })]
+				})
+			}
+		]);
+		const freshRead = (path: string) =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + path
+			);
+		const reread = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() => Promise.all([freshRead(contactsPath + '/pagination'), freshRead(projectsPath)]));
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
+		await page.getByTestId('workspace-import-files').setInputFiles(files);
+		const [clientRead, projectRead] = await reread;
+		for (const [request, id, name] of [
+			[clientRead, workspaceClientId, workspaceClientName],
+			[projectRead, workspaceProjectId, workspaceProjectName]
+		] as const) {
+			const response = await request.response();
+			expect(response?.status()).toBe(200);
+			expect((await response!.json()).items).toContainEqual(expect.objectContaining({ id, name }));
+		}
+		await expect(plan.getByText('Already in the workspace', { exact: true })).toHaveCount(2);
+		await expect(plan.getByText(workspaceClientName, { exact: true })).toBeVisible();
+		await expect(plan.getByText(workspaceProjectName, { exact: true })).toBeVisible();
+		await expect(plan.getByText(msg('timeImport.workspace.NOTHING_TO_DO'), { exact: true })).toBeVisible();
+		await expect(submit).toHaveCount(0);
+		expect(writes).toHaveLength(2);
+		expect(time.posts).toEqual([]);
 	});
 });
