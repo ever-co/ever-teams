@@ -1691,4 +1691,141 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 		expect(traffic.calls().filter((call) => call.origin + call.path === address)).toEqual([]);
 		expectAllowedHosts(traffic, 'saving the invoice payment connection');
 	});
+
+	test('changing the Jira site keeps the new site on the integration after reload', async ({ page, fixture }) => {
+		const ids = githubIds(fixture);
+		await serveStore(page, ids, newStore(ids));
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INTEGRATION_JIRA_ENABLED: 'true' });
+		await guardHosts(page.context());
+		const first = { id: 'cloud-north', name: 'North office', url: MOCK_API_ORIGIN + '/north' };
+		const second = { id: 'cloud-south', name: 'South office', url: MOCK_API_ORIGIN + '/south' };
+		const sites = [first, second];
+		let active = first;
+		const id = 'bb000000-0000-4000-8000-000000000306';
+		const base = '/api/integration/jira';
+		const connectionPath = base + '/' + id;
+		const siteEndpoint = MOCK_API_ORIGIN + connectionPath + '/site';
+		const statusEndpoint = MOCK_API_ORIGIN + base + '/status';
+		const connection = () => ({
+			id,
+			organizationId: ids.organizationA,
+			cloudId: active.id,
+			siteName: active.name,
+			siteUrl: active.url,
+			accountId: 'fixture-account',
+			accountName: 'Fixture manager',
+			siteRequired: false,
+			webhookExpiresAt: null,
+			webhookError: null,
+			connectedByUserId: ids.user,
+			attentionReason: null,
+			tokenExpiresAt: null,
+			lastSyncedAt: null,
+			createdAt: null
+		});
+		const emptyReads = ['mappings', 'runs', 'conflicts', 'projects'].map(
+			(resource) => connectionPath + '/' + resource
+		);
+		const writes: Array<{ method: string; url: string; body: unknown }> = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname.startsWith(base + '/'),
+			async (route) => {
+				const req = route.request(),
+					url = new URL(req.url());
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() === 'GET') {
+					if (
+						url.pathname === base + '/status' &&
+						url.searchParams.get('organizationId') === ids.organizationA
+					)
+						return route.fulfill({
+							headers: CORS_HEADERS,
+							json: { configured: true, webhooks: false, defaultStatusMap: {}, connection: connection() }
+						});
+					if (url.pathname === connectionPath + '/sites')
+						return route.fulfill({
+							headers: CORS_HEADERS,
+							json: sites.map((site) => ({ ...site, selected: site.id === active.id }))
+						});
+					if (emptyReads.includes(url.pathname)) return route.fulfill({ headers: CORS_HEADERS, json: [] });
+					return route.fallback();
+				}
+				const body = req.postData() ? req.postDataJSON() : null;
+				writes.push({ method: req.method(), url: req.url(), body });
+				if (req.method() === 'PUT' && url.href === siteEndpoint) {
+					const chosen = sites.find((site) => site.id === body?.cloudId);
+					if (!chosen)
+						return route.fulfill({ status: 422, headers: CORS_HEADERS, json: { message: 'Unknown site' } });
+					active = chosen;
+					return route.fulfill({ headers: CORS_HEADERS, json: connection() });
+				}
+				return route.fallback();
+			}
+		);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const section = page.locator('section#jira');
+		const siteFact = (site: typeof first) =>
+			section.locator('dd').and(page.getByText(site.name + ' · ' + site.url, { exact: true }));
+		await expect(siteFact(first)).toBeVisible();
+		const [siteList] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'GET' &&
+					response.url() === MOCK_API_ORIGIN + connectionPath + '/sites'
+			),
+			section.getByTestId('jira-site-change').click()
+		]);
+		expect(siteList.status()).toBe(200);
+		expect(await siteList.json()).toEqual([
+			{ ...first, selected: true },
+			{ ...second, selected: false }
+		]);
+		const save = section.getByTestId('jira-site-save');
+		await expect(save).toBeDisabled();
+		await section.getByTestId('jira-site-choice').getByRole('combobox').click();
+		await page.getByRole('option', { name: second.name + ' · ' + second.url, exact: true }).click();
+		const [updated] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'PUT' && response.url() === siteEndpoint
+			),
+			save.click()
+		]);
+		expect(updated.status()).toBe(200);
+		const change = { cloudId: second.id, organizationId: ids.organizationA, tenantId: ids.tenantA };
+		expect(updated.request().postDataJSON()).toEqual(change);
+		expect(await updated.json()).toMatchObject({
+			id,
+			cloudId: second.id,
+			siteName: second.name,
+			siteUrl: second.url
+		});
+		await expect(section.getByTestId('jira-site-choice')).toBeHidden();
+		await expect(siteFact(second)).toBeVisible();
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin + url.pathname === statusEndpoint &&
+						url.searchParams.get('organizationId') === ids.organizationA
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.status()).toBe(200);
+		expect((await response!.json()).connection).toMatchObject({
+			id,
+			organizationId: ids.organizationA,
+			cloudId: second.id,
+			siteName: second.name,
+			siteUrl: second.url
+		});
+		await expect(siteFact(second)).toBeVisible();
+		await expect(siteFact(first)).toHaveCount(0);
+		expect(writes).toEqual([{ method: 'PUT', url: siteEndpoint, body: change }]);
+	});
 });
