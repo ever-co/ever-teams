@@ -1955,3 +1955,94 @@ test('an open meeting invitation offers Join when the meeting opens and removes 
 	await expect(page).toHaveURL(APP_ORIGIN + INBOX_PATH);
 	expect(harness.calls.filter((call) => call.method !== 'GET')).toEqual([]);
 });
+
+test('marking all unread task notifications as read and undoing restores only those tasks', async ({
+	page,
+	fixture
+}) => {
+	const assignment = notice('first-assignment', { type: 'Assignment', title: 'Review the first draft' });
+	const second = notice('second-assignment', { type: 'Assignment', title: 'Review the second draft' });
+	const read = notice('read-assignment', {
+		type: 'Assignment',
+		title: 'Check the finished draft',
+		recipient: { isRead: true }
+	});
+	const message = notice('unread-message', { type: 'Message', title: 'A new team message' });
+	const harness = await serveInbox(page, { items: [assignment, second, read, message] });
+	await openInbox(page, fixture);
+	const unreadTabButton = page.getByRole('tab', { name: unreadTab(3), exact: true });
+	await unreadTabButton.click();
+	await expect(unreadTabButton).toHaveAttribute('aria-selected', 'true');
+	await expect(page).toHaveURL((url) => url.searchParams.get('tab') === 'unread');
+	await expect.poll(async () => (await rowIds(page)).sort()).toEqual([assignment.id, second.id, message.id].sort());
+	const source = barButton(page, T.SOURCES.LABEL);
+	await source.click();
+	await page.getByRole('menuitemradio', { name: T.SOURCES.TASKS, exact: true }).click();
+	const visibleIds = async () => (await rowIds(page)).sort();
+	const changed = [assignment.id, second.id].sort();
+	await expect.poll(visibleIds).toEqual(changed);
+	const before = harness.calls.length;
+	const changes = () =>
+		harness
+			.callsSince(before)
+			.filter((c) => c.method !== 'GET')
+			.map((c) => ({ method: c.method, path: c.path, body: parseBody(c) }));
+	const expected = (isRead: boolean) =>
+		changed.map((id) => ({
+			method: 'PATCH',
+			path: INBOX_API + '/items/' + id + '/state',
+			body: { isRead, tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA }
+		}));
+	const listing = page.waitForResponse((resp) => {
+		const url = new URL(resp.url());
+		return (
+			resp.request().method() === 'GET' &&
+			url.origin === MOCK_ORIGIN &&
+			url.pathname === INBOX_API + '/items' &&
+			url.searchParams.get('limit') === '100' &&
+			url.searchParams.get('unread') === 'true'
+		);
+	});
+	await barButton(page, T.ACTIONS.MARK_ALL_READ).click();
+	const list = await listing;
+	expect(list.status()).toBe(200);
+	expect(Object.fromEntries(new URL(list.url()).searchParams)).toEqual({ tab: 'all', unread: 'true', limit: '100' });
+	const unread = (await list.json()) as { items: ServedItem[] };
+	expect(unread.items.map((item) => item.id).sort()).toEqual([...changed, message.id].sort());
+	const toast = toastWith(page, '2 notifications marked read');
+	await expect(toast).toBeVisible();
+	await expect(badge(page)).toHaveText(unreadText(1));
+	await expect(page.getByText(T.EMPTY.UNREAD_TITLE, { exact: true })).toBeVisible();
+
+	expect(changes()).toHaveLength(2);
+	expect(changes()).toEqual(expect.arrayContaining(expected(true)));
+	await toast.getByRole('button', { name: T.TOASTS.UNDO, exact: true }).click();
+	await expect.poll(visibleIds).toEqual(changed);
+	await expect(badge(page)).toHaveText(unreadText(3));
+	await expect.poll(changes).toHaveLength(4);
+	expect(changes()).toEqual(expect.arrayContaining([...expected(true), ...expected(false)]));
+	let reloaded = false;
+	page.on('framenavigated', (frame) => {
+		if (frame === page.mainFrame()) reloaded = true;
+	});
+	const asked = page.waitForRequest((req) => {
+		const url = new URL(req.url());
+		return (
+			reloaded &&
+			req.frame() === page.mainFrame() &&
+			req.method() === 'GET' &&
+			url.origin === MOCK_ORIGIN &&
+			url.pathname === INBOX_API + '/items' &&
+			url.searchParams.get('tab') === 'all' &&
+			url.searchParams.get('unread') === 'true'
+		);
+	});
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await asked).response();
+	expect(response?.status()).toBe(200);
+	const result = (await response!.json()) as { items: ServedItem[] };
+	expect(result.items.map((item) => item.id).sort()).toEqual([...changed, message.id].sort());
+	await expect(source).toHaveText(T.SOURCES.TASKS);
+	await expect.poll(visibleIds).toEqual(changed);
+	expect(changes()).toHaveLength(4);
+});
