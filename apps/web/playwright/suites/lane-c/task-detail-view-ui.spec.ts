@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Locator } from '@playwright/test';
 
 import { expect, test, type BootstrapFixture, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN, mockReset, signInWithFixture, stubNextAuthSession } from '../../helpers';
+import { APP_ORIGIN, mockReset, overrideRuntimeEnv, signInWithFixture, stubNextAuthSession } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -172,15 +172,13 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - Any write: the composer (post/reply/attach), the pickers (status, priority, size, labels, assignees, parent,
  *   visibility, dates), the child/related add and remove affordances, favorite, timer start/stop. They are reachable
  *   in the browser but change state this lane shares; the property *values* are pinned as read.
- * - Comment reactions: not reachable with this lane as it is started (`NEXT_PUBLIC_COMMENT_REACTIONS_ENABLED` is not
- *   set, `comments-trash-flags.ts:12-16`) — measured as "nothing printed, no read", and that is all it can measure.
+ * - The baseline activity case measures the default with reactions disabled. The reaction toggle case enables them for its page.
  * - The **drawer** as a surface (its own pager, its `Open full page`, its tabs): only the two clicks the band's pager
  *   needs are used, and the drawer's own controls are not pinned. `suites/lane-c/task-*` files that drive the drawer
  *   own that.
  * - The Timesheets page (`/timesheets`) and every other page the crumbs lead to: this file pins only *where a link
  *   goes and that the target task page loaded*.
- * - The file download itself: a Files row is a button, never a link (measured `href` count 0), and this file never
- *   clicks it, so no bytes are pulled.
+ * - The attachment-opening case exercises file delivery through a loopback response.
  * - A 406 produced by the mock: it cannot produce one for a task id (it answers its fixture task for any id), so
  *   test 9c arms it. `suites/lane-c/gauzy-refusals-relayed.spec.ts` owns what the mock itself refuses.
  * - The exact set of reads a load causes: this file asserts that the reads it is about are present with the query it
@@ -951,7 +949,7 @@ const activitiesServed = (ids: Record<string, string>) => [
 	}
 ];
 
-/** A reaction this file serves and the page cannot show (`comments-trash-flags.ts:12-16`). */
+/** A teammate’s reaction served by the activity cases. */
 const reactionsServed = (ids: Record<string, string>) => [
 	{
 		entity: 'Comment',
@@ -2734,4 +2732,110 @@ test('retrying a task attachment after its link was refused opens the file in a 
 	await expect(pdfFile).toBeVisible();
 	expect(reads).toEqual([lookup, lookup]);
 	expect(writes).toEqual([]);
+});
+
+test('taking back a reaction on a task comment keeps the teammate’s reaction', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_COMMENT_REACTIONS_ENABLED: 'true' });
+	const [seed] = reactionsServed(ids);
+	const teammateOnly = { ...seed, count: 1 };
+	const mine = uuid('000000000311');
+	const both = {
+		...teammateOnly,
+		count: 2,
+		reactedByMe: true,
+		reactionId: mine,
+		reactors: [...seed.reactors, { employeeId: ids.employee, name: fixture.names.user, imageUrl: null }]
+	};
+	const { store } = await serveTaskDetail(page, ids, { comments: commentsServed(ids), reactions: [teammateOnly] });
+	const endpoint = MOCK_API_ORIGIN + '/api/reaction';
+	const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+	const toggleBody = { entity: 'Comment', entityId: COMMENT_ID, emoji: seed.emoji, ...scope };
+	const writes: unknown[] = [];
+	await page.route(endpoint, (route) => {
+		const request = route.request();
+		if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+		if (request.method() !== 'POST') return route.fallback();
+		const body = request.postDataJSON();
+		writes.push(body);
+		if (
+			body.entityId !== COMMENT_ID ||
+			body.emoji !== seed.emoji ||
+			body.entity !== 'Comment' ||
+			body.tenantId !== scope.tenantId ||
+			body.organizationId !== scope.organizationId
+		)
+			return route.fulfill({
+				status: 422,
+				headers: CORS_HEADERS,
+				json: { message: 'Unknown comment or reaction' }
+			});
+		if (store.reactions[0].reactedByMe) {
+			store.reactions = [teammateOnly];
+			return route.fulfill({ status: 201, headers: CORS_HEADERS, body: '' });
+		}
+		store.reactions = [both];
+		return route.fulfill({
+			status: 201,
+			headers: CORS_HEADERS,
+			json: { ...body, id: mine, employeeId: ids.employee }
+		});
+	});
+	const readSummary = () =>
+		page
+			.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === '/api/reaction/comments' &&
+					url.searchParams.get('entity') === 'Task' &&
+					url.searchParams.get('entityId') === ids.task &&
+					url.searchParams.get('tenantId') === ids.tenantA &&
+					url.searchParams.get('organizationId') === ids.organizationA
+				);
+			})
+			.then(async (request) => {
+				const response = await request.response();
+				expect(response?.status()).toBe(200);
+				return response!.json();
+			});
+	const readAfterReload = () =>
+		page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()).then(readSummary);
+	const first = readSummary();
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	expect(await first).toEqual([teammateOnly]);
+	const chip = sectionByHeading(page, C.ACTIVITY).getByRole('button', { name: /Fixture Teammate.*reacted with 👍/ });
+	const assertChip = async (joined: boolean) => {
+		await expect(chip).toHaveAttribute('aria-pressed', String(joined));
+		await expect(chip).toHaveText(joined ? '👍2' : '👍1');
+		await expect(chip).toHaveAccessibleName(
+			joined ? 'Fixture Teammate and You reacted with 👍' : 'Fixture Teammate reacted with 👍'
+		);
+	};
+	const toggle = async () => {
+		const updated = page
+			.waitForResponse((response) => response.url() === endpoint && response.request().method() === 'POST')
+			.then((response) => {
+				expect(response.status()).toBe(201);
+				return readSummary();
+			});
+		await chip.click();
+		return updated;
+	};
+	await assertChip(false);
+	expect(await toggle()).toEqual([both]);
+	await assertChip(true);
+	const joined = readAfterReload();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	expect(await joined).toEqual([both]);
+	await assertChip(true);
+	expect(await toggle()).toEqual([teammateOnly]);
+	await assertChip(false);
+	const remaining = readAfterReload();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	expect(await remaining).toEqual([teammateOnly]);
+	await assertChip(false);
+	expect(writes).toEqual([toggleBody, toggleBody]);
 });
