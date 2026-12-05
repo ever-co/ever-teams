@@ -1750,3 +1750,98 @@ test('expanded client notes can be edited collapsed and read again after reload'
 	await expect.poll(clipped).toBe(false);
 	expect(store.countOf('PUT', putPath)).toBe(1);
 });
+
+test('opening another client record switches the outstanding balance in each currency', async ({ page, fixture }) => {
+	const alpha = seedOf('cs-alpha');
+	const beta = seedOf('cs-beta');
+	const list = '/api/invoices/pagination';
+	const invoice = (
+		id: string,
+		contact: typeof alpha,
+		currency: 'USD' | 'EUR',
+		status: 'PARTIALLY_PAID' | 'SENT' | 'FULLY_PAID',
+		total: number,
+		alreadyPaid: number,
+		amountDue: number
+	) => ({
+		id,
+		invoiceNumber: Number(id.split('-').at(-1)),
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		status,
+		invoiceDate: '2021-01-01',
+		dueDate: '2021-03-01',
+		updatedAt: '2021-03-01T10:00:00Z',
+		toContactId: contact.id,
+		toContact: { id: contact.id, name: contact.name, primaryEmail: contact.primaryEmail },
+		currency,
+		totalValue: total,
+		amountDue,
+		alreadyPaid,
+		isEstimate: false,
+		isArchived: false,
+		invoiceItems: []
+	});
+
+	const betaUsd = invoice('beta-usd-250', beta, 'USD', 'PARTIALLY_PAID', 250, 100, 150);
+	const betaEur = invoice('beta-eur-70', beta, 'EUR', 'SENT', 70, 0, 70);
+	const alphaEur = invoice('alpha-eur-900', alpha, 'EUR', 'FULLY_PAID', 900, 900, 0);
+
+	const invoices = [betaUsd, betaEur, alphaEur];
+	const listUrl = MOCK_API_ORIGIN + list;
+	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname.startsWith('/api/invoices') &&
+			['PUT', 'POST', 'PATCH', 'DELETE'].includes(request.method())
+		) {
+			writes.push(request.method() + ' ' + url.pathname);
+		}
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === listUrl,
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() !== 'GET') return route.fallback();
+			const id = new URL(request.url()).searchParams.get('where[toContactId]');
+			const items = id ? invoices.filter((invoice) => invoice.toContactId === id) : invoices;
+			return route.fulfill({ headers: CORS_HEADERS, json: { items, total: items.length } });
+		}
+	);
+	const readClient = (id: string) =>
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				url.origin + url.pathname === listUrl &&
+				url.searchParams.get('where[toContactId]') === id
+			);
+		});
+	await openClients(page, fixture, { permissions: [P_VIEW, 'INVOICES_VIEW'], store: { ids: [alpha.id, beta.id] } });
+	const [betaRead] = await Promise.all([readClient(beta.id), openSheet(page, beta.id)]);
+	expect(betaRead.status()).toBe(200);
+	expect((await betaRead.json()).items).toEqual([betaUsd, betaEur]);
+	const metric = (client: typeof beta, label: string) =>
+		sheetOf(page, client.id)
+			.getByRole('list', { name: 'Billing of ' + client.name, exact: true })
+			.getByRole('listitem')
+			.filter({ has: page.getByText(label, { exact: true }) });
+	const owed = metric(beta, 'Owed');
+	const billed = metric(beta, 'Billed');
+	await expect(owed.getByText('$150.00', { exact: true })).toBeVisible();
+	await expect(owed.getByText('Also €70.00', { exact: true })).toBeVisible();
+	await expect(billed.getByText('$250.00', { exact: true })).toBeVisible();
+	await expect(billed.getByText('Also €70.00', { exact: true })).toBeVisible();
+
+	const [alphaRead] = await Promise.all([readClient(alpha.id), sheetButton(page, beta.id, TEXT.previous).click()]);
+	expect(alphaRead.status()).toBe(200);
+	expect((await alphaRead.json()).items).toEqual([alphaEur]);
+	await expect(metric(alpha, 'Owed').getByText('None', { exact: true })).toBeVisible();
+	const paid = metric(alpha, 'Billed');
+	await expect(paid.getByText('€900.00', { exact: true })).toBeVisible();
+	await expect(paid.getByText('1 invoice', { exact: true })).toBeVisible();
+	expect(writes).toEqual([]);
+});
