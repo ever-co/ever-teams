@@ -1370,4 +1370,95 @@ test.describe('favorites page UI (lane-c)', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 		expect(shield.pageErrors()).toEqual([]);
 	});
+
+	test('a document starred in its tree can be removed from Favorites without removing the other document', async ({
+		page,
+		fixture
+	}) => {
+		await setFavoriteFeatures(page, { docs: true, chat: false });
+		const control = favRow(FAV_DOC_A, 'Document', DOC_A, fixture);
+		const served = await serveFavorites(page, {
+			favorites: [control],
+			pages: servedPages(fixture),
+			projects: [],
+			otherTasks: [],
+			conversations: [],
+			states: []
+		});
+		await signInAndVisit(page, fixture, '/docs');
+		const actions = async (id: string) => {
+			const item = page
+				.locator('li[role="treeitem"]')
+				.filter({ has: page.locator('a[data-docs-row="' + id + '"]') });
+			await item.hover();
+			await item.getByRole('button', { name: 'Page actions', exact: true }).click();
+		};
+		const secondTitle = 'Probe Second Page';
+		await actions(DOC_B);
+		const response = page.waitForResponse(
+			(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_ORIGIN + '/api/favorite'
+		);
+		await page.getByRole('menuitem', { name: 'Add to favourites', exact: true }).click();
+		const saved = await response;
+		expect(saved.status()).toBe(201);
+		const scope = {
+			entity: 'Document',
+			entityId: DOC_B,
+			employeeId: fixture.ids.employee,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		};
+		expect(saved.request().postDataJSON()).toEqual(scope);
+		const created = await saved.json();
+		expect(created).toMatchObject(scope);
+		expect(created.id).toBeTruthy();
+		expect(created.id).not.toBe(FAV_DOC_A);
+		expect(created.id).not.toBe(DOC_B);
+		await sidebar(page).getByRole('button', { name: 'Open or close Favorites', exact: true }).click();
+		const all = sidebar(page).getByRole('link', { name: T.ALL, exact: true });
+		await expect(all).toHaveAttribute('href', '/favorites');
+		await all.click();
+		const favorites = section(page, T.kinds.DOCUMENT);
+		const first = favorites.getByRole('link', { name: NAME_DOC_A, exact: true }),
+			second = favorites.getByRole('link', { name: secondTitle, exact: true });
+		await expect(first).toHaveAttribute('href', '/docs/' + DOC_A);
+		await expect(second).toHaveAttribute('href', '/docs/' + DOC_B);
+		const deleted = page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'DELETE' &&
+				resp.url().split('?')[0] === MOCK_ORIGIN + '/api/favorite/' + created.id
+		);
+		await favorites.getByRole('button', { name: removeNamed(secondTitle), exact: true }).click();
+		expect((await deleted).status()).toBe(200);
+		await expect(first).toBeVisible();
+		await expect(second).toHaveCount(0);
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url().split('?')[0] === MOCK_ORIGIN + '/api/favorite/employee'
+				)
+			);
+		await page.goto(APP_ORIGIN + '/docs', { waitUntil: 'domcontentloaded' });
+		const read = await (await fresh).response();
+		expect(read?.ok()).toBe(true);
+		expect((await read!.json()).items).toEqual([expect.objectContaining(control)]);
+		await actions(DOC_B);
+		await expect(page.getByRole('menuitem', { name: 'Add to favourites', exact: true })).toBeVisible();
+		await page.keyboard.press('Escape');
+		await actions(DOC_A);
+		await expect(page.getByRole('menuitem', { name: 'Remove from favourites', exact: true })).toBeVisible();
+		expect(
+			served
+				.calls()
+				.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))
+				.map((call) => [call.method, call.path])
+		).toEqual([
+			['POST', '/api/favorite'],
+			['DELETE', '/api/favorite/' + created.id]
+		]);
+	});
 });
