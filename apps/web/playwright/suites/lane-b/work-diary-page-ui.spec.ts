@@ -2808,3 +2808,70 @@ test('an approved diary day keeps its entries while another day accepts time', a
 			.map((call) => [call.method, call.path])
 	).toEqual([['POST', LOGS_PATH]]);
 });
+
+test('the next day shows its screenshot after the previous day’s thumbnail failed', async ({ page, fixture }) => {
+	const monday = -7 - ((localDay(0).getDay() + 6) % 7);
+	const slots = [monday, monday + 1].map((offset, index) =>
+		slotOf({
+			id: 'day-shot-' + index,
+			offset,
+			startHour: 9,
+			startMinute: 0,
+			shots: 1,
+			employeeId: fixture.ids.employee,
+			fixture
+		})
+	);
+	const store = newStore(fixture, { slots, logs: [], activities: [] });
+	await serveDiaryApi(page, store);
+	const [first, second] = slots;
+	const firstThumb = first.screenshots[0].thumbUrl;
+	const secondThumb = second.screenshots[0].thumbUrl;
+	const optimizerFor = (url: URL, thumb: string) =>
+		url.origin === APP_ORIGIN && isShotOptimizerCall(url) && url.searchParams.get('url') === thumb;
+	await page.route(
+		(url) => optimizerFor(url, firstThumb),
+		(route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'Image unavailable' })
+	);
+	const failed = page.waitForResponse(
+		(resp) => optimizerFor(new URL(resp.url()), firstThumb) && resp.request().method() === 'GET'
+	);
+	await signInAndVisit(page, fixture, DIARY_PATH + '?date=' + localDayKey(monday));
+	const slot = shotsRegionOf(page).getByRole('button', {
+		name: copy(D.SLOT_LABEL, {
+			start: clockOf(new Date(first.startedAt)),
+			end: clockOf(new Date(first.stoppedAt))
+		}),
+		exact: true
+	});
+	await expect(slot).toBeVisible();
+	await slot.scrollIntoViewIfNeeded();
+	expect((await failed).status()).toBe(404);
+	await expect(slot.getByRole('img')).toHaveCount(0);
+	const secondDay = page.getByRole('button', { name: stripLabelOf(localDay(monday + 1), false), exact: true });
+	const imageLoaded = page.waitForResponse(
+		(resp) => optimizerFor(new URL(resp.url()), secondThumb) && resp.request().method() === 'GET'
+	);
+	await secondDay.click();
+	await expect(secondDay).toHaveAttribute('aria-pressed', 'true');
+	await slot.scrollIntoViewIfNeeded();
+	expect((await imageLoaded).status()).toBe(200);
+	const image = slot.getByRole('img');
+	await expect(image).toBeVisible();
+	await expect
+		.poll(() =>
+			image.evaluate(
+				(node) =>
+					node instanceof HTMLImageElement &&
+					node.complete &&
+					node.naturalWidth > 0 &&
+					new URL(node.currentSrc).searchParams.get('url')
+			)
+		)
+		.toBe(secondThumb);
+	await slot.click();
+	await expect(page.getByRole('dialog').getByRole('link').filter({ hasText: D.OPEN_FULL })).toHaveAttribute(
+		'href',
+		second.screenshots[0].fullUrl
+	);
+});
