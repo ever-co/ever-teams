@@ -2524,3 +2524,73 @@ test('restoring from a project trash returns the task to that project’s task l
 	await expect(page.locator(CONTENT).getByText(String(other.title), { exact: true })).toHaveCount(0);
 	expect(writes).toEqual([restorePath]);
 });
+
+test('a project timeline and the team calendar keep their own layouts after returning', async ({ page, fixture }) => {
+	const { ids, names } = fixture;
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+
+	const [first, second, other] = servedTasks(fixture, dayIso(0));
+	const step = new Date().getDate() > 15 ? -1 : 1;
+	second.dueDate = dayIso(step);
+	const cross = {
+		...other,
+		projectId: uuidOf('0000000000bb'),
+		status: 'open',
+		title: 'Review another project',
+		dueDate: dayIso(2 * step)
+	};
+	await serveProject(page, ids, names, { tasks: [first, second, cross] });
+
+	const teamTasksPath = '/team/tasks';
+	const projectTasksPath = `${PROJECTS_PATHNAME(ids.project)}?tab=tasks`;
+
+	const freshGet = async (path: string) => {
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.method() === 'GET' &&
+						req.frame() === page.mainFrame() &&
+						req.url().split('?')[0] === MOCK_API_ORIGIN + TASKS_ROUTE
+				)
+			);
+		await page.goto(APP_ORIGIN + path, { waitUntil: 'domcontentloaded' });
+		const response = await (await read).response();
+		expect(response?.status()).toBe(200);
+		const { items } = (await response!.json()) as { items: ServedTask[] };
+		expect(items.map((task) => [task.id, task.projectId])).toEqual([
+			[first.id, ids.project],
+			[second.id, ids.project],
+			[other.id, cross.projectId]
+		]);
+	};
+	const taskTab = (name: string) => layoutTablist(page).getByRole('tab', { name, exact: true });
+	const timeline = page.getByTestId('project-tasks-timeline');
+	const bar = (task: ServedTask) => timeline.getByTestId('timeline-bar-' + task.id);
+	const teamCalendar = page.getByTestId('team-tasks-calendar');
+
+	await signInAndVisit(page, fixture, teamTasksPath);
+	await taskTab(C.CALENDAR).click();
+	await expect(teamCalendar).toBeVisible();
+
+	await page.goto(APP_ORIGIN + projectTasksPath, { waitUntil: 'domcontentloaded' });
+	await taskTab('Timeline').click();
+	await expect(timeline).toBeVisible();
+	await expect(bar(first)).toBeVisible();
+	await expect(bar(second)).toBeVisible();
+	await expect(bar(cross)).toHaveCount(0);
+
+	await freshGet(teamTasksPath);
+	await expect(taskTab(C.CALENDAR)).toHaveAttribute('aria-selected', 'true');
+	await expect(teamCalendar).toBeVisible();
+	for (const name of [TASK_OPEN, TASK_RUNNING, cross.title])
+		await expect(teamCalendar.getByText(name, { exact: true })).toBeVisible();
+
+	await freshGet(projectTasksPath);
+	await expect(taskTab('Timeline')).toHaveAttribute('aria-selected', 'true');
+	await expect(timeline).toBeVisible();
+	await expect(bar(first)).toBeVisible();
+	await expect(bar(second)).toBeVisible();
+	await expect(bar(cross)).toHaveCount(0);
+});
