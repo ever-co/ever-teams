@@ -1829,3 +1829,113 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 		expect(writes).toEqual([{ method: 'PUT', url: siteEndpoint, body: change }]);
 	});
 });
+
+test('retrying the Asana project mapping list restores the existing connection before another can be added', async ({
+	page,
+	fixture
+}) => {
+	const ids = githubIds(fixture);
+	const integrationId = '04a45901-1f54-4623-978f-82146b7d4347';
+	const workspace = { gid: '71001', name: 'Operations' };
+	const linked = { gid: '72001', name: 'Spring release', archived: false };
+	const available = { gid: '72002', name: 'Summer release', archived: false };
+	const connection = {
+		id: integrationId,
+		organizationId: ids.organizationA,
+		asanaUserGid: '70001',
+		asanaUserName: 'Release team',
+		asanaUserEmail: null,
+		connectedByUserId: ids.user,
+		attentionReason: null,
+		tokenExpiresAt: null,
+		lastSyncedAt: null,
+		createdAt: null
+	};
+	const store = newStore(ids, {}, { providerStatus: { asana: { configured: true, webhooks: false, connection } } });
+	await serveStore(page, ids, store);
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_INTEGRATION_ASANA_ENABLED: 'true' });
+	const traffic = await guardHosts(page.context());
+	const mapping = {
+		id: '035a761b-dc04-4708-9795-a2d1171fc347',
+		integrationId,
+		asanaWorkspaceGid: workspace.gid,
+		asanaProjectGid: linked.gid,
+		asanaProjectName: linked.name,
+		projectId: store.project.id,
+		direction: 'both',
+		sectionMap: {},
+		syncEnabled: true,
+		hasWebhook: false,
+		lastImportedAt: null,
+		lastCursor: null,
+		lastError: null
+	};
+	const base = '/api/integration/asana/' + integrationId;
+	const mappingUrl = MOCK_API_ORIGIN + base + '/mappings';
+	let refuse = true;
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname.startsWith(base + '/'),
+		async (route) => {
+			const req = route.request();
+			if (req.method() !== 'GET') return route.fallback();
+			const path = new URL(req.url()).pathname.slice(base.length);
+			const headers = CORS_HEADERS;
+			if (path === '/mappings')
+				return refuse
+					? route.fulfill({ status: 503, headers, json: { message: 'Mapping list temporarily unavailable' } })
+					: route.fulfill({ headers, json: [mapping] });
+			if (path === '/metadata')
+				return route.fulfill({
+					headers,
+					json: {
+						user: { gid: connection.asanaUserGid, name: connection.asanaUserName, email: null },
+						workspaces: [workspace]
+					}
+				});
+			if (path === '/workspaces/' + workspace.gid + '/projects')
+				return route.fulfill({ headers, json: [linked, available] });
+			if (path === '/runs' || path === '/conflicts') return route.fulfill({ headers, json: [] });
+			return route.fallback();
+		}
+	);
+	const refused = page.waitForResponse(
+		(resp) =>
+			resp.request().frame() === page.mainFrame() &&
+			resp.request().method() === 'GET' &&
+			resp.url() === mappingUrl &&
+			resp.status() === 503
+	);
+	await signInAndVisit(page, fixture, PAGE_PATH);
+	await refused;
+	const section = page.locator('section#asana');
+	const warning = section.getByText(EN.settings.integrations.asana.DETAILS_ERROR_TITLE, { exact: true });
+	await expect(warning).toBeVisible({ timeout: 30000 });
+	const add = section.getByTestId('asana-add-mapping');
+	await expect(add).toHaveCount(0);
+	refuse = false;
+	const [request] = await Promise.all([
+		page.waitForRequest(
+			(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && req.url() === mappingUrl
+		),
+		section.getByRole('button', { name: EN.notifications.RETRY, exact: true }).click()
+	]);
+	const recovered = await request.response();
+	expect(recovered?.status()).toBe(200);
+	expect(await recovered!.json()).toEqual([mapping]);
+	await expect(warning).toBeHidden();
+	const row = section.getByTestId('asana-mapping-' + mapping.id);
+	await expect(row).toContainText(linked.name);
+	// The organization-projects read returns the lane's bootstrap project for this ID.
+	await expect(row).toContainText('Fixture Project');
+	await add.getByTestId('asana-asana-project').click();
+	await expect(page.getByRole('option', { name: available.name, exact: true })).toBeVisible();
+	await expect(page.getByRole('option', { name: linked.name, exact: true })).toHaveCount(0);
+	expect(
+		traffic
+			.calls()
+			.filter(
+				(call) => call.path.startsWith('/api/integration/asana/') && !['GET', 'OPTIONS'].includes(call.method)
+			)
+	).toEqual([]);
+	expectAllowedHosts(traffic, 'retrying the connected Asana mappings');
+});
