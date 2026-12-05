@@ -2304,3 +2304,102 @@ test('moving the focused task to a project leaves the other selected rows in pla
 	await expect(option).toHaveAttribute('aria-selected', 'true');
 	expect(api.writes().map(({ method, path }) => ({ method, path }))).toEqual([{ method: 'PUT', path: writePath }]);
 });
+
+test('selecting all filtered team tasks from a focused row moves only the matches to review', async ({
+	page,
+	fixture
+}) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+
+	const script = boardScript(fixture);
+	script.tasks = script.tasks.slice(0, 3);
+
+	const [reviewOne, reviewTwo, unrelated] = script.tasks;
+	reviewOne.title = 'Review packet alpha';
+	reviewTwo.title = 'Review packet beta';
+	unrelated.title = 'Unrelated item';
+
+	const [, inProgress, review] = script.statuses;
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const requests = await serveBulkStatusUpdates(page, api);
+	await signInAndVisit(page, fixture, '/team/tasks');
+
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const checkbox = (task: ServedTask) =>
+		grid.locator(`[data-task-id="${task.id}"]`).getByRole('checkbox', {
+			name: `Select ${task.title}`,
+			exact: true
+		});
+	const statusOf = (id: string, name: string) =>
+		grid.locator(`[data-task-id="${id}"]`).getByRole('button', { name: new RegExp(`^Status: ${name}$`, 'i') });
+
+	await expect(statusOf(reviewOne.id, 'open')).toBeVisible();
+	await expect(statusOf(reviewTwo.id, 'open')).toBeVisible();
+	await expect(statusOf(unrelated.id, 'in progress')).toBeVisible();
+
+	await page.getByRole('searchbox', { name: 'Search tasks', exact: true }).fill('Review packet');
+
+	await expect(checkbox(reviewOne)).toBeVisible();
+	await expect(checkbox(reviewTwo)).toBeVisible();
+	await expect(grid.locator(`[data-task-id="${unrelated.id}"]`)).toBeHidden();
+
+	const first = grid.locator(`[data-task-id="${reviewOne.id}"]`);
+	await first.focus();
+	await expect(first).toBeFocused();
+	await page.keyboard.press('Control+KeyA');
+
+	await expect(checkbox(reviewOne)).toBeChecked();
+	await expect(checkbox(reviewTwo)).toBeChecked();
+
+	await page.getByRole('toolbar').getByRole('button', { name: 'Status', exact: true }).click();
+	const saved = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + TASKS_ROUTE + '/bulk-update'
+	);
+	await page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(/^code review$/i) })
+		.click();
+
+	const response = await saved;
+	expect(response.status()).toBe(200);
+	const ids = [reviewOne.id, reviewTwo.id].sort();
+	const body = response.request().postDataJSON();
+	expect(body).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		taskIds: expect.arrayContaining(ids),
+		changes: { taskStatusId: review.id }
+	});
+	expect(body.taskIds).toHaveLength(2);
+	const result = await response.json();
+	expect(result).toMatchObject({ applied: 2, refused: 0 });
+	expect(result.results.map((item: { taskId: string; ok: boolean }) => [item.taskId, item.ok]).sort()).toEqual(
+		ids.map((id) => [id, true])
+	);
+	await expect(statusOf(reviewOne.id, 'code review')).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + TEAM_TASKS_ROUTE
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const readResponse = await (await fresh).response();
+	expect(readResponse?.status()).toBe(200);
+	const { items } = (await readResponse!.json()) as { items: ServedTask[] };
+	expect(Object.fromEntries(items.map((item) => [item.id, item.taskStatusId]))).toEqual({
+		[reviewOne.id]: review.id,
+		[reviewTwo.id]: review.id,
+		[unrelated.id]: inProgress.id
+	});
+	await expect(statusOf(reviewOne.id, 'code review')).toBeVisible();
+	await expect(statusOf(reviewTwo.id, 'code review')).toBeVisible();
+	await expect(statusOf(unrelated.id, 'in progress')).toBeVisible();
+	expect(requests).toEqual([body]);
+});
