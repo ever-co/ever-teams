@@ -127,6 +127,24 @@ describe('WorkspaceLicenceSection', () => {
 		expect(screen.queryByText('See licences')).toBeNull();
 	});
 
+	it('shows a licence that counts no members by its plan and its members: no "licence covers", no action', () => {
+		// `covered: null` with a licence: an unlimited plan, or a document that names no number
+		const { container } = show({
+			...OVER,
+			state: 'covered',
+			notice: null,
+			licence: { ids: [], planCode: 'enterprise', tier: 'enterprise', status: 'valid' },
+			members: { used: 400, employees: 380, agents: 20, covered: null }
+		});
+
+		expect(within(rowOf('Current plan')).getByText('enterprise')).toBeTruthy();
+		expect(within(rowOf('Members')).getByText('400 members')).toBeTruthy();
+		expect(container.textContent).not.toMatch(/licence covers/i);
+		expect(screen.queryByText('Add members')).toBeNull();
+		expect(screen.queryByText('See licences')).toBeNull();
+		expect(screen.queryByRole('button')).toBeNull();
+	});
+
 	it('shows a connected workspace on the free plan as free under AGPL', () => {
 		show({
 			...NOT_CONNECTED,

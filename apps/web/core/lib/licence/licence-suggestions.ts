@@ -32,7 +32,15 @@ export interface ILicenceSummary {
 	connected: boolean;
 	/** The plan of the installation's entitlement, when it has one (a connected installation without a licence has the free one). */
 	licence: { planCode: string; tier: string; status: 'valid' | 'grace' | 'expired' } | null;
-	/** `used`: active people and active agents. `covered`: `null` when it is not known. */
+	/**
+	 * `used`: active people and active agents.
+	 *
+	 * `covered`: how many members the licence covers, as a number only when its document says so and still
+	 * applies. `null` without a licence, and with a licence that covers any number of members (an unlimited
+	 * plan) or whose document does not say (it names no number, or it expired). With `null` there is nothing
+	 * to add members to: no "Add members" is offered and nothing is ever said about being over the licence.
+	 * The Gauzy API never answers `over` without a number.
+	 */
 	members: { used: number; employees: number; agents: number; covered: number | null };
 	state: LicenceState;
 	notice: ILicenceNotice | null;
@@ -116,6 +124,8 @@ export function parseLicenceSummary(value: unknown): ILicenceSummary | null {
 	if (typeof price !== 'number' || !Number.isFinite(price) || price < 0) return null;
 
 	const links = isRecord(value.links) ? value.links : {};
+	const covered = countOf(value.members.covered);
+	const notice = noticeOf(value.notice);
 	return {
 		selfHosted: true,
 		connectAvailable: value.connectAvailable === true,
@@ -125,10 +135,11 @@ export function parseLicenceSummary(value: unknown): ILicenceSummary | null {
 			used,
 			employees: countOf(value.members.employees) ?? 0,
 			agents: countOf(value.members.agents) ?? 0,
-			covered: countOf(value.members.covered)
+			covered
 		},
 		state: value.state as LicenceState,
-		notice: noticeOf(value.notice),
+		// Nobody is over a licence that counts no members: such an answer contradicts itself, and says nothing
+		notice: notice?.kind === 'over_licence' && covered === null ? null : notice,
 		pricing: { includedMembers, additionalMemberMonthlyUsd: price },
 		links: {
 			connect: addressOf(links.connect),
@@ -184,15 +195,21 @@ export function shownAddressOf(address: string): string {
 }
 
 /**
- * The single action of the notice and of the Licence section: "Add members" for an installation with a
- * licence that counts members, "See licences" for one without a licence, none where a licence covers any
- * number of members or the address is missing.
+ * The single action of the notice and of the Licence section:
+ *
+ * - "Add members" for an installation with a licence whose document says how many members it covers;
+ * - none for an installation with a licence and `members.covered: null` (an unlimited plan, or a document that
+ *   names no number or expired): there is nothing to add members to. The Gauzy API's own settings offer no
+ *   "Add members" there either;
+ * - "See licences" for an installation without a licence;
+ * - none where the address is missing.
  */
 export function licenceActionOf(summary: ILicenceSummary): LicenceAction | null {
 	if (!isShowable(summary)) return null;
 	let kind: LicenceActionKind = 'see_licences';
 	let address = summary.links.pricing;
 	if (hasLicence(summary)) {
+		// `null` is "any number, or not said", never "a number we failed to read": see `ILicenceSummary.members`
 		if (summary.members.covered === null) return null;
 		kind = 'add_members';
 		address = summary.links.addMembers;

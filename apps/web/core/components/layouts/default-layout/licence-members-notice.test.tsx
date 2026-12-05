@@ -144,6 +144,20 @@ describe('LicenceMembersNotice', () => {
 		expect(show(noLicence(25)).container.innerHTML).toBe('');
 	});
 
+	it('says nothing about a licence that counts no members, even if the answer claimed "over"', () => {
+		// `members.covered: null`: an unlimited plan, or a document that names no number. Nobody is over that.
+		const claimed = parseLicenceSummary({
+			...BASE,
+			connected: true,
+			licence: { ids: [], planCode: 'enterprise', tier: 'enterprise', status: 'valid' },
+			members: { used: 27, employees: 27, agents: 0, covered: null },
+			state: 'over',
+			notice: { kind: 'over_licence', members: 27, covered: 25, extra: 2 }
+		});
+
+		expect(show(claimed).container.innerHTML).toBe('');
+	});
+
 	it('reads in the language of the page', () => {
 		show(overLicence(), 'user-1', 'de', german);
 

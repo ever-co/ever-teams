@@ -129,6 +129,52 @@ describe('parseLicenceSummary', () => {
 	});
 });
 
+describe('a licence that counts no members (members.covered: null)', () => {
+	/**
+	 * The Gauzy API's contract: with a licence, `covered` is `null` for an unlimited plan and for a document
+	 * that names no number or expired. Its own settings offer no "Add members" then.
+	 */
+	const UNCOUNTED = { ...OVER, state: 'covered', notice: null, members: { ...OVER.members, covered: null } };
+
+	it('offers no "Add members": there is nothing to add members to', () => {
+		const summary = parseLicenceSummary(UNCOUNTED) as ILicenceSummary;
+
+		expect(hasLicence(summary)).toBe(true);
+		expect(summary.members.covered).toBeNull();
+		expect(licenceActionOf(summary)).toBeNull();
+	});
+
+	it('says nothing about being over it, whatever the number of members', () => {
+		const summary = parseLicenceSummary({
+			...UNCOUNTED,
+			members: { used: 5000, employees: 4990, agents: 10, covered: null }
+		}) as ILicenceSummary;
+
+		expect(summary.notice).toBeNull();
+		expect(shouldShowNotice(summary.notice, {}, NOW)).toBe(false);
+	});
+
+	it('drops an "over the licence" notice from an answer that names no number: it contradicts itself', () => {
+		// The Gauzy API never answers `over` without a number; this is what an answer that did comes down to
+		const claimed = parseLicenceSummary({
+			...OVER,
+			members: { ...OVER.members, covered: null }
+		}) as ILicenceSummary;
+
+		expect(claimed.notice).toBeNull();
+		expect(shouldShowNotice(claimed.notice, {}, NOW)).toBe(false);
+		expect(licenceActionOf(claimed)).toBeNull();
+	});
+
+	it('keeps the notice of an installation without a licence, whose `covered` is null as well', () => {
+		const summary = parseLicenceSummary(NO_LICENCE) as ILicenceSummary;
+
+		expect(summary.members.covered).toBeNull();
+		expect(summary.notice).toEqual(none);
+		expect(licenceActionOf(summary)?.kind).toBe('see_licences');
+	});
+});
+
 describe('what the Licence section says', () => {
 	it('names the plan of a licensed installation, and none for the free plan of a connected one', () => {
 		const licensed = parseLicenceSummary(OVER) as ILicenceSummary;
