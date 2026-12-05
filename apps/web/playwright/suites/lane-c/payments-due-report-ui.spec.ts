@@ -2088,4 +2088,74 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 		await expect(statement.locator('footer')).toContainText(moneyOf(40, 'USD'));
 		await expect(exportButton(page)).toBeEnabled();
 	});
+
+	test('exporting a pay statement preserves the earlier rate after the member’s pay rate changes', async ({
+		page,
+		fixture
+	}) => {
+		const employeeId = fixture.ids.teammateEmployee;
+		const ratePath = '/api/employee/' + employeeId + '/pay-rate';
+		const isPayRate = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === ratePath;
+		const current = { employeeId, payRateValue: '30.00', payRateCurrency: 'EUR' };
+		await page.route(isPayRate, (route) => {
+			if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: current });
+		});
+		const first = 1 - localDay(0).getDate();
+		const second = first + 1;
+		await serveReport(page, {
+			days: [
+				{
+					offset: first,
+					entries: [{ employeeId, seconds: 7200, amount: 50, rateSource: 'pay', lineCurrency: 'EUR' }]
+				},
+				{
+					offset: second,
+					entries: [{ employeeId, seconds: 3600, amount: 30, rateSource: 'pay', lineCurrency: 'EUR' }]
+				}
+			]
+		});
+		const [read] = await Promise.all([
+			page.waitForRequest(
+				(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && isPayRate(new URL(req.url()))
+			),
+			signInAndVisit(page, fixture, PAGE_PATH)
+		]);
+		const query = new URL(read.url()).searchParams;
+		expect(Object.fromEntries(query)).toEqual({
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		const answer = await read.response();
+		expect(answer?.status()).toBe(200);
+		expect(await answer!.json()).toEqual(current);
+		const name = fixture.names.teammate;
+		const card = memberCard(page, name);
+		await expect(card.getByText(P.SEVERAL_RATES, { exact: true })).toBeVisible();
+		expect(await rowsOf(card)).toEqual([
+			lineDayOf(localDay(first)) + formulaOf(7200, 25, 'EUR') + moneyOf(50, 'EUR'),
+			lineDayOf(localDay(second)) + formulaOf(3600, 30, 'EUR') + moneyOf(30, 'EUR')
+		]);
+		expect(await footersOf(card)).toEqual([trackedOf(10800) + ' tracked' + P.COLUMN_OWED + moneyOf(80, 'EUR')]);
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click()
+		]);
+		const month = monthPeriod();
+		expect(download.suggestedFilename()).toBe(
+			'payments-due-' + localDayKeyOf(month.from) + '-' + localDayKeyOf(month.to) + '.csv'
+		);
+		const csv = readFileSync((await download.path())!, 'utf8');
+		expect(csv.codePointAt(0)).toBe(UTF8_BOM);
+		expect(csv.slice(1).split('\r\n')).toEqual([
+			[C.MEMBER, C.DATE, P.export.DURATION_HOURS, P.export.RATE_PER_HOUR, P.export.CURRENCY, P.COLUMN_OWED].join(
+				','
+			),
+			[name, localDayKeyOf(localDay(first)), 2, 25, 'EUR', 50].join(','),
+			[name, localDayKeyOf(localDay(second)), 1, 30, 'EUR', 30].join(','),
+			[name, C.TOTAL, 3, '', 'EUR', 80].join(',')
+		]);
+	});
 });
