@@ -2630,4 +2630,52 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		await expect(editedRow).toHaveCount(0);
 		expect(deletes).toEqual([expectedQuery]);
 	});
+
+	test('including time without a task explains the missing tracked share', async ({ page, fixture }) => {
+		const [assigned, withoutTask] = addedLogs(fixture);
+		await serveChangedLogs(page, { added: [assigned, withoutTask], edited: [] });
+		const daily = await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { pages: [{ items: [], total: 0 }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expectEntries(page, 2, 'both assigned and unassigned time is listed');
+		const lead = feedRegion(page).locator('p').first();
+		const taskShare = copy(richOf(M.LEAD_SHARE), { percent: '40%', entries: 1, members: 1 });
+		const noShare = railRegion(page).getByText(M.SHARE_NO_TASK_SPLIT, { exact: true });
+		const choose = async (name: string) => {
+			await filterButton(page).click();
+			await page
+				.getByRole('menuitem')
+				.filter({ has: page.getByText(C.TASKS, { exact: true }) })
+				.click();
+			await page.getByRole('menuitemcheckbox', { name, exact: true }).click();
+			await closeFilterMenu(page);
+		};
+		await choose(fixture.names.task);
+		await expectEntries(page, 1, 'only the two hours of assigned work remain');
+		await expect.poll(() => textOf(lead)).toBe(taskShare);
+		const picked = daily.find((call) => call.params['taskIds[0]'] === fixture.ids.task);
+		expect(picked).toMatchObject({
+			method: 'GET',
+			path: DAILY_PATH,
+			params: { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+		});
+		await choose(SHEET.NO_TASK);
+		await expectEntries(page, 2, 'adding No task restores the time for the unassigned teammate');
+		await expect(noShare).toBeVisible();
+		await expect(lead).not.toContainText('%');
+		const rail = await railFiguresOf(page);
+		expect(rail.dt.slice(0, 2)).toEqual([M.LEGEND_MANUAL, M.LEGEND_TRACKED]);
+		expect(rail.dd.slice(0, 2)).toEqual([durationOf(10800), '–']);
+		await filterChip(page, SHEET.NO_TASK).click();
+		await expectEntries(page, 1, 'removing No task restores the assigned entry alone');
+		await expect.poll(() => textOf(lead)).toBe(taskShare);
+		await expect(noShare).toHaveCount(0);
+		await expect(filterChip(page, fixture.names.task)).toBeVisible();
+		const trackedTaskIds = daily.flatMap((call) =>
+			Object.entries(call.params)
+				.filter(([key]) => key.startsWith('taskIds['))
+				.map(([, id]) => id)
+		);
+		expect([...new Set(trackedTaskIds)]).toEqual([fixture.ids.task]);
+	});
 });
