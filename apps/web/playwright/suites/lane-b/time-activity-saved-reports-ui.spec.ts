@@ -1410,7 +1410,7 @@ test('9 a link already on: what the panel says, a typed end day, the amounts swi
 		tenantId: fixture.ids.tenantA,
 		organizationId: fixture.ids.organizationA
 	});
-	expect(await amountsSwitch(page).getAttribute('aria-checked')).toBe('false');
+	await expect(amountsSwitch(page)).toHaveAttribute('aria-checked', 'false');
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
@@ -2185,4 +2185,116 @@ test('23 reopening a saved report restores the updated Member grouping', async (
 	await expect(periodGroup(page)).toContainText(C.LAST_MONTH);
 	await expect(page).toHaveURL((url) => url.searchParams.get('report') === id);
 	expect(served.shapes().filter((shape) => !shape.startsWith('GET '))).toEqual([`PUT ${path}`]);
+});
+
+test('opening a saved label report restores both a chosen label and unlabeled time', async ({ page, fixture }) => {
+	const labelId = '7f9e8f6c-4c4e-4b9a-8d94-1f1b2c3d4e5f';
+	const labelName = 'Design review';
+	const saved = reportOf('saved-design-time', 'Design and unlabeled time', {
+		periodRule: null,
+		startDate: '2026-11-09',
+		endDate: '2026-11-15',
+		grouping: 'label',
+		filters: {
+			teamIds: [],
+			employeeIds: [],
+			projectIds: [],
+			taskIds: [],
+			clientIds: [],
+			billableOnly: false,
+			tagIds: [labelId],
+			untagged: true
+		}
+	});
+	const matchesDaily = (url: URL) =>
+		url.origin === MOCK_ORIGIN &&
+		url.pathname === '/api/timesheet/time-log/report/daily' &&
+		url.searchParams.get('tagIds[0]') === labelId &&
+		url.searchParams.get('untagged') === 'true';
+	await page.route(matchesDaily, async (route) => {
+		if (route.request().method() !== 'GET') return route.fallback();
+		return route.fulfill({
+			headers: CORS_HEADERS,
+			json: [
+				{
+					date: '2026-11-11',
+					logs: [
+						{
+							project: { id: fixture.ids.project, name: 'Design project', status: 'active' },
+							employeeLogs: [
+								{
+									employee: { id: fixture.ids.employee, fullName: fixture.names.user },
+									sum: 5400,
+									activity: 50,
+									tasks: [
+										{
+											task: { id: fixture.ids.task, title: 'Review concepts' },
+											description: '',
+											duration: 3600,
+											tags: [{ id: labelId, name: labelName }]
+										},
+										{
+											task: { id: '88888888-0000-4000-8000-000000000275', title: 'File notes' },
+											description: '',
+											duration: 1800,
+											tags: []
+										}
+									]
+								}
+							]
+						}
+					]
+				}
+			]
+		});
+	});
+	await bootServed(
+		page,
+		fixture,
+		{ reports: [saved], labelsAnswer: { status: 200 } },
+		APP_REPORTS_PATH + '?period=last14Days'
+	);
+	const bounds = await page.evaluate(() => [
+		new Date(2026, 10, 9).toISOString(),
+		new Date(2026, 10, 15, 23, 59, 59, 999).toISOString()
+	]);
+	const waitDaily = (ready: () => boolean) =>
+		page.waitForRequest(
+			(req) =>
+				ready() &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				matchesDaily(new URL(req.url()))
+		);
+	const verify = async (request: Awaited<ReturnType<typeof waitDaily>>) => {
+		const query = new URL(request.url()).searchParams;
+		expect([query.get('startDate'), query.get('endDate')]).toEqual(bounds);
+		expect(query.get('tenantId')).toBe(fixture.ids.tenantA);
+		expect(query.get('organizationId')).toBe(fixture.ids.organizationA);
+		expect([...query].filter(([key]) => key.startsWith('tagIds'))).toEqual([['tagIds[0]', labelId]]);
+		expect((await request.response())?.ok()).toBe(true);
+		const selection = new URL(page.url()).searchParams;
+		expect(selection.get('report')).toBe(saved.id);
+		expect(selection.get('entryLabels')?.split(',')).toEqual([labelId, 'no-label']);
+		expect(selection.get('groupBy')).toBe('label');
+		await expect(groupingTab(page, EN.timer.labels.LABEL)).toHaveAttribute('aria-selected', 'true');
+		const table = page.getByRole('table', { name: EN.timer.labels.BY_LABEL_TITLE, exact: true });
+		for (const [name, time] of [
+			[labelName, '1h 0m'],
+			[EN.timer.labels.NO_LABEL, '0h 30m']
+		]) {
+			const row = table.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
+			await expect(row.getByRole('cell', { name: time, exact: true })).toBeVisible();
+		}
+	};
+	const chosen = waitDaily(() => true);
+	await openReport(page, saved.name);
+	await verify(await chosen);
+	let reloaded = false;
+	page.on('framenavigated', (frame) => {
+		if (frame === page.mainFrame()) reloaded = true;
+	});
+	const fresh = waitDaily(() => reloaded);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await verify(await fresh);
 });
