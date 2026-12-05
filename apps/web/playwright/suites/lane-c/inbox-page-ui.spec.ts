@@ -2046,3 +2046,107 @@ test('marking all unread task notifications as read and undoing restores only th
 	await expect.poll(visibleIds).toEqual(changed);
 	expect(changes()).toHaveLength(4);
 });
+
+test('answering another Inbox question keeps the first reply with its own question', async ({ page, fixture }) => {
+	const planId = 'weekly-review',
+		dateId = 'delivery-date';
+	const planTitle = 'What should the review cover?',
+		dateTitle = 'When can we deliver?';
+	const planAnswer = 'Review the revised schedule.',
+		dateAnswer = 'Friday afternoon.';
+	const question = (id: string, title: string) =>
+		notice(id, {
+			kind: 'QUESTION',
+			source: 'SYSTEM',
+			externalSource: null,
+			title,
+			requireReason: false,
+			options: [],
+			createdAt: hoursAgo(1),
+			recipient: { isRead: true }
+		});
+	const harness = await serveInbox(page, { items: [question(planId, planTitle), question(dateId, dateTitle)] });
+	const replyPath = (id: string) => INBOX_API + '/items/' + id + '/reply';
+	const replyUrl = (id: string) => MOCK_ORIGIN + replyPath(id);
+	const answered = (id: string, text: string) =>
+		expect.objectContaining({
+			id,
+			status: 'ANSWERED',
+			response: expect.objectContaining({ text, optionId: null })
+		});
+	const readItems = async () => {
+		const request = await page.waitForRequest(
+			(req) =>
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				req.url().split('?')[0] === MOCK_ORIGIN + INBOX_API + '/items'
+		);
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		return (await response!.json()).items;
+	};
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(replyUrl(planId), async (route) => {
+		if (route.request().method() === 'POST') await held;
+		await route.fallback();
+	});
+	await openInbox(page, fixture);
+	const panel = aside(page),
+		field = panel.getByLabel(T.DECISION.ANSWER_LABEL),
+		send = panel.getByRole('button', { name: T.DECISION.SEND, exact: true });
+	try {
+		await rowButton(page, planId).click();
+		await field.fill(planAnswer);
+		const [pending] = await Promise.all([
+			page.waitForRequest((req) => req.method() === 'POST' && req.url() === replyUrl(planId)),
+			send.click()
+		]);
+		expect(pending.postDataJSON()).toEqual({ text: planAnswer });
+		await rowButton(page, dateId).click();
+		await expect(panel).toContainText(dateTitle);
+		await expect(field).toHaveValue('');
+		await field.fill(dateAnswer);
+		const updated = pending.response().then(() => readItems());
+		release();
+		const result = await pending.response();
+		expect(result?.status()).toBe(200);
+		expect(await result!.json()).toEqual(answered(planId, planAnswer));
+		expect(await updated).toEqual(
+			expect.arrayContaining([
+				answered(planId, planAnswer),
+				expect.objectContaining({ id: dateId, status: 'OPEN' })
+			])
+		);
+		await expect(field).toBeEditable();
+		await expect(field).toHaveValue(dateAnswer);
+	} finally {
+		release();
+	}
+
+	const [accepted] = await Promise.all([
+		page.waitForResponse((resp) => resp.request().method() === 'POST' && resp.url() === replyUrl(dateId)),
+		send.click()
+	]);
+	expect(accepted.status()).toBe(200);
+	expect(await accepted.json()).toEqual(answered(dateId, dateAnswer));
+	const answer = panel.locator('[data-test="inbox-decision-answered"]');
+	await expect(answer.getByText(dateAnswer, { exact: true })).toBeVisible();
+	const fresh = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()).then(readItems);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	expect(await fresh).toEqual(expect.arrayContaining([answered(planId, planAnswer), answered(dateId, dateAnswer)]));
+	await rowButton(page, planId).click();
+	await expect(answer.getByText(planAnswer, { exact: true })).toBeVisible();
+	await rowButton(page, dateId).click();
+	await expect(answer.getByText(dateAnswer, { exact: true })).toBeVisible();
+	expect(
+		harness.calls
+			.filter((call) => call.method === 'POST' && call.path.endsWith('/reply'))
+			.map((call) => [call.path, parseBody(call)])
+	).toEqual([
+		[replyPath(planId), { text: planAnswer }],
+		[replyPath(dateId), { text: dateAnswer }]
+	]);
+});
