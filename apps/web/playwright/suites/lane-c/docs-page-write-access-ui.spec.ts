@@ -1600,3 +1600,38 @@ test('opening a formatted document task link shows the task without leaving the 
 	await expect(boldWord).toBeVisible();
 	expect(writes).toEqual([]);
 });
+
+test('a stale link to a removed block explains what is missing and keeps the document readable', async ({
+	page,
+	fixture,
+	mock
+}) => {
+	const missingId = 'c9353a0c-6e4a-48a6-8a5e-bcfb3a5db99a';
+	const detailPath = `/docs/${encodeURIComponent(PAGE_ID)}`;
+	const detailApi = `${MOCK_API_ORIGIN}${DOCS_BASE}/${PAGE_ID}`;
+	await stubDocsPage(page, fixture, { canWrite: false });
+	const [read] = await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.request().method() === 'GET' &&
+				response.request().frame() === page.mainFrame() &&
+				response.url().split('?')[0] === detailApi &&
+				new URL(page.url()).pathname === detailPath
+		),
+		expect(page.locator('[data-sonner-toast]').getByText(EN_DOCS.BLOCK_NOT_FOUND, { exact: true })).toBeVisible({
+			timeout: 45_000
+		}),
+		signInAndVisit(page, fixture, `${detailPath}?block=${missingId}`, { scenario: {} })
+	]);
+	expect(read.status()).toBe(200);
+	expect(await read.json()).toMatchObject({ id: PAGE_ID, canWrite: false });
+	await expect(blockAnchor(page, missingId)).toHaveCount(0);
+	const heading = blockAnchor(page, BLOCK_HEADING);
+	const paragraph = blockAnchor(page, BLOCK_PARAGRAPH);
+	await expect(heading).toHaveText(TEXT.heading);
+	await expect(paragraph).toHaveText(TEXT.paragraph);
+	await expect(heading).toBeVisible();
+	await expect(paragraph).toBeVisible();
+	await expect(notice(page, 'note', TEXT.noWriteAccess)).toBeVisible();
+	expect(await docsWritesLogged(mock)).toEqual([]);
+});
