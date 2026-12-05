@@ -13,6 +13,8 @@
  * - No other code in the app says the word: only the page layout and the workspace settings page mount the two
  *   components, as elements that hand nothing back, and the query keys name the cache entry.
  * - No file a member is added or invited through knows of a licence at all.
+ * - A page outside the app is opened in one place only: the Licence section, from the press of its "Open"
+ *   button, in a new tab that gets no handle on this page. Nothing else in the licence code opens anything.
  *
  * Each scan is first run against a known-bad input, which it must flag.
  */
@@ -115,6 +117,32 @@ function licenceLinesOf(source: string): string[] {
 	return codeLinesSayingLicence(source).filter((line) => !/^import\b/.test(line));
 }
 
+/** The one file that may open a page outside the app: the Licence section, from its "Open" button. */
+const OPENER_FILE = 'core/components/settings/pages/workspace/workspace-licence-section.tsx';
+/** What opening a page is written with: `open` (a call or a reference), the location, a link, a target. */
+const OPENS_A_PAGE = /\bopen\b|location\s*\.\s*(?:assign|replace|href)\b|<a\b|\btarget=/g;
+/** The opener as it must read: a new tab that gets no handle on this page, handed to a press. */
+const OPEN_ON_PRESS =
+	/const open = \(\) => \{\s*window\.open\(action\.address, '_blank', 'noopener,noreferrer'\);\s*\};[\s\S]*\bonClick=\{open\}/;
+/** `open` is written three times and no more: where it is defined, the call inside it, the press it is handed to. */
+const OPENER_MENTIONS = 3;
+
+/**
+ * Every way a licence file opens a page, but the one allowed. A call when the section shows, a second use of
+ * the opener, a tab that keeps a handle on this page, a link, an assignment to the location: each is listed.
+ */
+function pageOpenersIn(files: SourceFile[]): string[] {
+	return files.flatMap(({ file, source }) => {
+		const code = source
+			.split(/\r?\n/)
+			.filter((line) => !/^\s*(\/\/|\/\*|\*|\{\/\*)/.test(line))
+			.join('\n');
+		const found = code.match(OPENS_A_PAGE) ?? [];
+		const isThePress = file === OPENER_FILE && OPEN_ON_PRESS.test(code) && found.length === OPENER_MENTIONS;
+		return isThePress ? [] : found.map((opener) => `${file}: ${opener}`);
+	});
+}
+
 /** Files a member is added or invited through: every source whose path names an invitation, a member or an employee. */
 const ADD_MEMBER_PATH = /invit|member|employee|organization-team-join/i;
 
@@ -144,6 +172,43 @@ describe('the scanners (known-bad inputs)', () => {
 		expect(licenceLinesOf(reading)).toEqual(['const canInvite = useLicenceSummary()?.summary.state !== "over";']);
 		expect(codeLinesSayingLicence('// Adapted from a library under the MIT licence.')).toEqual([]);
 	});
+
+	it('flag every way of opening a page but the press of the one button', () => {
+		const press = [
+			'const open = () => {',
+			"	window.open(action.address, '_blank', 'noopener,noreferrer');",
+			'};',
+			'return <Button onClick={open}>Open</Button>;'
+		].join('\n');
+		const notice = 'core/components/layouts/default-layout/licence-members-notice.tsx';
+		const bad: SourceFile[] = [
+			// On its own, when the section shows
+			{
+				file: OPENER_FILE,
+				source: "useEffect(() => { window.open(action.address, '_blank', 'noopener,noreferrer'); }, []);"
+			},
+			// The press, and a second use of the opener beside it
+			{ file: OPENER_FILE, source: `${press}\nuseEffect(open, []);` },
+			// A tab that keeps a handle on this page
+			{ file: OPENER_FILE, source: press.replace(", 'noopener,noreferrer'", '') },
+			// The same tab, in the place of this page
+			{ file: OPENER_FILE, source: press.replace("'_blank'", "'_self'") },
+			// From any other file of the licence code
+			{ file: notice, source: press },
+			{ file: OPENER_FILE, source: '<a href={action.address} target="_blank">Open</a>' },
+			{ file: notice, source: 'window.location.href = summary.links.pricing;' },
+			{ file: notice, source: 'location.assign(summary.links.pricing);' }
+		];
+
+		for (const file of bad) {
+			expect(pageOpenersIn([file])).not.toEqual([]);
+		}
+		expect(pageOpenersIn([{ file: OPENER_FILE, source: press }])).toEqual([]);
+		// A comment opens nothing, and neither does the anchor the notice leads to inside the app
+		expect(
+			pageOpenersIn([{ file: notice, source: '// A person may open it later\n<Link href={HREF} />' }])
+		).toEqual([]);
+	});
 });
 
 describe('the licence suggestions never block anything', () => {
@@ -161,6 +226,15 @@ describe('the licence suggestions never block anything', () => {
 
 		expect(own.map(({ file }) => file).sort()).toEqual([...LICENCE_FILES].sort());
 		expect(refusalsIn(own)).toEqual([]);
+	});
+
+	it('open a page outside the app only from the press of the "Open" button of the Licence section', () => {
+		const own = sources.filter(({ file }) => LICENCE_FILES.includes(file));
+		const section = own.find(({ file }) => file === OPENER_FILE);
+
+		expect(pageOpenersIn(own)).toEqual([]);
+		// The opener is there: this does not pass on a section that lost its button
+		expect(section?.source).toMatch(OPEN_ON_PRESS);
 	});
 
 	it('their route only reads: GET, and no other method', () => {

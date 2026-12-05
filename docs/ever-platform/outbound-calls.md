@@ -31,8 +31,12 @@ Notes:
 - The summary may name addresses on Ever's sites (to add members, to see the licences). The web server keeps
   an address only when it is `https` on `ever.co`, `gauzy.co`, `ever.team` or `ever.works`, and drops any
   other: its action is then not offered, and the app writes no address of its own in its place. The app shows
-  an address as text to copy, never as a link, image or form target: no page of a self-hosted app refers to
-  an Ever host because of it, and the browser requests nothing from one.
+  an address as text, with a button that copies it and a button that opens it, never as a link, image or form
+  target: no page of a self-hosted app refers to an Ever host because of it, and the browser requests nothing
+  from one while the page is only shown.
+- *Open*, beside that address in the *Licence* section, opens it in a new tab when a person presses it, and at
+  no other time. The new tab gets no handle on the app's page and is not told which page it was opened from;
+  the address carries no token and no e-mail address.
 - Calls 2 to 7 go to the Gauzy API the web app already uses for everything else. The web app never calls Ever
   Platform for the connection: the Gauzy API does, under its own switches (see the Gauzy documentation of
   its Ever Platform plugin). The browser never talks to an Ever Platform host.

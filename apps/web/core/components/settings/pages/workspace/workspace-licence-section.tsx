@@ -1,11 +1,11 @@
 // cspell:ignore Showable
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { toast } from 'sonner';
 import { Button } from '@/core/components/duplicated-components/_button';
-import { Check, Copy } from '@/core/components/icons';
+import { Check, Copy, ExternalLink } from '@/core/components/icons';
 import { SettingsRow, SettingsSection, SettingsSurface } from '@/core/components/settings/kit/settings-page';
 import { useLicenceSummary } from '@/core/hooks/licence/use-licence-summary';
 import {
@@ -53,11 +53,16 @@ function readableAddressOf(address: string): string {
 }
 
 /**
- * The one action, as an address to copy and never as a link: a self-hosted workspace's pages hold no
- * reference to an Ever host (`tools/egress-audit`), so nothing is ever fetched from one by showing this.
+ * The one action: its address as text, a button that opens it in a new tab, and a button that copies it.
+ * Never a link: a self-hosted workspace's pages hold no reference to an Ever host (`tools/egress-audit`), so
+ * nothing is fetched from one by showing this. The browser first names the host when a person presses Open.
+ *
+ * Open is the row's one outlined button and Copy a quiet icon beside it; neither is filled.
  */
 function LicenceActionRow({ action }: Readonly<{ action: LicenceAction }>) {
 	const t = useTranslations();
+	const addressId = useId();
+	const newTabHintId = useId();
 	const [isCopied, setIsCopied] = useState(false);
 
 	useEffect(() => {
@@ -75,6 +80,12 @@ function LicenceActionRow({ action }: Readonly<{ action: LicenceAction }>) {
 		} catch {
 			toast.error(t('licence.ADDRESS_NOT_COPIED'));
 		}
+	};
+
+	// Only ever from a press, and only the address shown beside it (https, checked by this app's route). The
+	// new tab gets no handle on this page (`noopener`) and is not told where it was opened from (`noreferrer`).
+	const open = () => {
+		window.open(action.address, '_blank', 'noopener,noreferrer');
 	};
 
 	const label = action.kind === 'add_members' ? t('licence.ADD_MEMBERS') : t('licence.SEE_LICENCES');
@@ -95,16 +106,33 @@ function LicenceActionRow({ action }: Readonly<{ action: LicenceAction }>) {
 		>
 			{/* An address reads left to right in every language. */}
 			<bdi
+				id={addressId}
 				dir="ltr"
 				data-testid="licence-action-address"
 				className="min-w-0 font-mono text-xs text-foreground select-all [overflow-wrap:anywhere]"
 			>
 				{readableAddressOf(action.address)}
 			</bdi>
+			{/* Named "Open"; a screen reader then reads the address and that it opens in a new tab. */}
 			<Button
 				type="button"
 				variant="outline"
+				onClick={open}
+				title={t('licence.OPENS_IN_NEW_TAB')}
+				aria-describedby={`${addressId} ${newTabHintId}`}
+			>
+				{t('licence.OPEN')}
+				{/* The arrow points out of the page: towards the end of the line, in either direction. */}
+				<ExternalLink aria-hidden="true" className="rtl:-scale-x-100" />
+			</Button>
+			<span id={newTabHintId} hidden>
+				{t('licence.OPENS_IN_NEW_TAB')}
+			</span>
+			<Button
+				type="button"
+				variant="ghost"
 				size="icon"
+				className="text-muted-foreground"
 				onClick={() => void copy()}
 				aria-label={t('licence.COPY_ADDRESS')}
 				title={t('licence.COPY_ADDRESS')}
@@ -118,8 +146,8 @@ function LicenceActionRow({ action }: Readonly<{ action: LicenceAction }>) {
 
 /**
  * The licence of a self-hosted workspace, read only: whether it is connected to Ever Platform, its plan,
- * how many members it has against what the licence covers, and one address to act on. There is no key
- * field and no form here, and nothing in the app depends on what it shows.
+ * how many members it has against what the licence covers, and one address to act on, to open or to copy.
+ * There is no key field and no form here, and nothing in the app depends on what it shows.
  */
 export function WorkspaceLicenceSummary({ summary }: Readonly<{ summary: ILicenceSummary }>) {
 	const t = useTranslations();
