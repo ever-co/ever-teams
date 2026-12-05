@@ -897,3 +897,119 @@ test('changing a weekly goal to a maximum shows the tracked time over the limit 
 	expect(shield.pageErrors()).toEqual([]);
 	expect(shield.externalCalls()).toEqual([]);
 });
+
+test('retrying a teammate’s goal progress keeps the manager’s own weekly goal on screen', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { ids } = fixture;
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, ids);
+	const teamProgress = (url: URL) =>
+		url.origin === new URL(MOCK_ORIGIN).origin &&
+		url.pathname === '/api/time-goals/progress' &&
+		url.searchParams.get('organizationTeamId') === ids.teamA &&
+		url.searchParams.get('organizationId') === ids.organizationA &&
+		url.searchParams.get('tenantId') === ids.tenantA &&
+		!url.searchParams.has('employeeId');
+	const goal = {
+		id: 'weekly-teammate',
+		name: 'Customer research',
+		employeeId: ids.teammateEmployee,
+		scope: 'EMPLOYEE',
+		comparison: 'AT_LEAST',
+		period: 'WEEK',
+		targetHours: 4,
+		isArchived: false
+	};
+	const row = {
+		goal,
+		goalId: goal.id,
+		employeeId: goal.employeeId,
+		period: goal.period,
+		timeZone: 'UTC',
+		startDate: '2026-11-30',
+		endDate: '2026-12-06',
+		trackedSeconds: 3600,
+		targetSeconds: 14400,
+		state: 'IN_PROGRESS'
+	};
+	let retryIsVisible = false;
+	let holdingRetry = false;
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(teamProgress, async (route) => {
+		if (route.request().method() !== 'GET') return route.fallback();
+		const recovered =
+			retryIsVisible &&
+			(await page.evaluate(() => performance.getEntriesByName('team-goals-retry-click').length === 1));
+		if (recovered) {
+			holdingRetry = true;
+			await gate;
+		}
+		return route.fulfill({
+			status: recovered ? 200 : 503,
+			headers: {
+				'access-control-allow-origin': APP_ORIGIN,
+				'access-control-allow-credentials': 'true',
+				'cache-control': 'no-store'
+			},
+			json: recovered ? [row] : { message: 'Team progress temporarily unavailable' }
+		});
+	});
+
+	const [refused] = await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.status() === 503 &&
+				response.request().method() === 'GET' &&
+				teamProgress(new URL(response.url()))
+		),
+		signInAndVisit(page, fixture, '/goals')
+	]);
+	expect(refused.request().frame()).toBe(page.mainFrame());
+	const documentStart = await page.evaluate(() => performance.timeOrigin);
+	const team = page.getByRole('region', { name: 'Members of your team', exact: true });
+	const own = page.getByRole('region', { name: 'Your goals', exact: true });
+	const training = own.getByRole('listitem').filter({ hasText: 'Training week' });
+	const retry = team.getByRole('button', { name: 'Try again', exact: true });
+	await expect(retry).toBeVisible({ timeout: 30_000 });
+	await expect(training.getByText('8h 0m / 8h', { exact: true })).toBeVisible();
+	await expect(team.getByText(goal.name, { exact: true })).toHaveCount(0);
+
+	await retry.evaluate((button) => {
+		button.addEventListener('click', () => performance.mark('team-goals-retry-click'), {
+			capture: true,
+			once: true
+		});
+	});
+	retryIsVisible = true;
+	const read = page.waitForRequest(
+		(request) =>
+			request.method() === 'GET' && request.frame() === page.mainFrame() && teamProgress(new URL(request.url()))
+	);
+	try {
+		await retry.click();
+		const request = await read;
+		await expect.poll(() => holdingRetry).toBe(true);
+		await expect(training.getByText('8h 0m / 8h', { exact: true })).toBeVisible();
+		release();
+		const success = await request.response();
+		expect(success?.status()).toBe(200);
+		expect(await success!.json()).toEqual([row]);
+	} finally {
+		release();
+	}
+	const teammate = team.getByRole('region', { name: fixture.names.teammate, exact: true });
+	const research = teammate.getByRole('listitem').filter({ hasText: goal.name });
+	await expect(research.getByText('1h 0m / 4h', { exact: true })).toBeVisible();
+	await expect(training.getByText('8h 0m / 8h', { exact: true })).toBeVisible();
+	await expect(own.getByText(goal.name, { exact: true })).toHaveCount(0);
+	expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+	expect(mutations).toEqual([]);
+	expect(unexpectedCalls).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+	expect(shield.externalCalls()).toEqual([]);
+});
