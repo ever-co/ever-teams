@@ -3077,4 +3077,114 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 			['POST', '/invoices']
 		]);
 	});
+
+	test('setting a missing project rate from an invoice makes its time billable on return', async ({
+		page,
+		fixture
+	}) => {
+		const projectId = fixture.ids.project,
+			projectName = 'Fixture Project';
+		const logId = 'unpriced-planning-session';
+		const rates: ServedProjectRates = { id: projectId, billRateValue: null, currency: ORG_CURRENCY, members: [] };
+		const base = baseScript();
+		const store = await serveNewInvoice(page, {
+			...base,
+			projects: [...(base.projects ?? []), projectOf(projectId, projectName, CLIENT_A)],
+			projectRates: { ...base.projectRates, [projectId]: rates },
+			logs: [
+				{
+					id: logId,
+					dayIndex: 1,
+					projectId,
+					employeeId: MEMBER_NONE,
+					taskId: null,
+					taskTitle: null,
+					taskNumber: null,
+					duration: 5400,
+					invoiceItemId: null,
+					isBillable: true
+				}
+			]
+		});
+		const ratesUrl = MOCK_API_ORIGIN + '/api/organization-projects/' + projectId + '/rates';
+		const updateUrl = MOCK_API_ORIGIN + '/api/organization-projects/' + projectId + '/rate';
+		const rateWrites: unknown[] = [];
+		await page.route(
+			(url) => url.origin + url.pathname === updateUrl,
+			async (route) => {
+				if (route.request().method() !== 'PUT') return route.fallback();
+				const body = route.request().postDataJSON();
+				rateWrites.push(body);
+				rates.billRateValue = body.billRateValue;
+				return route.fulfill({ headers: CORS_HEADERS, json: { repricedTimeLogs: 0 } });
+			}
+		);
+		const newPath = NEW_PATH + '?client=' + CLIENT_A;
+		await signInAndVisit(page, fixture, newPath, { scenario: FULL_SET });
+		const unpriced = contentRegion(page).getByRole('listitem').filter({ hasText: projectName });
+		await expect(unpriced).toContainText(MEMBER_NONE_NAME);
+		await expect(unpriced).toContainText(hoursCell(1.5));
+		const setRate = unpriced.getByRole('link', {
+			name: filled(NEW.unpriced.SET_RATE_OF, { member: MEMBER_NONE_NAME, project: projectName }),
+			exact: true
+		});
+		await setRate.click();
+		await expect(page).toHaveURL(APP_ORIGIN + '/projects/' + projectId + '?tab=people');
+		await page.getByRole('button', { name: 'Client rate', exact: true }).click();
+		const form = page.getByRole('dialog');
+		await form.locator('input[inputmode="decimal"]').fill('80');
+		const write = page.waitForResponse((resp) => resp.url() === updateUrl && resp.request().method() === 'PUT');
+		await form.getByRole('button', { name: 'Save', exact: true }).click();
+		expect((await write).status()).toBe(200);
+		expect(rateWrites).toEqual([
+			{ billRateValue: 80, organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+		]);
+		await expect(page.getByRole('button', { name: 'Client rate: ' + money(80), exact: true })).toBeVisible();
+		await page.goBack();
+		await expect(page).toHaveURL(APP_ORIGIN + newPath);
+		const pricedCell = sheetSection(page).getByRole('cell', {
+			name: hoursCell(1.5) + ' · ' + money(120),
+			exact: true
+		});
+		await expect(pricedCell).toBeVisible();
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url().split('?')[0] === ratesUrl
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const read = await (await fresh).response();
+		expect(read?.status()).toBe(200);
+		expect(await read!.json()).toMatchObject({ id: projectId, billRateValue: 80, currency: ORG_CURRENCY });
+		await expect(pricedCell).toBeVisible();
+		await expect(contentRegion(page).getByText(NEW.unpriced.TITLE, { exact: true })).toHaveCount(0);
+		await saveButton(page).click();
+		const created = page.waitForResponse(
+			(resp) => resp.url() === MOCK_API_ORIGIN + '/api/invoices' && resp.request().method() === 'POST'
+		);
+		await primaryButton(page, NEW.SAVE).click();
+		const response = await created;
+		expect(response.status()).toBe(201);
+		expect(response.request().postDataJSON()).toMatchObject({
+			status: 'DRAFT',
+			currency: ORG_CURRENCY,
+			toContactId: CLIENT_A,
+			totalValue: 120,
+			invoiceItems: [
+				{ projectId, employeeId: MEMBER_NONE, quantity: 1.5, price: 80, totalValue: 120, timeLogIds: [logId] }
+			]
+		});
+		const { id } = await response.json();
+		await expect(page).toHaveURL(APP_ORIGIN + INVOICES_PATH);
+		const link = page.getByRole('link', { name: filled(T.NUMBER, { number: NUMBER }), exact: true });
+		await expect(link).toHaveAttribute('href', INVOICES_PATH + '/' + id);
+		await expect(page.getByRole('listitem').filter({ has: link })).toContainText(money(120));
+		expect(rateWrites).toHaveLength(1);
+		expect(store.writesOf().map(({ method, path }) => [method, path])).toEqual([['POST', '/invoices']]);
+	});
 });
