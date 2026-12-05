@@ -2294,3 +2294,86 @@ test('a teammate opens an incoming whiteboard invitation from the Inbox', async 
 	expect(harness.writes().map((call) => [call.method, call.path])).toEqual([['PATCH', statePath]]);
 	expect(harness.items().find((item) => item.id === otherId)?.recipient?.isRead).toBe(false);
 });
+
+test('joining a meeting from Inbox opens the invited room and its prejoin screen', async ({
+	page,
+	context,
+	fixture
+}) => {
+	await context.grantPermissions([], { origin: APP_ORIGIN });
+	const start = Date.now();
+	const meeting = (id: string, title: string, room: string) => ({
+		id,
+		agenda: title,
+		startDateTime: new Date(start - 60000).toISOString(),
+		endDateTime: new Date(start + 3600000).toISOString(),
+		location:
+			APP_ORIGIN + '/meet/jitsi?' + new URLSearchParams({ room: Buffer.from(room).toString('base64'), title }),
+		host: { name: fixture.names.teammate }
+	});
+	const room = 'weekly-design-review';
+	const first = meeting('planning-appointment', 'Release planning', 'release-planning');
+	const chosen = meeting('review-appointment', 'Design review', room);
+	const appointments = [first, chosen];
+	const invitedUrl = MOCK_ORIGIN + '/api/employee-appointment/invited';
+	await page.route(
+		(url) => url.origin + url.pathname === invitedUrl,
+		(route) =>
+			route.request().method() === 'GET'
+				? route.fulfill({ status: 200, headers: CORS_HEADERS, json: appointments })
+				: route.fallback()
+	);
+	const tokenRoomNames: Array<string | null> = [];
+	await page.route(
+		(url) => url.origin === APP_ORIGIN && url.pathname === '/api/livekit',
+		(route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			tokenRoomNames.push(new URL(route.request().url()).searchParams.get('roomName'));
+			return route.fulfill({ json: { token: 'synthetic-livekit-token' } });
+		}
+	);
+	const inbox = await serveInbox(page, {
+		items: appointments.map((item) =>
+			notice('invite-' + item.id, {
+				type: 'Meeting',
+				title: 'You are invited to "' + item.agenda + '"',
+				entity: 'EmployeeAppointment',
+				entityId: item.id,
+				metadata: { sentByEmployeeId: fixture.ids.teammateEmployee },
+				recipient: { isRead: true }
+			})
+		)
+	});
+	await openInbox(page, fixture);
+	await expect(rowButton(page, 'invite-' + first.id)).toBeVisible();
+	await rowButton(page, 'invite-' + chosen.id).click();
+	const join = aside(page).getByRole('button', { name: 'Join ' + chosen.agenda, exact: true });
+	await expect(join).toBeVisible();
+	expect(tokenRoomNames).toEqual([]);
+	const encodedRoom = Buffer.from(room).toString('base64');
+	const [token] = await Promise.all([
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().frame() === page.mainFrame() &&
+				response.request().method() === 'GET' &&
+				url.origin === APP_ORIGIN &&
+				url.pathname === '/api/livekit' &&
+				url.searchParams.get('roomName') === encodedRoom
+			);
+		}),
+		join.click()
+	]);
+	expect(token.ok()).toBe(true);
+	await expect(page).toHaveURL(
+		(url) =>
+			url.origin === APP_ORIGIN &&
+			url.pathname === '/meet/livekit' &&
+			url.searchParams.get('roomName') === encodedRoom &&
+			url.searchParams.get('title') === chosen.agenda
+	);
+	await expect(page.getByRole('heading', { name: chosen.agenda, exact: true })).toBeVisible();
+	await expect(page.getByTestId('meet-join-now')).toBeVisible();
+	expect([...new Set(tokenRoomNames)]).toEqual([encodedRoom]);
+	expect(inbox.writes()).toEqual([]);
+});
