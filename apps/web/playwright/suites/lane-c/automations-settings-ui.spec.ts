@@ -2172,4 +2172,58 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 			putCalls
 		);
 	});
+
+	test('removing the middle action of a rule preserves the two surrounding actions', async ({ page, fixture }) => {
+		const rule = ruleOf('bbbb0000-0000-4000-8000-000000000231', 'Prepare work for review', {
+			actions: [
+				{ type: 'SET_STATUS', category: 'done' },
+				{ type: 'SET_PRIORITY', priority: 'high' },
+				{ type: 'NOTIFY_ASSIGNEES', message: 'Please review this task' }
+			]
+		});
+		await turnAutomationsOnHere(page);
+		const served = await serveAutomations(page, { templates: [], rules: [rule] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await rowButton(page, T.EDIT, rule.name).click();
+		const editor = dialogOf(page);
+		const remove = (type: string) =>
+			editor.getByRole('button', { name: T.REMOVE + ': ' + T.actions[type], exact: true });
+		const retained = [rule.actions[0], rule.actions[2]];
+		const checkEditor = async () => {
+			await expect(remove('SET_PRIORITY')).toHaveCount(0);
+			await expect(remove('SET_STATUS')).toBeVisible();
+			await expect(remove('NOTIFY_ASSIGNEES')).toBeVisible();
+			await expect(editor.getByRole('textbox', { name: T.MESSAGE, exact: true })).toHaveValue(
+				'Please review this task'
+			);
+		};
+		await remove('SET_PRIORITY').click();
+		await checkEditor();
+		await editor.getByRole('button', { name: T.SAVE, exact: true }).click();
+		await expect(editor).toBeHidden();
+		const writes = () => served.calls.filter((c) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.method));
+		expect(writes().map((c) => [c.method, c.path])).toEqual([['PUT', served.pathOf(rule.id)]]);
+		const body = JSON.parse(String(writes()[0].body));
+		expect(body.organizationId).toBe(organizationIdOf(fixture));
+		expect(body.actions).toEqual(retained);
+
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const read = page.waitForRequest(
+			(req) =>
+				reloaded &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				req.url().split('?')[0] === MOCK_API_ORIGIN + ROUTE
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await read).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([expect.objectContaining({ id: rule.id, actions: retained })]);
+		await rowButton(page, T.EDIT, rule.name).click();
+		await checkEditor();
+		expect(writes()).toHaveLength(1);
+	});
 });
