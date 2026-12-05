@@ -1627,7 +1627,16 @@ test.describe('lane-c inbox', () => {
 			}
 		]);
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INBOX_ENABLED: 'true' });
+		// hardVisit opens Home first. Each document owns a separate availability probe.
+		const beforeInbox = page
+			.waitForEvent(
+				'framenavigated',
+				(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname === INBOX_PATH
+			)
+			.then(() => inbox.reads().length);
 		await signInAndVisit(page, fixture, INBOX_PATH);
+		const bootstrapCount = await beforeInbox;
+		expect(bootstrapCount).toBeLessThanOrEqual(1);
 
 		await expect(rowButton(page, 'bell-mention')).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByText(T.LEGACY_NOTICE, { exact: true })).toBeVisible(); // `inbox-page.tsx:726`
@@ -1648,7 +1657,6 @@ test.describe('lane-c inbox', () => {
 			)
 		).toBe(true);
 		expect(params.some((p) => p.get('take') === '1' && p.get('where[isRead]') === 'false')).toBe(true);
-		expect(inbox.reads().length).toBe(1); // the availability probe ran once, got 404, and the extension was never used again
 		// the extension controls are not rendered on this path (`inbox-page.tsx:636-666,676-698`, `inbox-row.tsx` canTriage):
 		await expect(page.getByRole('button', { name: T.ACTIONS.SNOOZE, exact: true })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: T.ACTIONS.DONE, exact: true })).toHaveCount(0);
@@ -1717,6 +1725,11 @@ test.describe('lane-c inbox', () => {
 			bellWrites: bell.writes().map((c) => `${c.method} ${c.path} ${c.body}`),
 			rowText: await rowText(page, 'bell-mention')
 		});
+		const countsPath = INBOX_API + '/items/counts';
+		expect(inbox.reads().map((call) => call.path + call.search)).toEqual(
+			bootstrapCount ? [countsPath, countsPath] : [countsPath]
+		);
+		expect(inbox.writes()).toEqual([]);
 		// only the counts probe this file refused is excused
 		await expect(
 			consoleFindings(shield, [
@@ -2228,4 +2241,56 @@ test('an expired snooze leaves the open Snoozed list and returns only that item 
 	await expect(rowButton(page, soon)).toContainText('Review the assignment');
 	await expect(rowButton(page, later)).toHaveCount(0);
 	expect(harness.writes()).toEqual([]);
+});
+
+test('a teammate opens an incoming whiteboard invitation from the Inbox', async ({ page, fixture }) => {
+	const boardId = 'incoming-project-board';
+	const otherId = 'ordinary-team-invitation';
+	const shared = { type: 'Invitation', entity: 'OrganizationTeam', entityId: fixture.ids.teamA };
+	const sender = fixture.names.teammate;
+	const team = fixture.names.teamA;
+	const harness = await serveInbox(page, {
+		items: [
+			notice(boardId, { ...shared, title: `${sender} Invited you to a Board with the Team "${team}"` }),
+			notice(otherId, { ...shared, title: `${sender} Invited you to join the OrganizationTeam "${team}"` })
+		]
+	});
+	const landing = new URL('/shared-board', MOCK_ORIGIN);
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_INBOX_ENABLED: 'true', NEXT_PUBLIC_BOARD_APP_DOMAIN: landing.href });
+	landing.searchParams.set('origin', APP_ORIGIN);
+	await page.route(
+		(url) => url.origin === landing.origin && url.pathname === landing.pathname,
+		async (route) => {
+			if (!route.request().isNavigationRequest()) return route.fallback();
+			return route.fulfill({
+				contentType: 'text/html',
+				body: '<!doctype html><title>Shared whiteboard</title><h1>Shared whiteboard</h1>'
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, INBOX_PATH);
+	await expect(rowButton(page, otherId)).toBeVisible();
+	const statePath = INBOX_API + '/items/' + boardId + '/state';
+	const [marked] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'PATCH' &&
+				resp.url() === MOCK_ORIGIN + statePath
+		),
+		rowButton(page, boardId).click()
+	]);
+	expect(marked.status()).toBe(200);
+	expect(marked.request().postDataJSON()).toEqual({
+		isRead: true,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	});
+	await expect(aside(page)).toContainText('Invited you to a Board: open it to join them.');
+	await expect(badge(page)).toHaveText(unreadText(1));
+	await aside(page).getByRole('button', { name: T.DETAIL.OPEN, exact: true }).click();
+	await expect(page).toHaveURL(landing.href);
+	await expect(page.getByRole('heading', { name: 'Shared whiteboard' })).toBeVisible();
+	expect(harness.writes().map((call) => [call.method, call.path])).toEqual([['PATCH', statePath]]);
+	expect(harness.items().find((item) => item.id === otherId)?.recipient?.isRead).toBe(false);
 });
