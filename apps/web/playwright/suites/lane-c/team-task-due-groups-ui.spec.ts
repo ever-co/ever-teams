@@ -610,3 +610,61 @@ test('dragging an undated task onto the calendar respects its start and schedule
 	await expect(unscheduled).toHaveCount(0);
 	expect(writes).toHaveLength(1);
 });
+
+test.describe('team calendar on a phone', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+	test('tapping next month on a phone opens a task from its due day', async ({ page, fixture }) => {
+		const march = { id: fixture.ids.task, title: fixture.names.task, dueDate: '2027-03-12T12:00:00.000Z' };
+		const april = {
+			id: '19191919-1111-4111-8111-111111111298',
+			title: 'Review April drawings',
+			dueDate: '2027-04-05T12:00:00.000Z'
+		};
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		await serveTeamTasks(page, fixture, [march, april]);
+		const detailUrl = MOCK_ORIGIN + '/api/tasks/' + april.id;
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/tasks/' + april.id,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				return route.fulfill({ response, json: { ...(await response.json()), ...april } });
+			}
+		);
+		await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+		const tab = page.getByRole('tab', { name: 'Calendar', exact: true });
+		await expect(tab).toBeVisible();
+		await page.clock.setFixedTime(new Date('2027-03-10T12:00:00Z'));
+		await tab.tap();
+		const calendar = page.getByRole('region', { name: 'Calendar', exact: true });
+		const days = calendar.getByRole('heading', { level: 3 });
+		await expect(calendar.getByRole('heading', { level: 2 })).toHaveText('March 2027');
+		await expect(days).toHaveText(['Friday, March 12']);
+		await expect(calendar.getByRole('grid')).toHaveCount(0);
+		await expect(calendar.getByText(march.title, { exact: true })).toBeVisible();
+		await calendar.getByRole('button', { name: 'Next month', exact: true }).tap();
+		await expect(calendar.getByRole('heading', { level: 2 })).toHaveText('April 2027');
+		await expect(days).toHaveText(['Monday, April 5']);
+		await expect(calendar.getByText(march.title, { exact: true })).toHaveCount(0);
+		const day = calendar
+			.getByRole('listitem')
+			.filter({ has: page.getByRole('heading', { name: 'Monday, April 5', exact: true }) });
+		const chip = day.getByRole('button').filter({ has: page.getByText(april.title, { exact: true }) });
+		const [detail] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'GET' && response.url().split('?')[0] === detailUrl
+			),
+			chip.tap()
+		]);
+		expect(detail.status()).toBe(200);
+		expect(await detail.json()).toMatchObject(april);
+		const drawer = page
+			.getByRole('dialog')
+			.filter({ has: page.getByRole('link', { name: 'Open full page', exact: true }) });
+		await expect(drawer.getByText(april.title, { exact: true })).toBeVisible();
+		await expect(drawer.getByRole('link', { name: 'Open full page', exact: true })).toHaveAttribute(
+			'href',
+			'/task/' + april.id
+		);
+	});
+});
