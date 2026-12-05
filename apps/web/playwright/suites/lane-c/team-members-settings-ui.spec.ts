@@ -395,6 +395,7 @@ type Script = {
 	refuseUserPut?: Refusal;
 	refuseTeamEmployeePut?: Refusal;
 	refuseEmployeePut?: Refusal;
+	repricedTimeLogs?: number;
 	refuseUnassign?: Refusal;
 	refuseInactiveRead?: Refusal;
 };
@@ -753,7 +754,11 @@ async function serveTeam(page: Page, fixture: BootstrapFixture, script: Script):
 					store.members = store.members.map((candidate) =>
 						candidate.employeeId === employeeId ? { ...candidate, employee: next } : candidate
 					);
-					return answer(route, 200, { ...member, employee: next });
+					const repriced =
+						bodyKeys.includes('ratesApplyFrom') && script.repricedTimeLogs !== undefined
+							? { repricedTimeLogs: script.repricedTimeLogs }
+							: {};
+					return answer(route, 200, { ...member, employee: next, ...repriced });
 				}
 				return answer(route, 200, { repricedTimeLogs: 0 });
 			}
@@ -2157,4 +2162,59 @@ test('reopening a canceled member merge discards the previous preview and target
 	} finally {
 		release();
 	}
+});
+
+test('a manager can apply a new member rate from a chosen day', async ({ app, fixture, page }) => {
+	const team = await serveTeam(page, fixture, { rosterSize: 9, repricedTimeLogs: 2 });
+	const orgUrl = MOCK_API_ORIGIN + '/api/organization/' + fixture.ids.organizationA;
+	await page.route(
+		(url) => url.origin + url.pathname === orgUrl,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			return route.fulfill({ response, json: { ...(await response.json()), timeLogsKeepTheirRates: true } });
+		}
+	);
+	await app(PAGE_PATH, { scenario: MANAGER_SCENARIO });
+	const person = team.people()[5];
+	const employee = team.members()[5].employee;
+	const employeePath = '/api/employee/' + person.employeeId;
+	const puts = () => team.calls.filter((call) => call.method === 'PUT' && call.path === employeePath);
+	await openRowMenu(page, person.name);
+	await page.getByRole('menuitem', { name: R.EDIT_RATE, exact: true }).click({ timeout: 15_000 });
+
+	const form = page.getByRole('form', { name: fillRate('EDIT_RATE_OF', { name: person.name }) });
+	await expect(form).toBeVisible();
+
+	await form.getByRole('textbox', { name: R.BILLING_RATE }).fill('73');
+	await form.getByText(R.APPLY_FROM_DAY, { exact: true }).click();
+	await expect(form.getByRole('radio', { name: R.APPLY_FROM_DAY })).toBeChecked();
+
+	const save = form.getByRole('button', { name: EN.common.SAVE, exact: true });
+	await save.click();
+	await expect(form.getByRole('alert')).toHaveText(R.APPLY_DAY_MISSING);
+	expect(puts()).toHaveLength(0);
+	const midnight = await page.evaluate(() => new Date(2026, 9, 1).getTime());
+	await form.getByLabel(R.APPLY_DAY, { exact: true }).fill('2026-10-01');
+	const response = page.waitForResponse(
+		(res) => res.request().method() === 'PUT' && res.url().split('?')[0] === MOCK_API_ORIGIN + employeePath
+	);
+	await save.click();
+	const saved = await response;
+	expect(saved.status()).toBe(200);
+	const body = saved.request().postDataJSON();
+	expect(body).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		billRateValue: 73,
+		ratesApplyFrom: expect.any(String)
+	});
+	expect(Date.parse(body.ratesApplyFrom)).toBe(midnight);
+	expect(await saved.json()).toMatchObject({ repricedTimeLogs: 2 });
+	await expect(form).toBeHidden();
+	await expect(page.getByText('2 time entries changed price.', { exact: true })).toBeVisible();
+	expect(puts()).toHaveLength(1);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(memberRow(page, person.name)).toContainText(money(73, String(employee.billRateCurrency)) + '/h');
+	expect(puts()).toHaveLength(1);
 });
