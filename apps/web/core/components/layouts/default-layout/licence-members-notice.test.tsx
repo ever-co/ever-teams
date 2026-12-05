@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+// cspell:ignore Deine Füge Lizenz Mitglied Mitglieder Monat deckt hinzu hinzufügen
 /**
  * The members notice as a person reads it: the real English sentences with the figures of the answer, one
  * action that stays inside the app, and a close button that keeps it away for 30 days per person and per

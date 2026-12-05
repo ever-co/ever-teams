@@ -1,3 +1,4 @@
+// cspell:ignore Showable
 'use client';
 
 import { useEffect, useState } from 'react';

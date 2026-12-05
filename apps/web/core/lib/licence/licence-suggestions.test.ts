@@ -1,3 +1,4 @@
+// cspell:ignore Showable
 import {
 	CLOUD_LICENCE_SUMMARY,
 	CLOUD_MEMO_MS,

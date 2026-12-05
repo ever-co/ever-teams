@@ -16,6 +16,7 @@
  *
  * Each scan is first run against a known-bad input, which it must flag.
  */
+// cspell:ignore invit
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 

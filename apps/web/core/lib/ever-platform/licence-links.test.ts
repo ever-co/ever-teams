@@ -1,3 +1,4 @@
+// cspell:ignore myever
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { EVER_OPERATED_DOMAINS, isEverOperatedHostname, namesEverOperatedHost, safeLicenceLink } from './licence-links';

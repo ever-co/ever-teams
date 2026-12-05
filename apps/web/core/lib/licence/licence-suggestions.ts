@@ -9,6 +9,7 @@
  * Pure functions, safe in the browser: no request is made here and no host is named (the addresses arrive
  * checked from this app's own `/api/licence-summary` route).
  */
+// cspell:ignore Showable
 
 export type LicenceState = 'cloud' | 'not_connected' | 'no_licence' | 'covered' | 'over';
 
