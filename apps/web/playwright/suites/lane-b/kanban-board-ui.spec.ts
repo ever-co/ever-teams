@@ -2147,3 +2147,97 @@ test('moving a range of board cards with Shift updates only the selected tasks',
 	expect(requests).toHaveLength(1);
 	expect(api.writesOf('PUT', TASKS_ROUTE + '/')).toHaveLength(0);
 });
+
+test('assigning a teammate to selected cards preserves the people already assigned', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const script = boardScript(fixture);
+	const [first, untouched, alreadyAssigned] = script.tasks;
+	const teammate = alreadyAssigned.members[0];
+	const memberId = fixture.ids.teammateEmployee;
+	expect(teammate.id).toBe(memberId);
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const bulkPath = TASKS_ROUTE + '/bulk-update';
+	const writes: Array<unknown> = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === bulkPath,
+		async (route) => {
+			const req = route.request();
+			if (req.method() !== 'POST') return route.fallback();
+			const body = req.postDataJSON() as { taskIds: string[]; changes: { addMemberIds: string[] } };
+			writes.push(body);
+			const results = body.taskIds.map((taskId) => {
+				const task = api.tasks.find((item) => item.id === taskId);
+				if (!task || body.changes.addMemberIds.length !== 1 || body.changes.addMemberIds[0] !== teammate.id)
+					return { taskId, ok: false, error: 'Unknown assignment' };
+				const previous = { setMemberIds: task.members.map((member) => member.id) };
+				if (!previous.setMemberIds.includes(teammate.id)) task.members = [...task.members, teammate];
+				return { taskId, ok: true, previous };
+			});
+			const applied = results.filter((item) => item.ok).length;
+			return route.fulfill({
+				status: 200,
+				headers: CORS_HEADERS,
+				json: { applied, refused: results.length - applied, results }
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, KANBAN_PATH);
+	await openLaneReady(page);
+	const check = (task: ServedTask) =>
+		cardOf(page, task.id).getByRole('checkbox', { name: 'Select ' + task.title, exact: true });
+	for (const task of [first, alreadyAssigned]) {
+		await cardOf(page, task.id).hover();
+		await check(task).click();
+		await expect(check(task)).toBeChecked();
+	}
+	await expect(check(alreadyAssigned)).toBeFocused();
+	await page.keyboard.press('a');
+	const choice = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(fixture.names.teammate, { exact: true }) });
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(resp) => resp.request().method() === 'POST' && resp.url().split('?')[0] === MOCK_API_ORIGIN + bulkPath
+		),
+		choice.click()
+	]);
+	expect(await saved.json()).toMatchObject({ applied: 2, refused: 0 });
+	const body = saved.request().postDataJSON();
+	expect(body).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		taskIds: expect.arrayContaining([first.id, alreadyAssigned.id]),
+		changes: { addMemberIds: [memberId] }
+	});
+	expect(body.taskIds).toHaveLength(2);
+	await page
+		.getByRole('button', { name: filled(K.SHOW_MEMBER_TASKS, { name: fixture.names.teammate }), exact: true })
+		.click();
+	await expect.poll(() => boardCardIds(page).then(sorted)).toEqual(sorted([first.id, alreadyAssigned.id]));
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + TEAM_TASKS_ROUTE
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	const { items } = (await read!.json()) as { items: ServedTask[] };
+	const members = (id: string) =>
+		items
+			.find((task) => task.id === id)
+			?.members.map((member) => member.id)
+			.sort();
+	expect(members(first.id)).toEqual(sorted([fixture.ids.employee, memberId]));
+	expect(members(alreadyAssigned.id)).toEqual([memberId]);
+	expect(members(untouched.id)).toEqual([]);
+	await expect.poll(() => boardCardIds(page).then(sorted)).toEqual(sorted([first.id, alreadyAssigned.id]));
+	expect(writes).toEqual([body]);
+	expect(api.writesOf('PUT', TASKS_ROUTE + '/')).toHaveLength(0);
+});
