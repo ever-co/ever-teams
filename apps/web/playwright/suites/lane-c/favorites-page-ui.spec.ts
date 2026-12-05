@@ -1461,4 +1461,88 @@ test.describe('favorites page UI (lane-c)', () => {
 			['DELETE', '/api/favorite/' + created.id]
 		]);
 	});
+
+	test('removing an archived project from its header keeps the other project in Favorites', async ({
+		page,
+		fixture
+	}) => {
+		await setFavoriteFeatures(page, { docs: false, chat: false });
+		const active = favRow(FAV_ALPHA, 'OrganizationProject', PROJECT_A, fixture);
+		const archived = favRow(FAV_ARCHIVED, 'OrganizationProject', PROJECT_ARCHIVED, fixture);
+		const served = await serveFavorites(page, {
+			favorites: [active, archived],
+			projects: servedProjects(fixture),
+			pages: [],
+			otherTasks: [],
+			conversations: [],
+			states: []
+		});
+		const detailPath = '/api/organization-projects/' + PROJECT_ARCHIVED;
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === detailPath,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				return route.fulfill({
+					response,
+					json: {
+						...(await response.json()),
+						...projectRow(fixture, PROJECT_ARCHIVED, NAME_PROJECT_ARCHIVED, true)
+					}
+				});
+			}
+		);
+		await signInAndVisit(page, fixture, '/favorites');
+		const projects = section(page, T.kinds.PROJECT);
+		const link = projects.locator('a[href="/projects/' + PROJECT_ARCHIVED + '"]');
+		const control = projects.getByRole('link', { name: NAME_PROJECT_A, exact: true });
+		await expect(link).toContainText(NAME_PROJECT_ARCHIVED);
+		await expect(link).toContainText(T.ARCHIVED);
+		await expect(control).toBeVisible();
+		await link.click();
+		const heading = page.getByRole('heading', { level: 1, name: NAME_PROJECT_ARCHIVED, exact: true });
+		const star = page.getByRole('button', { name: T.FAVORITE, exact: true });
+		await expect(heading).toBeVisible();
+		await expect(star).toHaveAttribute('aria-pressed', 'true');
+		const removePath = '/api/favorite/' + FAV_ARCHIVED;
+		const reply = page.waitForResponse(
+			(resp) => resp.request().method() === 'DELETE' && resp.url().split('?')[0] === MOCK_ORIGIN + removePath
+		);
+		await star.click();
+		expect((await reply).status()).toBe(200);
+		await expect(star).toHaveCount(0);
+
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const fresh = (path: string) =>
+			page.waitForRequest(
+				(req) =>
+					reloaded &&
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_ORIGIN + path
+			);
+		const favoriteRead = fresh('/api/favorite/employee');
+		const projectRead = fresh(detailPath);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const favoriteResponse = await (await favoriteRead).response();
+		const projectResponse = await (await projectRead).response();
+		expect(favoriteResponse?.status()).toBe(200);
+		expect(await favoriteResponse!.json()).toEqual({ items: [active], total: 1 });
+		expect(projectResponse?.status()).toBe(200);
+		expect(await projectResponse!.json()).toMatchObject({ id: PROJECT_ARCHIVED, isArchived: true });
+		await expect(heading).toBeVisible();
+		await expect(star).toHaveCount(0);
+		await page.goBack({ waitUntil: 'domcontentloaded' });
+		await expect(control).toBeVisible();
+		await expect(link).toHaveCount(0);
+		expect(
+			served
+				.calls()
+				.filter((call) => call.method !== 'GET')
+				.map((call) => [call.method, call.path])
+		).toEqual([['DELETE', removePath]]);
+	});
 });
