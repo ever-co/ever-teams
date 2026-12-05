@@ -148,3 +148,96 @@ test('cancel keeps an accidental run and confirm discards the selected run', asy
 		)
 	).toEqual([]);
 });
+
+test('stopping an unattended timer keeps time only through its last recorded heartbeat', async ({
+	page,
+	app,
+	mock,
+	fixture
+}) => {
+	const now = Date.now();
+	const startedAt = new Date(now - 50 * 60_000).toISOString();
+	const heartbeat = new Date(now - 7 * 60_000).toISOString();
+	const id = 'c0d0a700-b133-4000-8000-000000000300';
+	const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+	const timerPath = '/api/timesheet/timer/';
+	await mock.scenario({ manager: false, timerRunning: true, timerLogId: id, timerStartedAt: startedAt });
+	let running = true;
+	const stopUrl = MOCK_ORIGIN + timerPath + 'stop';
+	page.on('response', (resp) => {
+		if (resp.url() === stopUrl && resp.request().method() === 'POST' && resp.ok()) running = false;
+	});
+	// The shared employee fixture normally reports no tracked work, including when a timer is seeded.
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/user/me',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const user = await response.json();
+			return route.fulfill({
+				response,
+				json: { ...user, employee: { ...user.employee, isTrackingTime: running } }
+			});
+		}
+	);
+	await page.route(
+		(url) =>
+			url.origin === MOCK_ORIGIN &&
+			url.pathname === timerPath + 'status/worked' &&
+			url.searchParams.get('employeeId') === fixture.ids.employee,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const url = new URL(route.request().url());
+			expect(Object.fromEntries(url.searchParams)).toEqual({ ...scope, employeeId: fixture.ids.employee });
+			const lastLog = {
+				id,
+				taskId: fixture.ids.task,
+				source: 'TEAMS',
+				isRunning: running,
+				startedAt,
+				stoppedAt: heartbeat
+			};
+			return route.fulfill({
+				response,
+				headers: {
+					...response.headers(),
+					date: new Date(now).toUTCString(),
+					'access-control-expose-headers': 'Date'
+				},
+				json: [{ running, lastLog }]
+			});
+		}
+	);
+	await app('/', { requireShell: false });
+	const dialog = page.getByRole('alertdialog', { name: 'Your timer ran without the app', exact: true });
+	await expect(dialog.getByRole('button', { name: 'Keep this time', exact: true })).toBeVisible();
+	const stop = dialog.getByRole('button', { name: /^Stop at / });
+	await expect(stop).toBeFocused();
+	expect((await mock.calls(timerPath)).filter((req) => req.method === 'POST')).toEqual([]);
+	const [response] = await Promise.all([
+		page.waitForResponse((resp) => resp.url() === stopUrl && resp.request().method() === 'POST'),
+		page.keyboard.press('Enter')
+	]);
+	expect(response.ok()).toBe(true);
+	expect(response.request().postDataJSON()).toMatchObject({
+		...scope,
+		source: 'TEAMS',
+		logType: 'TRACKED',
+		timeLogId: id,
+		startedAt,
+		stoppedAt: heartbeat
+	});
+	await expect(dialog).toBeHidden();
+	await expect(page.getByText('You chose not to keep the time after that.', { exact: true })).toBeVisible();
+	const start = page
+		.locator('[data-timer-surface]:visible')
+		.getByRole('button', { name: 'Start timer', exact: true });
+	await expect(start).toBeVisible();
+	expect(await reloadAndReadTimerStatus(page)).toMatchObject({ running: false, lastLog: { id, startedAt } });
+	await expect(start).toBeVisible();
+	expect((await mock.calls(timerPath)).filter((req) => req.method === 'POST').map((req) => req.path)).toEqual([
+		timerPath + 'stop'
+	]);
+	expect((await mock.calls('/api/timesheet/time-slot')).filter((req) => req.method === 'POST')).toEqual([]);
+});
