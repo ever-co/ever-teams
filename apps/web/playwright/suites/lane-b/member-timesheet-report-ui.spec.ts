@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { Locator } from '@playwright/test';
 
+import { zipEntriesOf } from '../../../core/lib/utils/workspace-import-zip';
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { browserDiffersFromUtc, mockReset, signInAndVisit } from '../../helpers';
 import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
@@ -3466,5 +3467,122 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		await expect(logRows(page)).toHaveCount(6);
 		await expect(other).toBeVisible();
 		expect(api.writes()).toHaveLength(0);
+	});
+
+	test('exporting approved timesheets keeps the full 26 hours in the workbook', async ({ page, fixture }) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const approved = state.logs.find((log) => log.id === 'own-approved');
+		const pending = state.logs.find((log) => log.id === 'own-pending');
+		if (!approved || !pending) throw new Error('Expected an approved and pending time entry');
+		const days = dayKeysOf(week);
+		const hours = [7, 6, 8, 5];
+		const titles = ['Prepare the brief', 'Review designs', 'Test the changes', 'Write handover notes'];
+		state.logs = [
+			pending,
+			...hours.map((value, index) => {
+				const id = 'approved-day-' + index;
+				const taskId = 'approved-task-' + index;
+				const started = atOn(days[index], 9);
+				return {
+					...approved,
+					id,
+					taskId,
+					task: { id: taskId, title: titles[index] },
+					startedAt: isoOf(started),
+					stoppedAt: isoOf(new Date(started.getTime() + value * 3_600_000)),
+					duration: value * 3600,
+					timesheetId: 'sheet-' + id,
+					timesheet: { id: 'sheet-' + id, status: 'APPROVED' }
+				};
+			})
+		];
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		await expect(logRows(page)).toHaveCount(5);
+		const approvedCard = statusStrip(page).getByRole('button', { name: new RegExp('^' + T.STATUS.APPROVED) });
+		await approvedCard.click();
+		await expect(approvedCard).toHaveAttribute('aria-pressed', 'true');
+		await expect(logRows(page)).toHaveCount(4);
+		for (const title of titles) await expect(rowOf(page, title)).toBeVisible();
+		await expect(rowOf(page, fixture.names.task)).toHaveCount(0);
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			openMenu(page).getByRole('menuitem', { name: 'Excel file (.xlsx)', exact: true }).click()
+		]);
+		expect(download.suggestedFilename()).toBe(FILE_PREFIX + '-' + week.fromKey + '-' + week.toKey + '.xlsx');
+		const archive = zipEntriesOf(Uint8Array.from(readFileSync(await download.path())).buffer);
+		if (!archive.entries) throw new Error('Invalid workbook: ' + archive.problem);
+		const xml = (name: string) => {
+			const entry = archive.entries.find((part) => part.name === name);
+			if (!entry) throw new Error('Missing workbook part: ' + name);
+			return new TextDecoder().decode(entry.bytes);
+		};
+		const rows = await page.evaluate(
+			({ sheet, strings, styles, durationHeader, taskHeader }) => {
+				const parse = (source: string) => new DOMParser().parseFromString(source, 'application/xml');
+				const stylesDoc = parse(styles);
+				const formats = Array.from(stylesDoc.querySelectorAll('cellXfs > xf'));
+				const shared = Array.from(parse(strings).querySelectorAll('si'), (item) => item.textContent ?? '');
+				const sheetRows = Array.from(parse(sheet).querySelectorAll('sheetData > row'));
+				const textOf = (cell: Element | undefined) => {
+					if (!cell) return '';
+					const raw = cell.querySelector('v')?.textContent ?? '';
+					return cell.getAttribute('t') === 's'
+						? shared[Number(raw)]
+						: (cell.querySelector('is')?.textContent ?? raw);
+				};
+				const columnsOf = (row: Element) =>
+					new Map(
+						Array.from(row.querySelectorAll('c'), (cell) => [
+							(cell.getAttribute('r') ?? '').replace(/\d+$/, ''),
+							cell
+						])
+					);
+				const headers = columnsOf(sheetRows[0]);
+				const columnOf = (label: string) => {
+					for (const [letter, cell] of headers) if (textOf(cell) === label) return letter;
+					throw new Error('Missing workbook column: ' + label);
+				};
+				const durationColumn = columnOf(durationHeader),
+					taskColumn = columnOf(taskHeader);
+				return sheetRows.slice(1).map((row) => {
+					const cells = columnsOf(row);
+					const duration = cells.get(durationColumn);
+					if (!duration) throw new Error('Missing duration');
+					const style = formats[Number(duration.getAttribute('s') ?? 0)];
+					const formatId = style?.getAttribute('numFmtId');
+					const format = stylesDoc
+						.querySelector('numFmt[numFmtId="' + formatId + '"]')
+						?.getAttribute('formatCode');
+					return {
+						day: textOf(cells.get('A')),
+						task: textOf(cells.get(taskColumn)),
+						duration: Number(textOf(duration)),
+						type: duration.getAttribute('t') ?? 'n',
+						format
+					};
+				});
+			},
+			{
+				sheet: xml('xl/worksheets/sheet1.xml'),
+				strings: xml('xl/sharedStrings.xml'),
+				styles: xml('xl/styles.xml'),
+				durationHeader: T.COLUMNS.DURATION,
+				taskHeader: T.COLUMNS.TASK
+			}
+		);
+		expect(rows.map((row) => [row.day, row.task])).toEqual([
+			...titles.map((title, index) => [days[index], title]),
+			[C.TOTAL, '']
+		]);
+		for (const [index, value] of [...hours, 26].entries()) {
+			expect(rows[index]).toMatchObject({ type: 'n', format: '[h]:mm' });
+			expect(rows[index].duration).toBeCloseTo(value / 24, 10);
+		}
+		expect(api.writes()).toEqual([]);
 	});
 });
