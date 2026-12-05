@@ -2979,4 +2979,102 @@ test.describe('lane-b · making an invoice on /invoices/new', () => {
 		await expect(page.getByRole('listitem').filter({ has: link })).toContainText(money(RATE_MEMBER));
 		expect(store.writesOf().map(({ method, path }) => [method, path])).toEqual([['POST', '/invoices']]);
 	});
+
+	test('retrying an invoice after another invoice billed one entry saves only the remaining time', async ({
+		page,
+		fixture
+	}) => {
+		const [one, two] = logsOf();
+		const script: ServeScript = {
+			...baseScript(),
+			logs: [one, two],
+			invoices: [servedInvoiceOf({ terms: '' })],
+			createRefusal: { status: 400, message: 'INVOICE_TIME_LOG_NOT_BILLABLE: this time is billed elsewhere' }
+		};
+		const store = await serveNewInvoice(page, script);
+		await signInAndVisit(page, fixture, NEW_PATH + '?client=' + CLIENT_A, { scenario: FULL_SET });
+		const sheet = sheetSection(page);
+		await expect(sheet.getByRole('cell', { name: hoursCell(1.5), exact: true })).toBeVisible();
+		const submit = async () => {
+			await expect(dialog(page)).toBeHidden();
+			await saveButton(page).click();
+			const saved = page.waitForResponse(
+				(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_API_ORIGIN + '/api/invoices'
+			);
+			await dialog(page).getByRole('button', { name: NEW.SAVE, exact: true }).click();
+			return saved;
+		};
+		const refused = await submit();
+		expect(refused.status()).toBe(400);
+		expect(refused.request().postDataJSON()).toMatchObject({
+			toContactId: CLIENT_A,
+			totalValue: 150,
+			invoiceItems: [{ timeLogIds: [LOG_ONE, LOG_TWO], quantity: 1.5, price: RATE_MEMBER }]
+		});
+		await expect(dialog(page).getByText(T.billedTime.NEW_REFUSED)).toBeVisible();
+		store.serveLogsOnNextRead([{ ...one, invoiceItemId: OVERLAP_LINE_ID }, two]);
+		script.createRefusal = undefined;
+		const fresh = page.waitForRequest((req) => {
+			const url = new URL(req.url());
+			return (
+				req.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === '/api/timesheet/time-log' &&
+				url.searchParams.get('notInvoiced') === 'true' &&
+				url.searchParams.get('projectIds[0]') === PROJECT_A &&
+				url.searchParams.get('tenantId') === TENANT_ID &&
+				url.searchParams.get('organizationId') === ORG_ID
+			);
+		});
+		await dialog(page).getByRole('button', { name: EN.common.CANCEL, exact: true }).click();
+		const available = await (await fresh).response();
+		expect(available?.ok()).toBe(true);
+		expect(await available!.json()).toEqual([
+			expect.objectContaining({ id: LOG_TWO, projectId: PROJECT_A, duration: 1800 })
+		]);
+		await expect(sheet.getByRole('cell', { name: hoursCell(0.5), exact: true })).toBeVisible();
+		const saved = await submit();
+		expect(saved.status()).toBe(201);
+		const line = {
+			projectId: PROJECT_A,
+			employeeId: MEMBER_ONE,
+			timeLogIds: [LOG_TWO],
+			price: RATE_MEMBER,
+			quantity: 0.5,
+			totalValue: 50
+		};
+		const draft = {
+			toContactId: CLIENT_A,
+			tenantId: TENANT_ID,
+			organizationId: ORG_ID,
+			status: 'DRAFT',
+			totalValue: 50
+		};
+		expect(saved.request().postDataJSON()).toMatchObject({ ...draft, invoiceItems: [line] });
+		const { id, invoiceNumber } = await saved.json();
+		await expect(page).toHaveURL(APP_ORIGIN + INVOICES_PATH);
+		const loaded = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url().split('?')[0] === MOCK_API_ORIGIN + '/api/invoices/pagination'
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const read = await (await loaded).response();
+		expect(read?.ok()).toBe(true);
+		expect((await read!.json()).items).toContainEqual(
+			expect.objectContaining({ ...draft, id, invoiceItems: [expect.objectContaining(line)] })
+		);
+		const link = page.getByRole('link', { name: filled(T.NUMBER, { number: invoiceNumber }), exact: true });
+		await expect(link).toHaveAttribute('href', INVOICES_PATH + '/' + id);
+		await expect(page.getByRole('listitem').filter({ has: link })).toContainText(money(50));
+		expect(store.writesOf().map(({ method, path }) => [method, path])).toEqual([
+			['POST', '/invoices'],
+			['POST', '/invoices']
+		]);
+	});
 });
