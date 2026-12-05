@@ -259,12 +259,12 @@ function dismissalOf(value: unknown): LicenceDismissal | null {
 	return { at, extra };
 }
 
-/** What `userId` dismissed. Anything unreadable (no storage, another shape, broken JSON) counts as nothing. */
-export function readDismissals(storage: ReadStorage | null | undefined, userId: string): LicenceDismissals {
-	if (!storage || !userId) return {};
+/** What a stored record says. Anything unreadable (nothing stored, another shape, broken JSON) counts as nothing. */
+export function parseDismissals(record: string | null | undefined): LicenceDismissals {
+	if (!record) return {};
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(storage.getItem(dismissalsKeyOf(userId)) ?? 'null');
+		parsed = JSON.parse(record);
 	} catch {
 		return {};
 	}
@@ -275,6 +275,18 @@ export function readDismissals(storage: ReadStorage | null | undefined, userId: 
 		if (dismissal) dismissals[kind] = dismissal;
 	}
 	return dismissals;
+}
+
+/** What `userId` dismissed. No storage, or a storage that cannot be read, counts as nothing. */
+export function readDismissals(storage: ReadStorage | null | undefined, userId: string): LicenceDismissals {
+	if (!storage || !userId) return {};
+	let record: string | null;
+	try {
+		record = storage.getItem(dismissalsKeyOf(userId));
+	} catch {
+		return {};
+	}
+	return parseDismissals(record);
 }
 
 /**

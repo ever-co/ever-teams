@@ -6,7 +6,8 @@ import {
 	ILicenceSummary,
 	LicenceDismissals,
 	dismissNotice,
-	readDismissals,
+	dismissalsKeyOf,
+	parseDismissals,
 	shouldShowNotice
 } from '@/core/lib/licence/licence-suggestions';
 import { useLicenceSummary } from './use-licence-summary';
@@ -27,9 +28,20 @@ function browserStorage(): Storage | null {
 	}
 }
 
+/** What the browser stores of `userId`'s dismissals, as text: `null` when nothing is stored or readable. */
+function storedRecordOf(userId: string | null): string | null {
+	if (!userId) return null;
+	try {
+		return window.localStorage.getItem(dismissalsKeyOf(userId));
+	} catch {
+		return null;
+	}
+}
+
 const subscribeToNothing = () => () => undefined;
 const inBrowser = () => true;
 const onServer = () => false;
+const noRecord = () => null;
 
 /**
  * The members notice of the signed-in shell, or `null`: a self-hosted workspace whose members passed what its
@@ -44,17 +56,30 @@ export function useLicenceMembersNotice(): LicenceMembersNoticeReading | null {
 	const isBrowser = useSyncExternalStore(subscribeToNothing, inBrowser, onServer);
 	// One moment per visit to a page: a notice dismissed 30 days ago is weighed against it
 	const [now] = useState(() => Date.now());
-	// What was dismissed during this visit, also where the browser stores nothing
+	// What was dismissed during this visit: it holds where the browser stores nothing, whatever other tabs do
 	const [dismissedHere, setDismissedHere] = useState<Record<string, LicenceDismissals>>({});
 
 	const userId = reading?.userId ?? null;
 	const summary = reading?.summary ?? null;
 	const notice = summary?.notice ?? null;
 
-	const stored = useMemo<LicenceDismissals>(() => {
-		if (!isBrowser || !userId) return {};
-		return readDismissals(browserStorage(), userId);
-	}, [isBrowser, userId]);
+	// The same person may close the notice in another tab: the browser says so in this one. Only that
+	// person's record is followed, and a storage cleared as a whole (announced without a key)
+	const subscribeToRecord = useCallback(
+		(onChange: () => void) => {
+			if (!userId) return () => undefined;
+			const key = dismissalsKeyOf(userId);
+			const onStorage = (event: StorageEvent) => {
+				if (event.key === key || event.key === null) onChange();
+			};
+			window.addEventListener('storage', onStorage);
+			return () => window.removeEventListener('storage', onStorage);
+		},
+		[userId]
+	);
+	// Read as text, so an unchanged record is the same value on every read; nothing on the server
+	const storedRecord = useSyncExternalStore(subscribeToRecord, () => storedRecordOf(userId), noRecord);
+	const stored = useMemo<LicenceDismissals>(() => parseDismissals(storedRecord), [storedRecord]);
 
 	const dismiss = useCallback(() => {
 		if (!userId || !notice) return;

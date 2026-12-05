@@ -15,6 +15,7 @@ import {
 	licenceActionOf,
 	licencePlanOf,
 	noticeActionKindOf,
+	parseDismissals,
 	parseLicenceSummary,
 	readCloudMemo,
 	readDismissals,
@@ -307,6 +308,22 @@ describe('dismissing', () => {
 		const storage = memoryStorage({ [dismissalsKeyOf('user-1')]: stored });
 
 		expect(readDismissals(storage, 'user-1')).toEqual({});
+		expect(parseDismissals(stored)).toEqual({});
+	});
+
+	it('reads a stored record as it is handed over (by another tab), keeping only the kinds it knows', () => {
+		const record = JSON.stringify({
+			over_licence: { at: NOW, extra: 2, by: 'someone' },
+			no_licence: { at: NOW + DAY, extra: 6 },
+			pay_now: { at: NOW, extra: 1 }
+		});
+
+		expect(parseDismissals(record)).toEqual({
+			over_licence: { at: NOW, extra: 2 },
+			no_licence: { at: NOW + DAY, extra: 6 }
+		});
+		expect(parseDismissals(null)).toEqual({});
+		expect(parseDismissals('')).toEqual({});
 	});
 
 	it('answers the dismissal where the browser stores nothing, so the notice hides for the visit', () => {
