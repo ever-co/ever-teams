@@ -2172,4 +2172,85 @@ test.describe('lane-c · Reports › Actual & expected hours: figures, grouping,
 		expect(aheadRows.map((row) => row[4])).toEqual([MISSING_FIGURE, MISSING_FIGURE]);
 		expect(consoleFindings(shield), 'the days-ahead page logged a console error').toEqual([]);
 	});
+
+	test('a folded day in last month’s report exports its member hours before it is opened', async ({
+		page,
+		fixture
+	}) => {
+		const today = localDay(0);
+		const priorMonthEnd = new Date(today.getFullYear(), today.getMonth(), 0, 12);
+		const firstOffset = 1 - priorMonthEnd.getDate() - today.getDate();
+		const offsets = Array.from({ length: 8 }, (_, index) => firstOffset + index);
+		const managerDays = offsets.slice(0, 7).map((offset) => dayKey(offset));
+		const lastOffset = firstOffset + 7;
+		const lastDay = dayKey(lastOffset);
+
+		const calls = await serveWeeklyReport(page, {
+			rows: [
+				{
+					employeeId: fixture.ids.employee,
+					fullName: 'Served Manager',
+					dates: Object.fromEntries(managerDays.map((date) => [date, 3 * HOUR]))
+				},
+				{
+					employeeId: fixture.ids.teammateEmployee,
+					fullName: 'Served Teammate',
+					dates: { [lastDay]: 5 * HOUR }
+				}
+			]
+		});
+		await serveDailyPlans(page, [
+			...managerDays.map((date) => ({
+				date,
+				employeeId: fixture.ids.employee,
+				workTimePlanned: 3,
+				status: 'ready'
+			})),
+			{ date: lastDay, employeeId: fixture.ids.teammateEmployee, workTimePlanned: 4, status: 'ready' }
+		]);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await periodTrigger(page).click();
+		await presetList(page).getByRole('button', { name: C.LAST_MONTH }).click();
+		await settled(() => localBoundsOf(lastOf(calls)), {
+			fromKey: dayKey(firstOffset),
+			toKey: dayKeyOf(priorMonthEnd),
+			fromClock: '00:00:00',
+			toClock: '23:59:59'
+		});
+		await groupingTab(page, A.GROUPING_DAY).click();
+		const expectedToggles = offsets.map((offset) => `${offset !== lastOffset} :: ${groupDayLabelOf(offset)}`);
+		await settled(async () => (await togglesOf(page)).slice(0, 8), expectedToggles);
+		const teammateRow = bulletRows(page).filter({ hasText: fixture.names.teammate });
+		await expect(teammateRow).toHaveCount(0);
+
+		await exportButton(page).click();
+		const download = page.waitForEvent('download');
+		await page.getByRole('menuitem', { name: EXPORT.CSV, exact: true }).click();
+		const csvPath = await (await download).path();
+		if (!csvPath) throw new Error('The report download has no local path');
+		const csvRow = (member: string, date: string, planned: number, tracked: number) =>
+			[
+				member,
+				date,
+				A.SOURCE_PLANNED,
+				clockHours(planned),
+				C.NO,
+				'',
+				clockHours(tracked),
+				signedClockHours(tracked - planned),
+				percent(tracked, planned)
+			].join(',');
+		const rows = readFileSync(csvPath, 'utf8').trimEnd().split(/\r?\n/).slice(1);
+		expect(rows).toEqual([
+			...managerDays.map((date) => csvRow(fixture.names.user, date, 3 * HOUR, 3 * HOUR)),
+			csvRow(fixture.names.teammate, lastDay, 4 * HOUR, 5 * HOUR)
+		]);
+
+		const lastDayToggle = groupToggles(page).filter({ hasText: groupDayLabelOf(lastOffset) });
+		await expect(lastDayToggle).toHaveAttribute('aria-expanded', 'false');
+		await lastDayToggle.click();
+		await expect(lastDayToggle).toHaveAttribute('aria-expanded', 'true');
+		await expect(teammateRow).toHaveCount(1);
+		await expect(teammateRow).toContainText('5h 0m / 4h');
+	});
 });
