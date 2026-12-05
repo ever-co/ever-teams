@@ -2031,7 +2031,7 @@ test('16. canceling a billing rate edit and saving a weekly limit keeps only the
 	expect(t.calls.filter((call) => call.method !== 'GET')).toEqual([write]);
 });
 
-test('reopening a canceled member merge discards the previous preview and target', async ({ page, app, fixture }) => {
+async function serveMergeRoster(page: Page, fixture: BootstrapFixture) {
 	const roster = await serveTeam(page, fixture, { rosterSize: 4 });
 	const [, first, second, placeholder] = roster.members();
 	const team = roster.team();
@@ -2067,6 +2067,14 @@ test('reopening a canceled member merge discards the previous preview and target
 			});
 		}
 	);
+	const removePlaceholder = () => {
+		servedTeam.members = servedTeam.members.filter((member) => member.employeeId !== placeholder.employeeId);
+	};
+	return { team, placeholder, first, second, removePlaceholder };
+}
+
+test('reopening a canceled member merge discards the previous preview and target', async ({ page, app, fixture }) => {
+	const { first, second, placeholder } = await serveMergeRoster(page, fixture);
 	const base = '/api/employee-placeholder/' + placeholder.employeeId;
 	const previewPath = base + '/merge-preview';
 	const targets: string[] = [];
@@ -2217,4 +2225,134 @@ test('a manager can apply a new member rate from a chosen day', async ({ app, fi
 	await page.reload({ waitUntil: 'domcontentloaded' });
 	await expect(memberRow(page, person.name)).toContainText(money(73, String(employee.billRateCurrency)) + '/h');
 	expect(puts()).toHaveLength(1);
+});
+
+test('merging an accountless member keeps the chosen recipient on the roster after reload', async ({
+	page,
+	app,
+	fixture
+}) => {
+	const { team, placeholder, first, second, removePlaceholder } = await serveMergeRoster(page, fixture);
+	const teamPath = '/api/organization-team';
+	const teamIdPath = `${teamPath}/${team.id}`;
+	const base = `/api/employee-placeholder/${placeholder.employeeId}`;
+	const previewPath = `${base}/merge-preview`;
+	const mergePath = `${base}/merge`;
+	const previewMock = {
+		placeholderEmployeeId: placeholder.employeeId,
+		targetEmployeeId: first.employeeId,
+		timeLogs: 3,
+		duration: 5400,
+		timesheets: 1,
+		taskAssignments: 2,
+		teams: [],
+		overlappingTimeLogs: 1
+	};
+	const scope = {
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		targetEmployeeId: first.employeeId
+	};
+	const mergeRequests: unknown[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === previewPath,
+		(route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ headers: CORS_HEADERS, json: previewMock });
+		}
+	);
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === mergePath,
+		(route) => {
+			if (route.request().method() !== 'POST') return route.fallback();
+			const data = route.request().postDataJSON();
+			mergeRequests.push(data);
+			if (
+				data.targetEmployeeId !== first.employeeId ||
+				data.tenantId !== scope.tenantId ||
+				data.organizationId !== scope.organizationId
+			)
+				return route.fulfill({
+					status: 400,
+					headers: CORS_HEADERS,
+					json: { message: 'Unknown merge target or scope' }
+				});
+			removePlaceholder();
+			return route.fulfill({
+				headers: CORS_HEADERS,
+				json: {
+					targetEmployeeId: first.employeeId,
+					timeLogs: 3,
+					duration: 5400,
+					timesheets: 1,
+					taskAssignments: 2,
+					teams: []
+				}
+			});
+		}
+	);
+
+	await app(PAGE_PATH, { scenario: MANAGER_SCENARIO });
+	const name = placeholder.employee.fullName;
+	const dialog = page.getByRole('dialog', { name: `Merge ${name} into a member` });
+	const picker = dialog.getByRole('combobox', { name: 'Merge into' });
+	const confirm = dialog.getByRole('button', { name: 'Merge', exact: true });
+
+	await openRowMenu(page, name);
+	await page.getByRole('menuitem', { name: 'Merge into a member', exact: true }).click();
+	await expect(dialog).toBeVisible();
+
+	const scopedPreview = page.waitForRequest((request) => {
+		const url = new URL(request.url());
+		return (
+			request.method() === 'GET' &&
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === previewPath &&
+			url.searchParams.get('targetEmployeeId') === first.employeeId
+		);
+	});
+	await picker.click();
+	await page.getByRole('option', { name: first.employee.fullName, exact: true }).click();
+	const previewRequest = await scopedPreview;
+	expect(Object.fromEntries(new URL(previewRequest.url()).searchParams)).toEqual(scope);
+
+	await expect(dialog.getByText(`1 of these entries overlaps ${first.employee.fullName}'s own time.`)).toBeVisible();
+	await expect(dialog.getByText(`${first.employee.fullName} receives 3 entries`, { exact: false })).toBeVisible();
+	const save = page.waitForResponse(
+		(response) => response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + mergePath
+	);
+	await confirm.click();
+	const response = await save;
+	expect(response.status()).toBe(200);
+	expect(response.request().postDataJSON()).toEqual(scope);
+	expect(await response.json()).toMatchObject({ targetEmployeeId: first.employeeId, timeLogs: 3 });
+	await expect(dialog).toBeHidden();
+	await expect(memberRow(page, first.employee.fullName)).toBeVisible();
+	await expect(memberRow(page, name)).toHaveCount(0);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					[teamPath, teamIdPath].includes(url.pathname)
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	const body = await read!.json();
+	const teamRead = body.items ? body.items.find((item: { id: string }) => item.id === team.id) : body;
+	expect(teamRead.id).toBe(team.id);
+	const actual = teamRead.members.map((member: { employeeId: string }) => member.employeeId);
+	expect(actual).toEqual(expect.arrayContaining([first.employeeId, second.employeeId]));
+	expect(actual).not.toContain(placeholder.employeeId);
+	await expect(memberRow(page, first.employee.fullName)).toBeVisible();
+	await expect(memberRow(page, second.employee.fullName)).toBeVisible();
+	await expect(memberRow(page, name)).toHaveCount(0);
+	expect(mergeRequests).toEqual([scope]);
 });
