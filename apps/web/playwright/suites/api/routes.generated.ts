@@ -980,6 +980,10 @@ export const apiRoutes: ApiRoute[] = [
 		verbs: ['GET']
 	},
 	{
+		path: '/api/licence-summary',
+		verbs: ['GET']
+	},
+	{
 		path: '/api/livekit',
 		verbs: ['GET']
 	},

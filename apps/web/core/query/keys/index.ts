@@ -1290,6 +1290,12 @@ export const queryKeys = {
 				['ever-platform', 'stats', 'last', tenantId ?? null, userId ?? null] as const
 		}
 	},
+	// The licence suggestions of a self-hosted workspace: one answer per tenant and person (only administrators ask)
+	licence: {
+		all: ['licence'] as const,
+		summary: (tenantId: string | undefined | null, userId: string | undefined | null) =>
+			['licence', 'summary', tenantId ?? null, userId ?? null] as const
+	},
 	// Writing help of the rich editors: whether the deployment holds its own AI key (no id, one answer per server)
 	editorAssist: {
 		availability: ['editor-assist', 'availability'] as const
