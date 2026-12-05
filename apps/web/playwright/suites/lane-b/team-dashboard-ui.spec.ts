@@ -2044,3 +2044,39 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		await expect.poll(() => previousScope(LOGS, beforeClear)).toEqual({ ...logsPeriod, members: roster });
 	});
 });
+
+test.describe('team dashboard on a phone', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+	test('sorting members by tracked time on a phone opens the chosen teammate’s figures', async ({
+		page,
+		fixture
+	}) => {
+		await serveReport(page, fixture);
+		await signInAndVisit(page, fixture, pagePathOf(fixture.ids.teamA));
+		const card = page.locator('#team-members');
+		const trigger = (column: string) =>
+			card.getByRole('button', { name: msg('dashboard.team.table.SORT_BY', { column }), exact: true });
+		const option = (text: string) =>
+			page.getByRole('menuitem').filter({ has: page.getByText(text, { exact: true }) });
+		const open = (name: string) => msg('dashboard.team.table.OPEN_MEMBER', { name });
+		const { user, teammate, denied } = fixture.names;
+		await expect.poll(() => memberRowNames(page)).toEqual([open(user), open(denied), open(teammate)]);
+		await trigger(EN.common.STATUS).tap();
+		await option(T.figures.THIS_PERIOD).tap();
+		await expect.poll(() => memberRowNames(page)).toEqual([open(user), open(teammate), open(denied)]);
+		await trigger(T.figures.THIS_PERIOD).tap();
+		await option(msg('dashboard.team.roster.ASCENDING')).tap();
+		await expect.poll(() => memberRowNames(page)).toEqual([open(denied), open(teammate), open(user)]);
+		await card.getByRole('button', { name: open(teammate), exact: true }).tap();
+		const sheet = sheetOf(page);
+		await expect(sheet.getByRole('heading', { name: teammate, exact: true })).toBeVisible();
+		const period = sheet
+			.getByRole('heading', { level: 3 })
+			.filter({ has: page.getByText(T.figures.THIS_PERIOD, { exact: true }) });
+		await expect(period.getByText('1h 45m', { exact: true })).toBeVisible();
+		await expect(sheet.getByRole('link', { name: EN.common.VIEW_TIMESHEET, exact: true })).toHaveAttribute(
+			'href',
+			'/reports/timesheet/' + fixture.ids.teammateUser + '?name=' + encodeURIComponent(teammate)
+		);
+	});
+});
