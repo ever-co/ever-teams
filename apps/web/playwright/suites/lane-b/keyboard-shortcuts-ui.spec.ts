@@ -384,3 +384,64 @@ test('a member can favorite a focused task from its keyboard context menu', asyn
 	await expect(page.getByRole('menuitem', { name: 'Remove task from favorites', exact: true })).toBeVisible();
 	expect(favoritePosts.length).toBe(1);
 });
+
+test('rebinding Next task extends the selection with the new key after reload', async ({ app, page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const writes = await serveShortcutPreferences(page);
+	const taskIds = [fixture.ids.task, '3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f', '6a2b3c4d-7e5f-4a1b-b8c9-d0e1f2a3b4c5'];
+	const titles = [fixture.names.task, 'Prepare the release notes', 'Read the release notes'];
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/tasks/team',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const list = await response.json();
+			const base = list.items.find((item: { id: string }) => item.id === fixture.ids.task);
+			if (!base) throw new Error('Loopback team task missing');
+			const items = taskIds.map((id, index) => ({ ...base, id, title: titles[index], number: index + 1 }));
+			return route.fulfill({ response, json: { ...list, items, total: items.length } });
+		}
+	);
+	await app('/team/tasks', { scenario: { manager: false } });
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const rows = grid.locator('[data-task-id]');
+	await expect(rows).toHaveCount(3);
+	await rows.first().focus();
+	await page.keyboard.press('h');
+	const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+	const binding = dialog.getByText('Next task', { exact: true }).locator('..');
+	await binding.getByRole('button', { name: 'Change', exact: true }).click();
+	await page.keyboard.press('b');
+	await expect(binding.getByRole('button', { name: 'Reset', exact: true })).toBeVisible();
+	await expect.poll(() => writes).toEqual([{ keyboard: { bindings: { listDown: 'b' } } }]);
+	let reloaded = false;
+	page.on('framenavigated', (frame) => {
+		if (frame === page.mainFrame()) reloaded = true;
+	});
+	const fresh = page.waitForRequest(
+		(req) =>
+			reloaded &&
+			req.frame() === page.mainFrame() &&
+			req.method() === 'GET' &&
+			req.url().split('?')[0] === MOCK_ORIGIN + '/api/user/me'
+	);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await fresh).response();
+	expect(response?.ok()).toBe(true);
+	expect((await response!.json()).uiPreferences.keyboard.bindings).toEqual({ listDown: 'b' });
+	await expect(rows).toHaveCount(3);
+	const visibleIds = await rows.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-task-id')));
+	expect([...visibleIds].sort()).toEqual([...taskIds].sort());
+	const first = rows.nth(0),
+		second = rows.nth(1),
+		third = rows.nth(2);
+	await first.focus();
+	await page.keyboard.press('j');
+	await expect(first).toBeFocused();
+	await page.keyboard.press('Shift+KeyB');
+	await expect(second).toBeFocused();
+	await expect(first.getByRole('checkbox')).toBeChecked();
+	await expect(second.getByRole('checkbox')).toBeChecked();
+	await expect(third.getByRole('checkbox')).not.toBeChecked();
+	expect(writes).toEqual([{ keyboard: { bindings: { listDown: 'b' } } }]);
+});
