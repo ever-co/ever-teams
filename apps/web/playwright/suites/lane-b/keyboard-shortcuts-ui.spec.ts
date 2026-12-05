@@ -200,3 +200,65 @@ test('a member can rebind the Team tasks shortcut and restore its default', asyn
 	await expect(page).toHaveURL(/\/team\/tasks$/);
 	expect(writes).toEqual([{ keyboard: { bindings: { goTasks: 'b t' } } }, { keyboard: { bindings: {} } }]);
 });
+
+test('Escape cancels a task title edit before closing the drawer', async ({ app, page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await serveShortcutPreferences(page);
+	await app('/team/tasks', { scenario: { manager: false } });
+
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const row = grid.locator('[role="row"][data-task-id="' + fixture.ids.task + '"]');
+	const fullPage = page.getByRole('link', { name: 'Open full page', exact: true });
+	const drawer = page.getByRole('dialog').filter({ has: fullPage });
+	const editButton = drawer
+		.getByRole('heading', { level: 1 })
+		.getByRole('button', { name: fixture.names.task, exact: true });
+	const editField = drawer.getByRole('textbox', { name: 'Edit task', exact: true });
+
+	const taskWriteRequests: string[] = [];
+	page.on('request', (request) => {
+		const method = request.method();
+		const { pathname, origin } = new URL(request.url());
+		if (origin !== MOCK_ORIGIN) return;
+
+		if (
+			(method === 'POST' || method === 'PATCH' || method === 'PUT' || method === 'DELETE') &&
+			/(^|\/)api\/tasks?(?:\/|$)/.test(pathname)
+		) {
+			taskWriteRequests.push(method + ' ' + pathname);
+		}
+	});
+
+	await expect(row).toContainText(fixture.names.task);
+	await row.focus();
+	await expect(row).toBeFocused();
+	await page.keyboard.press('o');
+
+	await expect(drawer).toBeVisible();
+	await expect(editButton).toBeVisible();
+	await expect(fullPage).toHaveAttribute('href', '/task/' + fixture.ids.task);
+
+	await editButton.click();
+	await expect(editField).toBeVisible();
+	await editField.fill(fixture.names.task + ' draft');
+	await editField.press('Escape');
+
+	await expect(drawer).toBeVisible();
+	await expect(editButton).toBeVisible();
+	await expect(editField).toBeHidden();
+	await expect(fullPage).toHaveAttribute('href', '/task/' + fixture.ids.task);
+
+	await page.keyboard.press('Escape');
+	await expect(drawer).toBeHidden();
+	await expect(row).toContainText(fixture.names.task);
+
+	await page.reload();
+	await expect(row).toBeVisible();
+	await row.focus();
+	await page.keyboard.press('o');
+
+	await expect(drawer).toBeVisible();
+	await expect(editButton).toBeVisible();
+	await expect(fullPage).toHaveAttribute('href', '/task/' + fixture.ids.task);
+	expect(taskWriteRequests).toEqual([]);
+});
