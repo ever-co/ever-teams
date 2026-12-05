@@ -8543,6 +8543,28 @@
 		"SAVE_FAILED_DESCRIPTION": "Your profile has not changed. Check your connection and try again.",
 		"TRY_AGAIN": "Try again"
 	},
+	"licence": {
+		"SECTION": "Licence",
+		"OPTIONAL": "A licence is optional. Every feature works without one, for any number of members.",
+		"CONNECTION_LABEL": "Ever Platform connection",
+		"CONNECTED": "Connected",
+		"NOT_CONNECTED": "Not connected",
+		"PLAN_LABEL": "Current plan",
+		"FREE": "Free under AGPL",
+		"PLAN_EXPIRED": "{plan} (expired)",
+		"MEMBERS_LABEL": "Members",
+		"MEMBERS": "{members, plural, one {# member} other {# members}}",
+		"MEMBERS_COVERED": "{members, plural, one {# member} other {# members}}, licence covers {covered, number}",
+		"MEMBERS_COUNTED": "Active people: {employees, number} · Active agents: {agents, number}",
+		"ADD_MEMBERS": "Add members",
+		"SEE_LICENCES": "See licences",
+		"ADDRESS_HINT": "Copy the address and open it in your browser",
+		"COPY_ADDRESS": "Copy address",
+		"ADDRESS_COPIED": "Address copied",
+		"ADDRESS_NOT_COPIED": "The address could not be copied. Select it and copy it by hand.",
+		"NOTICE_OVER": "You have {members, plural, one {# member} other {# members}}. Your licence covers {covered, number}. Add {extra, plural, one {# member} other {# members}}: {price} per member per month.",
+		"NOTICE_NO_LICENCE": "You have {members, plural, one {# member} other {# members}}. Free under AGPL. Running it for your business? A licence covers {covered, plural, one {# member} other {# members}}, and {price} per additional member per month."
+	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "Read only",
 		"READ_ONLY": "A read-only report shared from {app}. Figures as of {time}.",

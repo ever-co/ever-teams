@@ -8543,6 +8543,28 @@
 		"SAVE_FAILED_DESCRIPTION": "Votre profil n'a pas changé. Vérifiez votre connexion et réessayez.",
 		"TRY_AGAIN": "Réessayer"
 	},
+	"licence": {
+		"SECTION": "Licence",
+		"OPTIONAL": "La licence est facultative. Toutes les fonctionnalités restent disponibles sans elle, quel que soit le nombre de membres.",
+		"CONNECTION_LABEL": "Connexion à Ever Platform",
+		"CONNECTED": "Connecté",
+		"NOT_CONNECTED": "Non connecté",
+		"PLAN_LABEL": "Offre actuelle",
+		"FREE": "Gratuit sous AGPL",
+		"PLAN_EXPIRED": "{plan} (expirée)",
+		"MEMBERS_LABEL": "Membres",
+		"MEMBERS": "{members, plural, one {# membre} other {# membres}}",
+		"MEMBERS_COVERED": "{members, plural, one {# membre} other {# membres}}, la licence en couvre {covered, number}",
+		"MEMBERS_COUNTED": "Personnes actives : {employees, number} · Agents actifs : {agents, number}",
+		"ADD_MEMBERS": "Ajouter des membres",
+		"SEE_LICENCES": "Voir les licences",
+		"ADDRESS_HINT": "Copiez l'adresse et ouvrez-la dans votre navigateur",
+		"COPY_ADDRESS": "Copier l'adresse",
+		"ADDRESS_COPIED": "Adresse copiée",
+		"ADDRESS_NOT_COPIED": "L'adresse n'a pas pu être copiée. Sélectionnez-la et copiez-la à la main.",
+		"NOTICE_OVER": "Vous avez {members, plural, one {# membre} other {# membres}}. Votre licence en couvre {covered, number}. Ajoutez {extra, plural, one {# membre} other {# membres}} : {price} par membre et par mois.",
+		"NOTICE_NO_LICENCE": "Vous avez {members, plural, one {# membre} other {# membres}}. Gratuit sous AGPL. Vous l'utilisez pour votre entreprise ? Une licence couvre {covered, plural, one {# membre} other {# membres}}, puis {price} par membre supplémentaire et par mois."
+	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "Lecture seule",
 		"READ_ONLY": "Un rapport en lecture seule partagé depuis {app}. Chiffres au {time}.",

@@ -8543,6 +8543,28 @@
 		"SAVE_FAILED_DESCRIPTION": "你的个人资料没有更改。请检查网络连接后重试。",
 		"TRY_AGAIN": "重试"
 	},
+	"licence": {
+		"SECTION": "许可证",
+		"OPTIONAL": "许可证是可选的。无论成员多少，不购买也能使用全部功能。",
+		"CONNECTION_LABEL": "与 Ever Platform 的连接",
+		"CONNECTED": "已连接",
+		"NOT_CONNECTED": "未连接",
+		"PLAN_LABEL": "当前方案",
+		"FREE": "基于 AGPL 免费使用",
+		"PLAN_EXPIRED": "{plan}（已过期）",
+		"MEMBERS_LABEL": "成员",
+		"MEMBERS": "{members, plural, other {# 名成员}}",
+		"MEMBERS_COVERED": "{members, plural, other {# 名成员}}，许可证涵盖 {covered, number} 名",
+		"MEMBERS_COUNTED": "活跃人员：{employees, number} · 活跃智能体：{agents, number}",
+		"ADD_MEMBERS": "添加成员",
+		"SEE_LICENCES": "查看许可证",
+		"ADDRESS_HINT": "复制地址并在浏览器中打开",
+		"COPY_ADDRESS": "复制地址",
+		"ADDRESS_COPIED": "地址已复制",
+		"ADDRESS_NOT_COPIED": "无法复制地址，请选中后手动复制。",
+		"NOTICE_OVER": "你有 {members, plural, other {# 名成员}}。你的许可证涵盖 {covered, number} 名。请添加 {extra, plural, other {# 名成员}}：每名成员每月 {price}。",
+		"NOTICE_NO_LICENCE": "你有 {members, plural, other {# 名成员}}。基于 AGPL 免费使用。用于公司业务？一份许可证涵盖 {covered, plural, other {# 名成员}}，每增加一名成员每月 {price}。"
+	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "只读",
 		"READ_ONLY": "从 {app} 分享的只读报告。数据截至 {time}。",

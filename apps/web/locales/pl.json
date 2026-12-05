@@ -8543,6 +8543,28 @@
 		"SAVE_FAILED_DESCRIPTION": "Twój profil się nie zmienił. Sprawdź połączenie i spróbuj ponownie.",
 		"TRY_AGAIN": "Spróbuj ponownie"
 	},
+	"licence": {
+		"SECTION": "Licencja",
+		"OPTIONAL": "Licencja jest opcjonalna. Wszystkie funkcje działają bez niej, dla dowolnej liczby osób.",
+		"CONNECTION_LABEL": "Połączenie z Ever Platform",
+		"CONNECTED": "Połączono",
+		"NOT_CONNECTED": "Nie połączono",
+		"PLAN_LABEL": "Obecny plan",
+		"FREE": "Bezpłatnie na licencji AGPL",
+		"PLAN_EXPIRED": "{plan} (wygasł)",
+		"MEMBERS_LABEL": "Członkowie",
+		"MEMBERS": "{members, plural, one {# osoba} few {# osoby} many {# osób} other {# osoby}}",
+		"MEMBERS_COVERED": "{members, plural, one {# osoba} few {# osoby} many {# osób} other {# osoby}}, licencja obejmuje {covered, number}",
+		"MEMBERS_COUNTED": "Aktywne osoby: {employees, number} · Aktywni agenci: {agents, number}",
+		"ADD_MEMBERS": "Dodaj osoby",
+		"SEE_LICENCES": "Zobacz licencje",
+		"ADDRESS_HINT": "Skopiuj adres i otwórz go w przeglądarce",
+		"COPY_ADDRESS": "Kopiuj adres",
+		"ADDRESS_COPIED": "Skopiowano adres",
+		"ADDRESS_NOT_COPIED": "Nie udało się skopiować adresu. Zaznacz go i skopiuj ręcznie.",
+		"NOTICE_OVER": "Masz {members, plural, one {# osobę} few {# osoby} many {# osób} other {# osoby}}. Twoja licencja obejmuje {covered, number}. Dodaj {extra, plural, one {# osobę} few {# osoby} many {# osób} other {# osoby}}: {price} za osobę miesięcznie.",
+		"NOTICE_NO_LICENCE": "Masz {members, plural, one {# osobę} few {# osoby} many {# osób} other {# osoby}}. Bezpłatnie na licencji AGPL. Używasz w firmie? Licencja obejmuje {covered, plural, one {# osobę} few {# osoby} many {# osób} other {# osoby}}, a każda kolejna osoba kosztuje {price} miesięcznie."
+	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "Tylko do odczytu",
 		"READ_ONLY": "Raport tylko do odczytu udostępniony z {app}. Dane na {time}.",

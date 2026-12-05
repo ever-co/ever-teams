@@ -8543,6 +8543,28 @@
 		"SAVE_FAILED_DESCRIPTION": "Je profiel is niet gewijzigd. Controleer je verbinding en probeer het opnieuw.",
 		"TRY_AGAIN": "Opnieuw proberen"
 	},
+	"licence": {
+		"SECTION": "Licentie",
+		"OPTIONAL": "Een licentie is optioneel. Alle functies werken ook zonder, voor elk aantal leden.",
+		"CONNECTION_LABEL": "Verbinding met Ever Platform",
+		"CONNECTED": "Verbonden",
+		"NOT_CONNECTED": "Niet verbonden",
+		"PLAN_LABEL": "Huidig abonnement",
+		"FREE": "Gratis onder AGPL",
+		"PLAN_EXPIRED": "{plan} (verlopen)",
+		"MEMBERS_LABEL": "Leden",
+		"MEMBERS": "{members, plural, one {# lid} other {# leden}}",
+		"MEMBERS_COVERED": "{members, plural, one {# lid} other {# leden}}, de licentie dekt er {covered, number}",
+		"MEMBERS_COUNTED": "Actieve personen: {employees, number} · Actieve agents: {agents, number}",
+		"ADD_MEMBERS": "Leden toevoegen",
+		"SEE_LICENCES": "Licenties bekijken",
+		"ADDRESS_HINT": "Kopieer het adres en open het in je browser",
+		"COPY_ADDRESS": "Adres kopiëren",
+		"ADDRESS_COPIED": "Adres gekopieerd",
+		"ADDRESS_NOT_COPIED": "Het adres kon niet worden gekopieerd. Selecteer het en kopieer het zelf.",
+		"NOTICE_OVER": "Je hebt {members, plural, one {# lid} other {# leden}}. Je licentie dekt er {covered, number}. Voeg {extra, plural, one {# lid} other {# leden}} toe: {price} per lid per maand.",
+		"NOTICE_NO_LICENCE": "Je hebt {members, plural, one {# lid} other {# leden}}. Gratis onder AGPL. Gebruik je het voor je bedrijf? Een licentie dekt {covered, plural, one {# lid} other {# leden}}, daarna {price} per extra lid per maand."
+	},
 	"sharedReport": {
 		"READ_ONLY_BADGE": "Alleen lezen",
 		"READ_ONLY": "Een alleen-lezen rapport gedeeld vanuit {app}. Cijfers van {time}.",
