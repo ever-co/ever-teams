@@ -11,6 +11,7 @@ import { isOwnTrackingOffState, isTrackingEnabledState } from '@/core/stores/tim
 import { pathCarriesItsOwnTimer } from './timer-paths';
 import GlobalHeader from './global-header';
 import { DemoBanner } from './demo-banner';
+import { LicenceMembersNotice } from './licence-members-notice';
 import { PageContentScroller } from './page-content-scroller';
 import { TimeZoneNotice } from './time-zone-notice';
 import { TabOrganizationNotice } from './tab-organization-notice';
@@ -44,7 +45,7 @@ type PageLayoutProps = PropsWithChildren<{
 /** The header height under which a page that carries its own timer still shows the compact one. */
 const SHORT_HEADER_HEIGHT = 100;
 
-/** Two notices of the header stack with a gap; one alone sits as before. */
+/** The notices of the header stack with a gap; one alone sits as before. */
 const STACKED_NOTICE = '[&:not(:first-child)]:mt-2';
 
 /**
@@ -114,11 +115,13 @@ export function PageLayout({
 	const showsTimeZoneNotice = !publicTeam && !notFound;
 	let timeZoneNotice: ReactNode = null;
 	if (showsTimeZoneNotice) {
-		// Siblings, so that the header's notice box stays empty, and hidden, while neither has anything to say
+		// Siblings, so that the header's notice box stays empty, and hidden, while none has anything to say
 		timeZoneNotice = (
 			<>
 				<TabOrganizationNotice className={STACKED_NOTICE} />
 				<TimeZoneNotice className={STACKED_NOTICE} />
+				{/* Last and quiet: a suggestion to the workspace's administrators, never a condition of anything */}
+				<LicenceMembersNotice className={STACKED_NOTICE} />
 			</>
 		);
 	}

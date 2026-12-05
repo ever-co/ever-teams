@@ -41,6 +41,8 @@ jest.mock('./time-zone-notice', () => ({
 jest.mock('./tab-organization-notice', () => ({
 	TabOrganizationNotice: () => null
 }));
+// Says nothing unless a self-hosted workspace's administrator has a suggestion (licence-members-notice.test.tsx)
+jest.mock('./licence-members-notice', () => ({ LicenceMembersNotice: () => null }));
 
 beforeEach(() => {
 	mockSetActiveTimer.mockReset();
