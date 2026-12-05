@@ -1705,3 +1705,53 @@ test('pasting a two-line document title saves one line and preserves the page bo
 	await expect(editableEditor(page).getByText(TEXT.paragraph, { exact: true })).toBeVisible();
 	expect(writes).toEqual([{ url: docUrl, body: expectedBody }]);
 });
+
+test('downloading Markdown recovers a document edit after its save is refused', async ({ page, fixture }) => {
+	const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	const saveUrl = documentUrl + '/content';
+	const paragraph = TEXT.paragraph + ' Bring the prototype.';
+	const saveStatuses: number[] = [];
+	page.on('response', (resp) => {
+		if (resp.url() === saveUrl && resp.request().method() === 'PUT') saveStatuses.push(resp.status());
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === saveUrl,
+		(route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			return route.fulfill({
+				status: 500,
+				headers: CORS_HEADERS,
+				json: { statusCode: 500, message: 'Save temporarily unavailable' }
+			});
+		}
+	);
+	await openDocsPage(page, fixture, { canWrite: true });
+	const editor = editableEditor(page);
+	await editor.getByText(TEXT.paragraph, { exact: true }).click();
+	await page.keyboard.press('End');
+	const [refused] = await Promise.all([
+		page.waitForResponse((resp) => resp.url() === saveUrl && resp.request().method() === 'PUT'),
+		page.keyboard.insertText(' Bring the prototype.')
+	]);
+	expect(refused.status()).toBe(500);
+	expect(refused.request().postDataJSON()).toMatchObject({
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		contentHtml: expect.stringContaining(paragraph)
+	});
+	await expect(page.getByText(EN_DOCS.SAVE_ERROR, { exact: true })).toBeVisible();
+	await expect(editor.getByText(paragraph, { exact: true })).toBeVisible();
+	await page.getByRole('button', { name: EN_DOCS.PAGE_MENU, exact: true }).click();
+	const [file] = await Promise.all([
+		page.waitForEvent('download'),
+		page.getByRole('menuitem', { name: EN_DOCS.EXPORT_MARKDOWN, exact: true }).click()
+	]);
+	expect(file.suggestedFilename()).toBe(PAGE_NAME + '.md');
+	expect(new URL(file.url()).protocol).toBe('blob:');
+	const path = await file.path();
+	if (!path) throw new Error('The Markdown download has no local file');
+	const expected = ['# ' + PAGE_NAME, '', '## ' + TEXT.heading, '', paragraph, ''].join('\n');
+	expect(readFileSync(path)).toEqual(Buffer.from(expected, 'utf8'));
+	expect(saveStatuses.length).toBeGreaterThan(0);
+	expect(saveStatuses.every((status) => status === 500)).toBe(true);
+});
