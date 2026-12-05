@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '../../fixtures';
-import { overrideRuntimeEnv } from '../../helpers';
+import { overrideRuntimeEnv, stubNextAuthSession } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
 
 async function serveShortcutPreferences(page: Page, initial: Record<string, string> = {}) {
@@ -444,4 +444,89 @@ test('rebinding Next task extends the selection with the new key after reload', 
 	await expect(second.getByRole('checkbox')).toBeChecked();
 	await expect(third.getByRole('checkbox')).not.toBeChecked();
 	expect(writes).toEqual([{ keyboard: { bindings: { listDown: 'b' } } }]);
+});
+
+test('a copied issue link opens the focused team task in a new tab', async ({ app, page, fixture, context }) => {
+	const targetId = 'f2a0a000-0000-4000-8000-000000000338';
+	const targetTitle = 'Prepare the supplier review';
+	const expected = { id: targetId, title: targetTitle, number: 338 };
+	const detail = MOCK_ORIGIN + '/api/tasks/' + targetId;
+	const writes: string[] = [];
+	context.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_ORIGIN &&
+			/^\/api\/tasks(?:\/|$)/.test(url.pathname) &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+		) {
+			writes.push(request.method() + ' ' + url.pathname);
+		}
+	});
+	await context.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/tasks/team',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const list = await response.json();
+			const original = list.items.find((item: { id: string }) => item.id === fixture.ids.task);
+			if (!original) throw new Error('Loopback team task missing');
+			const items = [...list.items, { ...original, ...expected }];
+			return route.fulfill({ response, json: { ...list, items, total: items.length } });
+		}
+	);
+	await context.route(
+		(url) => url.origin + url.pathname === detail,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			return route.fulfill({ response, json: { ...(await response.json()), ...expected } });
+		}
+	);
+
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await app('/team/tasks', { scenario: { manager: false } });
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	await expect(grid.locator(`[data-task-id="${fixture.ids.task}"]`)).toContainText(fixture.names.task);
+	const row = grid.locator(`[role=row][data-task-id="${targetId}"]`);
+	await expect(row).toContainText(targetTitle);
+	await context.grantPermissions(['clipboard-write', 'clipboard-read'], { origin: APP_ORIGIN });
+	await page.evaluate(() => navigator.clipboard.writeText('Before copying the issue link'));
+	await row.focus();
+	await expect(row).toBeFocused();
+	await row.press('Shift+F10');
+	const menu = page.getByRole('menu');
+	const copy = menu.getByRole('menuitem', { name: 'Copy issue link', exact: true });
+	await expect(copy).toBeVisible();
+	await page.keyboard.press('Home');
+	const count = await menu.getByRole('menuitem').count();
+	for (let i = 0; i < count; i++) {
+		if (await copy.evaluate((item) => document.activeElement === item)) break;
+		await page.keyboard.press('ArrowDown');
+	}
+	await expect(copy).toBeFocused();
+	await page.keyboard.press('Enter');
+	await expect(menu).toBeHidden();
+	const expectedLink = APP_ORIGIN + '/task/' + targetId;
+	await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expectedLink);
+	const copied = await page.evaluate(() => navigator.clipboard.readText());
+	const reader = await context.newPage();
+	try {
+		await stubNextAuthSession(reader);
+		const read = reader.waitForResponse(
+			(resp) =>
+				resp.frame() === reader.mainFrame() &&
+				resp.request().method() === 'GET' &&
+				resp.url().split('?')[0] === detail
+		);
+		await reader.goto(copied, { waitUntil: 'domcontentloaded' });
+		const response = await read;
+		expect(response.status()).toBe(200);
+		expect(await response.json()).toMatchObject(expected);
+		await expect(reader.getByRole('heading', { name: targetTitle, level: 1, exact: true })).toBeVisible();
+		await expect(reader).toHaveURL(expectedLink);
+		await expect(page).toHaveURL(APP_ORIGIN + '/team/tasks');
+		expect(writes).toEqual([]);
+	} finally {
+		await reader.close();
+	}
 });
