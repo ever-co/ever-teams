@@ -2648,3 +2648,90 @@ test('canceling then saving a task comment correction keeps the existing reply',
 	await expect(paragraph(reply.comment)).toBeVisible();
 	expect(writes).toEqual(['PUT ' + rootPath]);
 });
+
+test('retrying a task attachment after its link was refused opens the file in a new tab', async ({
+	page,
+	context,
+	fixture
+}) => {
+	const { ids } = fixture;
+	const [pdf, note] = filesServed(ids);
+	await serveTaskDetail(page, ids, { files: [pdf, note] });
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const sourceUrl = page.url();
+	const files = page.getByRole('region', { name: EN.entityFiles.TITLE, exact: true });
+	const noteFile = files.getByTitle(fill(EN.entityFiles.OPEN, { name: NOTE_NAME }), { exact: true });
+	const pdfFile = files.getByTitle(fill(EN.entityFiles.OPEN, { name: FILE_NAME }), { exact: true });
+	const content = 'Review agenda\nConfirm delivery date.';
+	const fileUrl = MOCK_API_ORIGIN + '/fixture-files/agenda.txt';
+	const documents = '/api/plugins/docs/documents/';
+	const lookup = MOCK_API_ORIGIN + documents + note.documentId + '/download';
+	const reads: string[] = [];
+	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (url.origin !== MOCK_API_ORIGIN || !url.pathname.startsWith('/api/plugins/docs/')) return;
+		if (request.method() === 'GET' && url.pathname.startsWith(documents) && url.pathname.endsWith('/download'))
+			reads.push(request.url());
+		if (['PUT', 'POST', 'PATCH', 'DELETE'].includes(request.method()))
+			writes.push(request.method() + ' ' + url.pathname);
+	});
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let refuse = true;
+	await page.route(lookup, async (route) => {
+		if (route.request().method() !== 'GET') return route.fallback();
+		if (refuse) {
+			await held;
+			return route.fulfill({
+				status: 503,
+				headers: CORS_HEADERS,
+				json: { message: 'File address temporarily unavailable' }
+			});
+		}
+		return route.fulfill({ headers: CORS_HEADERS, json: { url: fileUrl } });
+	});
+	await context.route(fileUrl, (route) => route.fulfill({ contentType: 'text/plain; charset=utf-8', body: content }));
+	try {
+		const [blank] = await Promise.all([page.waitForEvent('popup'), noteFile.click()]);
+		expect(blank.url()).toBe('about:blank');
+		const closed = blank.waitForEvent('close');
+		const refused = page.waitForResponse(
+			(response) => response.url() === lookup && response.request().method() === 'GET'
+		);
+		release();
+		expect((await refused).status()).toBe(503);
+		await closed;
+		await expect(
+			page.locator('[data-sonner-toast]').getByText(EN.entityFiles.OPEN_FAILED, { exact: true })
+		).toBeVisible();
+		await expect(page).toHaveURL(sourceUrl);
+		await expect(pdfFile).toBeVisible();
+		await expect(noteFile).toBeVisible();
+	} finally {
+		release();
+	}
+
+	refuse = false;
+	const [opened, reply, file] = await Promise.all([
+		page.waitForEvent('popup'),
+		page.waitForResponse((response) => response.url() === lookup && response.request().method() === 'GET'),
+		context.waitForEvent(
+			'response',
+			(response) => response.url() === fileUrl && response.request().isNavigationRequest()
+		),
+		noteFile.click()
+	]);
+	expect(reply.status()).toBe(200);
+	expect(await reply.json()).toEqual({ url: fileUrl });
+	expect(file.status()).toBe(200);
+	expect(await file.body()).toEqual(Buffer.from(content));
+	await expect(opened).toHaveURL(fileUrl);
+	await expect(opened.locator('pre')).toHaveText(content);
+	await expect(page).toHaveURL(sourceUrl);
+	await expect(pdfFile).toBeVisible();
+	expect(reads).toEqual([lookup, lookup]);
+	expect(writes).toEqual([]);
+});
