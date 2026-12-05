@@ -2080,3 +2080,89 @@ test.describe('team dashboard on a phone', () => {
 		);
 	});
 });
+
+test('changing the dashboard period ranks in-progress tasks by time worked in that period', async ({
+	page,
+	fixture
+}) => {
+	const { employee, inProgressStatus, teamA } = fixture.ids;
+	const clock = clockOf();
+	const task = (id: string, title: string) => taskOf(fixture, id, title, inProgressStatus, true, [employee]);
+	const design = task(fixture.ids.task, 'Design review');
+	const release = task('71717171-1111-4111-8111-111111111364', 'Release checklist');
+	const waiting = task('71717171-2222-4222-8222-222222222364', 'Awaiting feedback');
+	const tasks = [design, release, waiting];
+	const time = (which: typeof design, day: string, seconds: number): ServedRow => ({
+		day,
+		member: 'employee',
+		project: null,
+		seconds,
+		activity: 70,
+		taskId: which.id,
+		taskTitle: which.title
+	});
+	const current = [time(design, dayKey(0), 7200), time(release, dayKey(0), 3600)];
+	const previous = [time(design, dayKey(8), 900), time(release, dayKey(8), 10800)];
+	await serveReport(page, fixture);
+	await answer(page, TASKS, { items: tasks, total: tasks.length });
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === DAILY,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const params = new URL(route.request().url()).searchParams;
+			const from = Date.parse(params.get('startDate') ?? '');
+			const to = Date.parse(params.get('endDate') ?? '');
+			const rows = [...current, ...previous].filter((row) => {
+				const noon = Date.parse(row.day + 'T12:00:00');
+				return from <= noon && noon <= to;
+			});
+			return route.fulfill({ headers: CORS_HEADERS, json: dailyReportOf(rows, fixture) });
+		}
+	);
+	const read = (start: string, end: string) =>
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			const p = url.searchParams;
+			return (
+				response.request().method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === DAILY &&
+				p.get('tenantId') === fixture.ids.tenantA &&
+				p.get('organizationId') === fixture.ids.organizationA &&
+				p.get('startDate') === start &&
+				p.get('endDate') === end
+			);
+		});
+	const [initial] = await Promise.all([
+		read(clock.dailyFrom, clock.dailyTo),
+		signInAndVisit(page, fixture, pagePathOf(teamA))
+	]);
+	expect(initial.status()).toBe(200);
+	expect(await initial.json()).toEqual(dailyReportOf(current, fixture));
+	const status = card(page, T.cards.TASKS_BY_STATUS);
+	const order = () =>
+		status.locator('a[href^="/task/"]').evaluateAll((links) => links.map((link) => link.getAttribute('href')));
+	const check = async (first: typeof design, firstTime: string, second: typeof design, secondTime: string) => {
+		await expect.poll(order).toEqual(['/task/' + first.id, '/task/' + second.id]);
+		for (const [item, duration] of [
+			[first, firstTime],
+			[second, secondTime]
+		] as const) {
+			const link = status.locator('a[href="/task/' + item.id + '"]');
+			await expect(link).toContainText(item.title);
+			await expect(
+				status.getByRole('listitem').filter({ has: page.locator('a[href="/task/' + item.id + '"]') })
+			).toContainText(duration);
+		}
+	};
+	await check(design, '2h 0m', release, '1h 0m');
+	const [prior] = await Promise.all([
+		read(clock.prev7From, clock.prev7To),
+		periodGroup(page).getByRole('button', { name: EN.dashboard.period.PREVIOUS, exact: true }).click()
+	]);
+	expect(prior.status()).toBe(200);
+	expect(await prior.json()).toEqual(dailyReportOf(previous, fixture));
+	await check(release, '3h 0m', design, '0h 15m');
+	await periodGroup(page).getByRole('button', { name: EN.dashboard.period.NEXT, exact: true }).click();
+	await check(design, '2h 0m', release, '1h 0m');
+});
