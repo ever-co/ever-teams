@@ -2363,3 +2363,53 @@ test('paging between project calendar tasks stays within the project and returns
 	await expect(calendar.getByText(TASK_OPEN, { exact: true })).toBeVisible();
 	expect(opened).not.toContain(String(other.id));
 });
+
+test('moving a project start past its target moves the target one calendar month', async ({ page, fixture }) => {
+	const { ids, names } = fixture;
+	const harness = await serveProject(page, ids, names, {});
+	Object.assign(harness.project(), { startDate: '2026-12-01T12:00:00.000Z', endDate: '2026-12-09T12:00:00.000Z' });
+	await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+	await settle(page);
+	await page.clock.setFixedTime(new Date('2026-12-10T12:00:00.000Z'));
+	const [startDate, endDate] = await page.evaluate(() =>
+		[new Date(2026, 11, 10), new Date(2027, 0, 10)].map((date) => date.toISOString())
+	);
+	const dialog = dialogOf(page);
+	const start = dialog.getByRole('button', { name: C.START_DATE, exact: true });
+	const end = dialog.getByRole('button', { name: C.END_DATE, exact: true });
+	await headerEditButton(page).first().click();
+	await expect(start).toHaveText('Dec 1');
+	await expect(end).toHaveText('Dec 9');
+	await start.click();
+	await page.getByRole('button', { name: C.TODAY + ' Dec 10', exact: true }).click();
+	await expect(start).toHaveText('Dec 10');
+	await expect(end).toHaveText('Jan 10, 2027');
+	const path = PROJECT_PATH(ids.project);
+	const endpoint = (url: string) => {
+		const u = new URL(url);
+		return u.origin === MOCK_API_ORIGIN && u.pathname === path;
+	};
+	const saved = page.waitForResponse((resp) => resp.request().method() === 'PUT' && endpoint(resp.url()));
+	await dialog.getByRole('button', { name: C.SAVE_CHANGES, exact: true }).click();
+	const response = await saved;
+	expect(response.status()).toBe(200);
+	const dates = { startDate, endDate, organizationId: ids.organizationA, tenantId: ids.tenantA };
+	expect(response.request().postDataJSON()).toMatchObject(dates);
+	expect(await response.json()).toMatchObject({ ...dates, id: ids.project });
+	await expect(dialog).toHaveCount(0);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && endpoint(req.url())
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	expect(await read!.json()).toMatchObject({ ...dates, id: ids.project });
+	await headerEditButton(page).first().click();
+	await expect(start).toHaveText('Dec 10');
+	await expect(end).toHaveText('Jan 10, 2027');
+	expect(harness.writesAfter(0)).toEqual(['PUT ' + path]);
+});
