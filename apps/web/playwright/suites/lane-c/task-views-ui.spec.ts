@@ -10,6 +10,8 @@ import {
 	mockReset,
 	overrideRuntimeEnv,
 	signInAndVisit,
+	signInWithFixture,
+	stubNextAuthSession,
 	type BootstrapFixture
 } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
@@ -729,7 +731,10 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 	}) => {
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
 		const calls = recordBrowserCalls(page);
-		await signInAndVisit(page, fixture, '/views');
+		// Home also reads the saved views for its sidebar. Enter the index directly to measure this document.
+		await signInWithFixture(page.context(), fixture);
+		await stubNextAuthSession(page);
+		await page.goto(APP_ORIGIN + '/views', { waitUntil: 'domcontentloaded' });
 
 		await expect(heading(page, 1, T.TITLE)).toBeVisible({ timeout: 25_000 });
 		// TASK_BUILT_IN_VIEWS (task-views.ts) → BuiltInViewCard (views-index-parts.tsx:54-75): name + the rule it lists by
@@ -2263,5 +2268,65 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 			['PUT', detailPath]
 		]);
 		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('choosing the second of two identically named views in Command opens its saved board', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const name = 'Field inspections';
+		const list = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000291', name);
+		const board = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000292', name, {
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, layout: 'board' }
+		});
+		const served = await serveTaskViews(page, { views: [list, board] });
+		await signInAndVisit(page, fixture, '/views');
+		await expect(savedRows(page)).toHaveCount(2);
+		await page.getByRole('button', { name: 'Command', exact: true }).click();
+		const search = page.getByPlaceholder('Type a command or search');
+		await search.fill(name);
+		const choices = page
+			.getByRole('group', { name: 'Go to', exact: true })
+			.getByRole('option')
+			.filter({ hasText: name });
+		await expect(choices).toHaveCount(2);
+		// Start at the first matching result, then use the keyboard to choose its same-named neighbor.
+		await choices.nth(0).hover();
+		await expect(choices.nth(0)).toHaveAttribute('aria-selected', 'true');
+		await page.keyboard.press('ArrowDown');
+		await expect(choices.nth(1)).toHaveAttribute('aria-selected', 'true');
+		const [detail] = await Promise.all([
+			page.waitForResponse(
+				(resp) =>
+					resp.request().method() === 'GET' &&
+					resp.url().split('?')[0] === MOCK_API_ORIGIN + served.pathOf(board.id)
+			),
+			page.keyboard.press('Enter')
+		]);
+		expect(detail.status()).toBe(200);
+		expect(decodeURIComponent(new URL(detail.url()).search)).toBe(detailSearch(fixture));
+		expect(await detail.json()).toMatchObject({ id: board.id, name, displayOptions: { layout: 'board' } });
+		await expect(search).toBeHidden();
+		await expect(page).toHaveURL((url) => url.pathname === '/views/' + board.id);
+		await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+		await expect(page.getByRole('tab', { name: EN.common.KANBAN, exact: true })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await expect(page.getByRole('article', { name: fixture.names.task, exact: true })).toBeVisible();
+		await page.getByRole('button', { name: 'Command', exact: true }).click();
+		await search.fill(name);
+		await expect(choices).toHaveCount(2);
+		await choices.nth(0).hover();
+		await expect(choices.nth(0)).toHaveAttribute('aria-selected', 'true');
+		await page.keyboard.press('Enter');
+		await expect(page).toHaveURL((url) => url.pathname === '/views/' + list.id);
+		await expect(page.getByRole('tab', { name: LAYOUT_LIST, exact: true })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await expect(page.getByRole('row').filter({ hasText: fixture.names.task })).toBeVisible();
+		expect(served.calls.filter((call) => call.method !== 'GET')).toEqual([]);
 	});
 });
