@@ -59,7 +59,12 @@ export function useLicenceMembersNotice(): LicenceMembersNoticeReading | null {
 	const dismiss = useCallback(() => {
 		if (!userId || !notice) return;
 		const dismissals = dismissNotice(browserStorage(), userId, notice, Date.now());
-		setDismissedHere((current) => ({ ...current, [userId]: dismissals }));
+		// Added to what this visit already holds: where the browser stores nothing, `dismissals` carries this
+		// kind only, and the other kind dismissed earlier in the visit must stay dismissed
+		setDismissedHere((current: Record<string, LicenceDismissals>) => ({
+			...current,
+			[userId]: { ...current[userId], ...dismissals }
+		}));
 	}, [userId, notice]);
 
 	return useMemo(() => {
