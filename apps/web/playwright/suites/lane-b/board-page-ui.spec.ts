@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { BrowserContext, Locator, Page } from '@playwright/test';
@@ -1016,5 +1016,80 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		expect(Math.abs(shape.spanX - 180)).toBeLessThanOrEqual(5);
 		expect(Math.abs(shape.spanY - 120)).toBeLessThanOrEqual(5);
 		expect(shape.centerDark).toBe(false);
+	});
+
+	test('dropping a saved whiteboard scene opens its drawing for editing', async ({ app, context }, testInfo) => {
+		const traffic = await guardHosts(context);
+		const page = await app('/board');
+		const canvas = page.locator('.excalidraw__canvas.interactive');
+		await expect(canvas).toBeVisible();
+		expect((await canvasPaint(page)).darkBox).toBeNull();
+		const rectangle = {
+			id: 'review-box',
+			type: 'rectangle',
+			x: 120,
+			y: 140,
+			width: 160,
+			height: 90,
+			angle: 0,
+			strokeColor: '#1e1e1e',
+			backgroundColor: 'transparent',
+			fillStyle: 'solid',
+			strokeStyle: 'solid',
+			strokeWidth: 2,
+			roughness: 0,
+			opacity: 100,
+			groupIds: [],
+			frameId: null,
+			roundness: null,
+			seed: 7,
+			version: 1,
+			versionNonce: 9,
+			isDeleted: false,
+			boundElements: null,
+			updated: 1,
+			link: null,
+			locked: false
+		};
+		const scene = testInfo.outputPath('review.excalidraw');
+		writeFileSync(
+			scene,
+			JSON.stringify({
+				type: 'excalidraw',
+				version: 2,
+				source: 'local',
+				elements: [rectangle],
+				appState: { viewBackgroundColor: '#ffffff' },
+				files: {}
+			})
+		);
+		const box = await canvas.boundingBox();
+		if (!box) throw new Error('The board canvas is not visible');
+		const client = await context.newCDPSession(page);
+		try {
+			for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+				await client.send('Input.dispatchDragEvent', {
+					type,
+					x: box.x + box.width / 2,
+					y: box.y + box.height / 2,
+					data: { items: [], files: [scene], dragOperationsMask: 1 }
+				});
+			}
+		} finally {
+			await client.detach();
+		}
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).not.toBeNull();
+		const paint = await canvasPaint(page);
+		if (!paint.darkBox || !paint.pageBox) throw new Error('The imported scene has no painted bounds');
+		const shape = paint.darkBox;
+		expect(Math.abs(shape.width - rectangle.width)).toBeLessThanOrEqual(6);
+		expect(Math.abs(shape.height - rectangle.height)).toBeLessThanOrEqual(6);
+		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await page.mouse.click(paint.pageBox.x + shape.minX + shape.width / 2, paint.pageBox.y + shape.minY + 1);
+		await page.keyboard.press('Delete');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toBeNull();
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(shape);
+		expectAllowedHosts(traffic, 'opening a drawing from disk');
 	});
 });
