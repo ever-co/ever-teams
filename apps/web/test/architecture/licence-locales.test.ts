@@ -1,3 +1,4 @@
+// cspell:ignore Adicione Gratuito Mitglieder Você cobre empresa licença membre membres membro membros miembros
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createTranslator } from 'next-intl';
