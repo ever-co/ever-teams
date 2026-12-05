@@ -241,6 +241,7 @@ type ServedNotification = {
 
 type InboxScript = {
 	items: ServedItem[];
+	now?: () => Date;
 	/** Answer every `GET /inbox/items/counts` with this status (404 → the bell-only path). */
 	countsRefusal?: number;
 	/** Answer every list read with this status until the field is cleared mid-test. */
@@ -313,7 +314,7 @@ async function serveInbox(page: Page, script: InboxScript): Promise<InboxHarness
 
 			if (path === `${INBOX_API}/items` && method === 'GET') {
 				if (script.listRefusal) return refuse(script.listRefusal);
-				const now = new Date();
+				const now = script.now?.() ?? new Date();
 				const tab = url.searchParams.get('tab') ?? 'all';
 				let items = store.filter((item) => {
 					if (tab === 'archived') return isArchivedItem(item);
@@ -2149,4 +2150,82 @@ test('answering another Inbox question keeps the first reply with its own questi
 		[replyPath(planId), { text: planAnswer }],
 		[replyPath(dateId), { text: dateAnswer }]
 	]);
+});
+
+test('an expired snooze leaves the open Snoozed list and returns only that item to All', async ({ page, fixture }) => {
+	const start = Date.parse('2027-01-15T12:00:00Z');
+	let serverNow = start;
+	const soon = 'snoozed-assignment';
+	const later = 'snoozed-update';
+	const harness = await serveInbox(page, {
+		now: () => new Date(serverNow),
+		items: [
+			notice(soon, {
+				title: 'Review the assignment',
+				recipient: { isRead: true, snoozedUntil: new Date(start + 30_000).toISOString() }
+			}),
+			notice(later, {
+				title: 'Read the project update',
+				recipient: { isRead: true, snoozedUntil: new Date(start + 4 * 3_600_000).toISOString() }
+			})
+		]
+	});
+	await openInbox(page, fixture);
+	const listRead = (tab: string) =>
+		page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.frame() === page.mainFrame() &&
+				request.method() === 'GET' &&
+				url.origin === MOCK_ORIGIN &&
+				url.pathname === INBOX_API + '/items' &&
+				url.searchParams.get('tab') === tab
+			);
+		});
+	const idsFrom = async (request: Awaited<ReturnType<typeof listRead>>) => {
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		return (await response!.json()).items.map((item: { id: string }) => item.id).sort();
+	};
+	await expect(page.getByRole('tab', { name: 'All', exact: true })).toHaveAttribute('aria-selected', 'true');
+	await barButton(page, T.FILTERS.MORE).click();
+	await expect(page.getByRole('menuitem', { name: T.FILTERS.SNOOZED })).toBeVisible();
+	await page.clock.install({ time: new Date(start - 60_000) });
+	const [first] = await Promise.all([
+		listRead('snoozed'),
+		page.getByRole('menuitem', { name: T.FILTERS.SNOOZED }).click()
+	]);
+	expect(await idsFrom(first)).toEqual([soon, later].sort());
+	await expect(rowButton(page, soon)).toBeVisible();
+	await expect(rowButton(page, later)).toBeVisible();
+	await page.clock.pauseAt(new Date(start));
+	const href = page.url();
+	const documentStart = await page.evaluate(() => performance.timeOrigin);
+	const snoozedReads = () =>
+		harness
+			.reads()
+			.filter(
+				(call) =>
+					call.path === INBOX_API + '/items' && new URLSearchParams(call.search).get('tab') === 'snoozed'
+			).length;
+	const readsBeforeExpiry = snoozedReads();
+	serverNow = start + 30_000 - 1;
+	const untilJustBeforeExpiry = serverNow - (await page.evaluate(() => Date.now()));
+	expect(untilJustBeforeExpiry).toBeGreaterThan(0);
+	await page.clock.fastForward(untilJustBeforeExpiry);
+	await expect(rowButton(page, soon)).toBeVisible();
+	expect(snoozedReads()).toBe(readsBeforeExpiry);
+	serverNow = start + 31_000;
+	const [expired] = await Promise.all([listRead('snoozed'), page.clock.fastForward(1_001)]);
+	expect(await idsFrom(expired)).toEqual([later]);
+	await expect(rowButton(page, soon)).toHaveCount(0);
+	await expect(rowButton(page, later)).toBeVisible();
+	await expect(page).toHaveURL(href);
+	expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+	await page.clock.resume();
+	const [all] = await Promise.all([listRead('all'), page.getByRole('tab', { name: 'All', exact: true }).click()]);
+	expect(await idsFrom(all)).toEqual([soon]);
+	await expect(rowButton(page, soon)).toContainText('Review the assignment');
+	await expect(rowButton(page, later)).toHaveCount(0);
+	expect(harness.writes()).toEqual([]);
 });
