@@ -2948,3 +2948,100 @@ test.describe('Work Diary with a profile a day ahead of the browser', () => {
 		await expect(todayButton).toBeDisabled();
 	});
 });
+
+test('adding time from Command on a teammate profile books the time to the signed-in member', async ({
+	page,
+	fixture
+}) => {
+	const store = newStore(fixture);
+	// Retain the task and employee relations used when the diary returns the newly booked entry.
+	store.logs = store.logs.filter(
+		(log) =>
+			log.taskId === fixture.ids.task &&
+			log.employeeId === fixture.ids.employee &&
+			!log.startedAt.startsWith(dayKeyOf(new Date()))
+	);
+	const api = await serveDiaryApi(page, store);
+	const profile = '/profile/' + fixture.ids.teammateUser;
+	await signInAndVisit(page, fixture, profile + '?name=' + encodeURIComponent(fixture.names.teammate), {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+	await expect(page).toHaveURL((url) => url.pathname === profile);
+	await expect(page.getByRole('tab', { name: /^Unassigned/ }).first()).toBeVisible();
+	const afternoon = await page.evaluate(() => new Date().setHours(14, 0, 0, 0));
+	await page.clock.setFixedTime(new Date(afternoon));
+	await page.getByRole('button', { name: 'Command', exact: true }).click();
+	const search = page.getByPlaceholder('Type a command or search');
+	await search.fill('Add time');
+	await page
+		.getByRole('option')
+		.filter({ has: page.getByText('Add time', { exact: true }) })
+		.click();
+	await expect(search).toBeHidden();
+	const dialog = page.getByRole('dialog', { name: 'Add time', exact: true });
+	await dialog.getByRole('textbox', { name: /Duration/ }).fill('0:15');
+	await dialog.getByRole('textbox', { name: /Start time/ }).fill('8:00 AM');
+	await dialog.getByRole('textbox', { name: /End time/ }).fill('8:15 AM');
+	const note = 'Reviewed the team agenda';
+	await dialog.getByRole('textbox', { name: /Description/ }).fill(note);
+	const [created] = await Promise.all([
+		page.waitForResponse(
+			(resp) => resp.request().method() === 'POST' && resp.url().split('?')[0] === MOCK_ORIGIN + LOGS_PATH
+		),
+		dialog.getByRole('button', { name: 'Add time', exact: true }).click()
+	]);
+	expect(created.status()).toBe(201);
+	const body = created.request().postDataJSON();
+	expect(body).toMatchObject({
+		employeeId: fixture.ids.employee,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		organizationTeamId: fixture.ids.teamA,
+		taskId: fixture.ids.task,
+		description: note,
+		logType: 'MANUAL',
+		source: 'BROWSER'
+	});
+	expect(Date.parse(body.stoppedAt) - Date.parse(body.startedAt)).toBe(900_000);
+	const result = await created.json();
+	expect(result).toMatchObject({
+		id: expect.any(String),
+		employeeId: fixture.ids.employee,
+		taskId: fixture.ids.task,
+		description: note,
+		duration: 900
+	});
+	expect(api.served()).toContainEqual(
+		expect.objectContaining({
+			method: 'GET',
+			path: LOGS_PATH + '/conflict',
+			params: expect.objectContaining({
+				employeeId: fixture.ids.employee,
+				organizationId: fixture.ids.organizationA,
+				startDate: body.startedAt,
+				endDate: body.stoppedAt
+			})
+		})
+	);
+	await expect(dialog).toBeHidden();
+	await expect(page).toHaveURL((url) => url.pathname === profile);
+	const read = page.waitForResponse(
+		(resp) =>
+			new URL(page.url()).pathname === DIARY_PATH &&
+			resp.request().method() === 'GET' &&
+			resp.url().split('?')[0] === MOCK_ORIGIN + LOGS_PATH &&
+			new URL(resp.url()).searchParams.has('startDate')
+	);
+	await page.goto(new URL(DIARY_PATH + '?date=' + dayKeyOf(new Date(body.startedAt)), page.url()).href, {
+		waitUntil: 'domcontentloaded'
+	});
+	const response = await read;
+	expect(response.status()).toBe(200);
+	const logs = await response.json();
+	expect(logs).toContainEqual(
+		expect.objectContaining({ id: result.id, employeeId: fixture.ids.employee, description: note, duration: 900 })
+	);
+	const task = tasksRegionOf(page).getByRole('listitem').filter({ hasText: fixture.names.task });
+	await expect(task).toContainText(durationOf(900));
+	expect(api.served().filter((call) => call.method === 'POST' && call.path === LOGS_PATH)).toHaveLength(1);
+});
