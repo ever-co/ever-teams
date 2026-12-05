@@ -15,11 +15,20 @@ export const CLOUD_LICENCE_ANSWER = Object.freeze({ selfHosted: false, state: 'c
 
 /**
  * Whether Ever operates this deployment, for the one purpose of never showing a licence suggestion there
- * (Ever's cloud bills its own seats). True when any holds:
+ * (Ever's cloud bills its own seats). True only on evidence a self-hosted installation cannot have by
+ * default:
  *
  * 1. the operator declared it: `EVER_INSTALL_SOURCE=cloud`;
- * 2. the Gauzy API this app is paired with is on one of Ever's domains (the hosted API);
- * 3. this app answers on one of Ever's domains: `NEXT_PUBLIC_WEB_APP_URL`, or the request's own host.
+ * 2. the Gauzy API this route would ask is on one of Ever's domains. This is not a default taken for proof:
+ *    it is the address the request would really be sent to (`gauzyPassThrough` reads the same setting), so
+ *    the workspace itself lives on Ever's cloud, and asking would only be one more call to an Ever host;
+ * 3. the request itself arrived on one of Ever's domains: its host, or the host a proxy forwards.
+ *
+ * `NEXT_PUBLIC_WEB_APP_URL` is deliberately NOT read: `docker-compose.yml` and the samples default it to
+ * Ever's hosted app, so an installation started as documented would be taken for the cloud and its
+ * administrators would never see anything. Nor is any other setting that only describes the app (its link,
+ * its branding). In every other case the Gauzy API is asked: it answers `state: 'cloud'` itself where Ever
+ * operates it, and the browser remembers that answer for an hour.
  *
  * It only ever hides the suggestions, and no self-hosted installation can be reached on these domains.
  */
@@ -31,13 +40,9 @@ export function isEverOperatedDeployment(req: Request, env: Env = process.env as
 	} catch {
 		requestHost = null;
 	}
-	return [
-		readPairedApiUrl(env),
-		env.NEXT_PUBLIC_WEB_APP_URL,
-		req.headers.get('x-forwarded-host'),
-		req.headers.get('host'),
-		requestHost
-	].some((value) => namesEverOperatedHost(value));
+	return [readPairedApiUrl(env), req.headers.get('x-forwarded-host'), req.headers.get('host'), requestHost].some(
+		(value) => namesEverOperatedHost(value)
+	);
 }
 
 /**

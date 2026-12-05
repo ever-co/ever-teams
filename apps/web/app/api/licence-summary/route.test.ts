@@ -213,13 +213,11 @@ describe('on a deployment Ever operates', () => {
 	});
 
 	it.each([
-		['its configured address', () => (process.env.NEXT_PUBLIC_WEB_APP_URL = 'https://app.ever.team'), request()],
-		['the request host', () => undefined, request('app.ever.team')],
-		['the forwarded host', () => undefined, request('10.0.0.7', { 'x-forwarded-host': 'demo.ever.team' })]
-	])('answers cloud and asks nobody when the app answers on an Ever domain (%s)', async (_name, arrange, req) => {
-		arrange();
-
-		expect(await (await GET(req)).json()).toEqual(CLOUD);
+		['the request host', () => request('app.ever.team')],
+		['the Host header, with a port', () => request('10.0.0.7', { host: 'app.ever.team:8443' })],
+		['the forwarded host', () => request('10.0.0.7', { 'x-forwarded-host': 'demo.ever.team' })]
+	])('answers cloud and asks nobody when the request arrives on an Ever domain (%s)', async (_name, req) => {
+		expect(await (await GET(req())).json()).toEqual(CLOUD);
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
@@ -228,6 +226,62 @@ describe('on a deployment Ever operates', () => {
 		mockSession = { token: null, tenant: null };
 
 		expect((await GET(request())).status).toBe(401);
+	});
+});
+
+describe('on a self-hosted deployment started as documented', () => {
+	/**
+	 * What `docker compose up` gives the web app with no `.env` (`docker-compose.yml`): its own Gauzy API, and
+	 * settings that describe the app with the addresses of Ever's hosted one. None of them says who runs it.
+	 */
+	const COMPOSE_DEFAULTS = {
+		GAUZY_API_SERVER_URL: 'http://api:3000',
+		NEXT_PUBLIC_GAUZY_API_SERVER_URL: 'http://localhost:3000',
+		NEXT_PUBLIC_WEB_APP_URL: 'https://app.ever.team/',
+		APP_LINK: 'https://app.ever.team',
+		COMPANY_LINK: 'https://ever.co',
+		TERMS_LINK: 'https://ever.team/tos',
+		PRIVACY_POLICY_LINK: 'https://ever.team/privacy',
+		NEXT_PUBLIC_DEMO: 'false',
+		EVER_INSTALL_SOURCE: ''
+	};
+
+	it.each([['localhost:3030'], ['teams.example.test'], ['192.168.1.20:3030']])(
+		'asks its own Gauzy API and answers the summary (reached on %s)',
+		async (host) => {
+			Object.assign(process.env, COMPOSE_DEFAULTS);
+
+			const answer = await GET(request(host));
+
+			expect(answer.status).toBe(200);
+			expect((await answer.json()).state).toBe('over');
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			expect(fetchMock.mock.calls[0][0]).toBe('http://api:3000/api/ever-connect/licence-summary');
+		}
+	);
+
+	it('does not take the configured address of the app for proof: its default is the hosted app', async () => {
+		process.env.NEXT_PUBLIC_WEB_APP_URL = 'https://app.ever.team';
+
+		const answer = await GET(request());
+
+		expect((await answer.json()).state).toBe('over');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('takes the declared source for what it says: only "cloud" is the cloud', async () => {
+		process.env.EVER_INSTALL_SOURCE = 'self-hosted';
+
+		expect((await (await GET(request())).json()).state).toBe('over');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it('lets its own Gauzy API say "cloud": that answer is handed on, not guessed', async () => {
+		Object.assign(process.env, COMPOSE_DEFAULTS);
+		gauzyAnswers(() => json({ selfHosted: false, state: 'cloud' }));
+
+		expect(await (await GET(request('localhost:3030'))).json()).toEqual({ selfHosted: false, state: 'cloud' });
+		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 });
 
