@@ -7,6 +7,7 @@ import type { Locator, Page, Route } from '@playwright/test';
 import { expect, test } from '../../fixtures';
 import { APP_ORIGIN, signInAndVisit, type BootstrapFixture } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
+import { reloadAndReadTimerStatus } from '../../timer-status';
 
 /**
  * What a person does with the **Kanban card menu** and the **filter menu's submenus** on `/kanban`
@@ -1653,4 +1654,110 @@ test('adding an issue type recovers the empty epic filter and preserves the othe
 		.toEqual(sorted([tasks.teammateCard.id, tasks.sized.id, tasks.underEpic.id, tasks.bugInReview.id]));
 	expect(api.writes()).toEqual([]);
 	expect(consoleFindings(shield)).toEqual([]);
+});
+
+test('unassigning another board card keeps the original timer running', async ({ page, fixture }) => {
+	const { ids, names } = fixture;
+	const { script, tasks } = boardScript(fixture);
+	const active = { ...tasks.bugInReview, id: ids.task, title: names.task };
+	const other = tasks.mine;
+	script.tasks = [active, other];
+	const api = await serveBoard(page, script);
+	const startedAt = new Date(Date.now() - 15 * 60_000).toISOString();
+	const logId = 'c0d0a700-b133-4000-8000-000000000331';
+	const expectedRun = { running: true, lastLog: { id: logId, taskId: active.id, startedAt } };
+	const statusUrl = MOCK_API_ORIGIN + '/api/timesheet/timer/status';
+	const timerWrites: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method()) &&
+			(url.pathname.startsWith('/api/timesheet/timer/') || url.pathname.endsWith('/active-task'))
+		) {
+			timerWrites.push(request.method() + ' ' + url.pathname);
+		}
+	});
+	const [initial] = await Promise.all([
+		page
+			.waitForEvent(
+				'framenavigated',
+				(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname === KANBAN_PATH
+			)
+			.then(() =>
+				page.waitForRequest(
+					(request) =>
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						request.url().split('?')[0] === statusUrl
+				)
+			),
+		signInAndVisit(page, fixture, KANBAN_PATH, {
+			scenario: { timerRunning: true, timerLogId: logId, timerStartedAt: startedAt }
+		})
+	]);
+	const boardStatus = await initial.response();
+	expect(boardStatus?.status()).toBe(200);
+	expect(await boardStatus!.json()).toMatchObject(expectedRun);
+	const stop = page
+		.getByRole('navigation')
+		.filter({ has: page.getByRole('button', { name: 'Add timer notes', exact: true }) })
+		.getByRole('button', { name: 'Stop timer', exact: true });
+	await expect(stop).toBeEnabled();
+	const initials = initialsOf(names.user);
+	await expect(cardOf(page, active.id)).toContainText(initials);
+	await expect(cardOf(page, other.id)).toContainText(initials);
+	await openCardMenu(page, other.id);
+	const putUrl = MOCK_API_ORIGIN + TASKS_ROUTE + '/' + other.id;
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(response) => response.request().method() === 'PUT' && response.url().split('?')[0] === putUrl
+		),
+		page.getByRole('menuitem', { name: C.UNASSIGN_TASK_FROM_ME, exact: true }).click()
+	]);
+	expect(saved.status()).toBe(200);
+	expect(saved.request().postDataJSON()).toMatchObject({
+		members: [],
+		organizationId: ids.organizationA,
+		tenantId: ids.tenantA
+	});
+	expect(await saved.json()).toMatchObject({ id: other.id, members: [] });
+	await expect(cardOf(page, other.id)).not.toContainText(initials);
+	await expect(cardOf(page, active.id)).toContainText(initials);
+	await expect(stop).toBeEnabled();
+	const [list, running] = await Promise.all([
+		page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === TEAM_TASKS_ROUTE
+					);
+				})
+			),
+		reloadAndReadTimerStatus(page)
+	]);
+	expect(running).toMatchObject(expectedRun);
+	const fresh = await list.response();
+	expect(fresh?.status()).toBe(200);
+	expect((await fresh!.json()).items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: other.id, members: [] }),
+			expect.objectContaining({ id: active.id, members: [expect.objectContaining({ id: ids.employee })] })
+		])
+	);
+	await expect(cardOf(page, other.id)).toContainText(other.title);
+	await expect(cardOf(page, other.id)).not.toContainText(initials);
+	await expect(cardOf(page, active.id)).toContainText(initials);
+	await page.goto(APP_ORIGIN + '/', { waitUntil: 'domcontentloaded' });
+	await expect(page.getByRole('textbox', { name: 'What are you working on?' })).toHaveValue(names.task);
+	await expect(
+		page.locator('[data-timer-surface]:visible').getByRole('button', { name: 'Stop timer', exact: true })
+	).toBeEnabled();
+	expect(api.writes().map(({ method, path }) => [method, path])).toEqual([['PUT', TASKS_ROUTE + '/' + other.id]]);
+	expect(timerWrites).toEqual([]);
 });
