@@ -1889,3 +1889,119 @@ test('a changed priority name survives the earlier duplicate refusal and saves a
 		)
 	);
 });
+
+test('creating an Epic from Home saves the explicitly chosen issue type', async ({ page, fixture }) => {
+	const rows = [
+		{ ...ISSUE_TYPE_ROWS[0], name: 'Bug', isDefault: false },
+		{ ...ISSUE_TYPE_ROWS[1], name: 'Story', isDefault: true },
+		{ ...ISSUE_TYPE_ROWS[2], name: 'Epic', isDefault: false }
+	];
+	await serveTaskPropertyList(page, KINDS.issueType, fixture, servedRows(fixture, rows));
+	const title = 'Plan the autumn release';
+	const id = 'b2460000-0000-4000-8000-000000000001';
+	const tasksUrl = MOCK_ORIGIN + '/api/tasks';
+	const listPath = (url: URL) =>
+		url.origin === MOCK_ORIGIN && (url.pathname === '/api/tasks' || url.pathname === '/api/tasks/team');
+	let base: Record<string, unknown> | undefined;
+	type TaskInput = {
+		title: string;
+		issueType: string;
+		teams: Array<{ id: string }>;
+		tenantId: string;
+		organizationId: string;
+	};
+	let saved: { input: TaskInput; row: Record<string, unknown> } | undefined;
+	const posts: TaskInput[] = [];
+	await page.route(listPath, async (route) => {
+		const req = route.request();
+		if (req.method() === 'GET') {
+			const response = await route.fetch();
+			const data = (await response.json()) as { items: Array<Record<string, unknown>>; total: number };
+			base = data.items.find((row) => row.id === fixture.ids.task) ?? base;
+			const query = new URL(req.url()).searchParams;
+			if (
+				!saved ||
+				saved.input.tenantId !== query.get('where[tenantId]') ||
+				saved.input.organizationId !== query.get('where[organizationId]') ||
+				!saved.input.teams.some((team) => team.id === query.get('where[teams][0]'))
+			)
+				return route.fulfill({ response });
+			return route.fulfill({
+				response,
+				json: { ...data, items: [...data.items, saved.row], total: data.total + 1 }
+			});
+		}
+		if (req.method() !== 'POST' || req.url() !== tasksUrl) return route.fallback();
+		if (!base) throw new Error('Home has not read its starting task');
+		const body = req.postDataJSON() as TaskInput;
+		posts.push(body);
+		saved = {
+			input: body,
+			row: {
+				...base,
+				id,
+				title: body.title,
+				issueType: body.issueType,
+				tenantId: body.tenantId,
+				organizationId: body.organizationId
+			}
+		};
+		return route.fulfill({ status: 201, headers: CORS_HEADERS, json: saved.row });
+	});
+	await openPropertyPage(page, fixture, '/');
+	const field = page.getByRole('textbox', { name: 'What are you working on?' });
+	await field.click({ timeout: 20000 });
+	await field.fill(title);
+	const submit = page.getByRole('button', { name: 'Create task', exact: true });
+	await expect(submit).toBeEnabled();
+	await page.getByRole('button', { name: 'Issue type', exact: true }).click({ timeout: 15000 });
+	const list = page.getByRole('listbox');
+	const option = (name: string) => list.getByRole('option').filter({ has: page.getByText(name, { exact: true }) });
+	await expect(option('Story')).toHaveAttribute('aria-selected', 'true');
+	await expect(option('Epic')).toHaveAttribute('aria-selected', 'false');
+	await option('Epic').click();
+	await expect(list).toBeHidden();
+	await page.getByRole('button', { name: 'Issue type', exact: true }).click();
+	await expect(option('Epic')).toHaveAttribute('aria-selected', 'true');
+	await expect(option('Story')).toHaveAttribute('aria-selected', 'false');
+	await page.keyboard.press('Escape');
+	const create = page.waitForRequest((req) => req.method() === 'POST' && req.url() === tasksUrl);
+	await submit.click();
+	const request = await create;
+	const created = await request.response();
+	expect(created?.status()).toBe(201);
+	const epic = { id, title, issueType: 'Epic' };
+	expect(await created!.json()).toMatchObject(epic);
+	expect(request.postDataJSON()).toMatchObject({
+		title,
+		issueType: 'Epic',
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		teams: [{ id: fixture.ids.teamA }]
+	});
+	await expect(field).toHaveValue(title);
+	const fresh = page
+		.waitForEvent(
+			'framenavigated',
+			(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname.endsWith('/team/tasks')
+		)
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === MOCK_ORIGIN &&
+					url.pathname === '/api/tasks/team' &&
+					url.searchParams.get('where[teams][0]') === fixture.ids.teamA
+				);
+			})
+		);
+	await hardVisit(page, '/team/tasks');
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect((await read!.json()).items).toContainEqual(expect.objectContaining(epic));
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	await expect(grid.locator('[data-task-id="' + id + '"]')).toContainText(title);
+	expect(posts).toHaveLength(1);
+});
