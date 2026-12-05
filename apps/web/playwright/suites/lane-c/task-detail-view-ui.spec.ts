@@ -214,6 +214,7 @@ type Messages = {
 		properties: { [key: string]: string };
 	};
 	taskDrawer: { [key: string]: string };
+	taskComments: Record<'ACTIONS' | 'SHOW' | 'RESOLVE' | 'REOPEN', string>;
 	timer: { [key: string]: string };
 	hotkeys: { [key: string]: string };
 };
@@ -2300,6 +2301,25 @@ test('14 · stopping the other team’s timer from task detail keeps this team�
 	expect(selectionWrites.filter((call) => call.method === 'PUT' && call.startMs >= stops[0].startMs)).toEqual([]);
 });
 
+function commentsAfterReload(page: Page, ids: Record<string, string>) {
+	return page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.method() === 'GET' &&
+					req.frame() === page.mainFrame() &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === '/api/comment' &&
+					url.searchParams.get('where[entityId]') === ids.task &&
+					url.searchParams.get('where[organizationId]') === ids.organizationA &&
+					url.searchParams.get('where[tenantId]') === ids.tenantA
+				);
+			})
+		);
+}
+
 test('replying by keyboard on a task keeps the reply under its original comment after reload', async ({
 	page,
 	fixture
@@ -2349,21 +2369,7 @@ test('replying by keyboard on a task keeps the reply under its original comment 
 	await expect(field).toHaveCount(0);
 	await expect(chosen.getByRole('paragraph').and(page.getByText(postedText, { exact: true }))).toBeVisible();
 	await expect(untouched.getByText(postedText, { exact: true })).toHaveCount(0);
-	const fresh = page
-		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
-		.then(() =>
-			page.waitForRequest((req) => {
-				const url = new URL(req.url());
-				return (
-					req.method() === 'GET' &&
-					req.frame() === page.mainFrame() &&
-					isComment(url) &&
-					url.searchParams.get('where[entityId]') === ids.task &&
-					url.searchParams.get('where[organizationId]') === ids.organizationA &&
-					url.searchParams.get('where[tenantId]') === ids.tenantA
-				);
-			})
-		);
+	const fresh = commentsAfterReload(page, ids);
 	await page.reload({ waitUntil: 'domcontentloaded' });
 	await activity.scrollIntoViewIfNeeded();
 	const read = await (await fresh).response();
@@ -2375,4 +2381,81 @@ test('replying by keyboard on a task keeps the reply under its original comment 
 	await expect(untouched.getByText(other.comment, { exact: true })).toBeVisible();
 	await expect(untouched.getByText(postedText, { exact: true })).toHaveCount(0);
 	expect(writes).toEqual([expected]);
+});
+
+test('resolving and reopening a task discussion preserves its replies', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const [root, reply] = commentsServed(ids);
+	const served = await serveTaskDetail(page, ids, { comments: [root, reply] });
+	const rootPath = '/api/comment/' + root.id;
+	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			(url.pathname === '/api/comment' || url.pathname.startsWith('/api/comment/')) &&
+			['PUT', 'POST', 'PATCH', 'DELETE'].includes(request.method())
+		) {
+			writes.push(request.method() + ' ' + url.pathname);
+		}
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === rootPath,
+		async (route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			const change = route.request().postDataJSON() as Record<string, unknown>;
+			const saved = { ...root, ...change };
+			served.store.comments[0] = saved;
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: saved });
+		}
+	);
+	const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+	const setResolved = (resolved: boolean) => ({
+		...scope,
+		resolved,
+		resolvedAt: resolved ? expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) : null,
+		resolvedByEmployeeId: resolved ? ids.employee : null
+	});
+	const changed = () =>
+		page.waitForResponse(
+			(response) => response.url() === MOCK_API_ORIGIN + rootPath && response.request().method() === 'PUT'
+		);
+	const activity = sectionByHeading(page, C.ACTIVITY);
+	const replyText = activity.getByRole('paragraph').and(page.getByText(reply.comment, { exact: true }));
+	const folded = activity
+		.getByRole('listitem')
+		.filter({ has: page.getByRole('button', { name: EN.taskComments.REOPEN, exact: true }) });
+	const readBack = async (resolved: boolean) => {
+		const pending = commentsAfterReload(page, ids);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await activity.scrollIntoViewIfNeeded();
+		const response = await (await pending).response();
+		expect(response?.status()).toBe(200);
+		expect((await response!.json()).items).toEqual([{ ...root, ...setResolved(resolved) }, reply]);
+	};
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	await activity.scrollIntoViewIfNeeded();
+	await expect(replyText).toBeVisible();
+	await activity.getByRole('button', { name: EN.taskComments.ACTIONS, exact: true }).click({ timeout: 15000 });
+	const resolving = changed();
+	await page.getByRole('menuitem', { name: EN.taskComments.RESOLVE, exact: true }).click();
+	const resolved = await resolving;
+	expect(resolved.status()).toBe(200);
+	expect(resolved.request().postDataJSON()).toEqual(setResolved(true));
+	await expect(folded).toContainText('1 reply');
+	await expect(replyText).toHaveCount(0);
+	await readBack(true);
+	await expect(folded.getByRole('button', { name: EN.taskComments.SHOW, exact: true })).toBeVisible();
+	await expect(replyText).toHaveCount(0);
+	const reopening = changed();
+	await folded.getByRole('button', { name: EN.taskComments.REOPEN, exact: true }).click();
+	const reopened = await reopening;
+	expect(reopened.status()).toBe(200);
+	expect(reopened.request().postDataJSON()).toEqual(setResolved(false));
+	await expect(replyText).toBeVisible();
+	await readBack(false);
+	const thread = activity.getByRole('listitem').filter({ has: page.getByText(root.comment, { exact: true }) });
+	await expect(thread.getByText(reply.comment, { exact: true })).toBeVisible();
+	await expect(folded).toHaveCount(0);
+	expect(writes).toEqual(['PUT ' + rootPath, 'PUT ' + rootPath]);
 });
