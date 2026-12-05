@@ -810,3 +810,61 @@ test('a creation the mock completes runs the whole chain and lands on the welcom
 	});
 	expect(consoleFindings(shield), 'the creation logged nothing').toEqual([]);
 });
+
+test('the workspace picker lists the new workspace when its first opening fails', async ({ app, fixture, mock }) => {
+	const name = 'Friday design studio';
+	const team = 'Review team';
+	const page = await app('/', { scenario: { newWorkspaceRefreshFails: true } });
+	const current = page.getByRole('button', {
+		name: 'Current workspace: ' + fixture.names.workspaceA + '. Click to change the workspace',
+		exact: true
+	});
+	const menu = page.getByRole('menu');
+	const choice = menu.getByRole('menuitem').filter({ hasText: name });
+	await current.click();
+	await expect(choice).toHaveCount(0);
+	await menu.getByRole('menuitem', { name: 'Add workspace', exact: true }).click();
+	await nameField(page).fill(name);
+	await teamField(page).fill(team);
+	const traffic = watchCreateRequests(page);
+	const refresh = page.waitForRequest((request) => {
+		const url = new URL(request.url());
+		return (
+			traffic.answers.includes(502) &&
+			request.method() === 'GET' &&
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === '/api/auth/workspaces' &&
+			url.searchParams.get('includeTeams') === 'true'
+		);
+	});
+	await createButton(page).click();
+	await expect(page.getByText(T.CREATED_NOT_OPENED_TITLE, { exact: true })).toBeVisible();
+	await expect(createButton(page)).toBeDisabled();
+	await cancelButton(page).click();
+	await expect(current).toBeVisible();
+	await current.click();
+	await expect(choice).toHaveCount(1);
+	const response = await (await refresh).response();
+	expect(response?.ok()).toBe(true);
+	const list = (await response!.json()).workspaces as Array<{
+		user: { tenant: { id: string; name: string } };
+		current_teams: Array<{ team_id: string; team_name: string }>;
+	}>;
+	const found = list
+		.filter((row) => row.user.tenant.name === name)
+		.map((row) => ({
+			tenant: row.user.tenant.id,
+			teams: row.current_teams.map((entry) => [entry.team_id, entry.team_name])
+		}));
+	expect(found).toEqual([
+		{ tenant: '50250000-0000-4000-8000-000000000002', teams: [['50250000-0000-4000-8000-000000000005', team]] }
+	]);
+	await choice.click();
+	const dialog = page.getByRole('dialog', { name: 'Change workspace?', exact: true });
+	await expect(dialog.getByRole('button', { name: 'Confirm the change to ' + name, exact: true })).toBeVisible();
+	await dialog.getByRole('button', { name: 'Cancel the workspace change', exact: true }).click();
+	await expect(dialog).toBeHidden();
+	await expect(current).toBeEnabled();
+	expect(traffic).toEqual({ asks: ['POST ' + CREATE_WORKSPACE_ROUTE], answers: [502] });
+	expect((await mock.state()).workspaceCreation).toMatchObject({ openings: 1, tenant: name, team: { name: team } });
+});
