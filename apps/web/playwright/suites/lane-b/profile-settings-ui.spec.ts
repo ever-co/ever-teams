@@ -2688,3 +2688,78 @@ test('retrying the same profile photo after its account update was refused saves
 		'PUT ' + accountPath
 	]);
 });
+
+test('signing out the other devices after an older session refuses individual sign-out keeps this device', async ({
+	app,
+	fixture
+}) => {
+	const page = await app(PAGE_PATH);
+	const seed = sessionsSeed();
+	const older = seed.find((session) => !session.current)!;
+	const here = seed.find((session) => session.current)!;
+	const path = '/api/auth/sessions';
+	const single = path + '/' + older.id;
+	const all = path + '/sign-out-others';
+	const refusal = { status: 409, message: 'This session predates individual sign-out.', code: 'SESSION_UNNAMED' };
+	const harness = await serve(page, fixture, {
+		sessions: seed,
+		arm: (method, url) => (method === 'DELETE' && url === single ? refusal : null)
+	});
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const sessions = section(page, 'sessions');
+	const oldButton = sessions.getByRole('button', { name: await sessionRowLabel(page, older), exact: true });
+	const [refused] = await Promise.all([
+		page.waitForResponse((resp) => resp.url() === MOCK_API_ORIGIN + single && resp.request().method() === 'DELETE'),
+		oldButton.click()
+	]);
+	expect(refused.status()).toBe(409);
+	expect(await refused.json()).toMatchObject({ code: refusal.code });
+	await expect(
+		page.locator('[data-sonner-toast]').filter({ hasText: message('settings.sessions.SIGN_OUT_UNNAMED') })
+	).toBeVisible();
+	await expect(oldButton).toBeVisible();
+	await sessions.getByRole('button', { name: message('settings.sessions.SIGN_OUT_OTHERS'), exact: true }).click();
+	const prompt = dialog(page);
+	const proof = 'ProbePass1!';
+	await prompt.getByLabel(message('settings.sessions.PASSWORD_LABEL'), { exact: true }).fill(proof);
+	const [revoked] = await Promise.all([
+		page.waitForResponse((resp) => resp.url() === MOCK_API_ORIGIN + all && resp.request().method() === 'POST'),
+		prompt
+			.getByRole('button', { name: countText('settings.sessions.SIGN_OUT_OTHERS_CONFIRM', 2), exact: true })
+			.click()
+	]);
+	expect(revoked.request().postDataJSON()).toEqual({
+		password: proof,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+	expect(revoked.status()).toBe(200);
+	expect(await revoked.json()).toEqual({ signedOut: 2 });
+	await expect(sessions).toContainText(message('settings.sessions.ONLY_THIS_DEVICE'));
+	const [read] = await Promise.all([
+		page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url().split('?')[0] === MOCK_API_ORIGIN + path
+				)
+			),
+		page.reload({ waitUntil: 'domcontentloaded' })
+	]);
+	const fresh = await read.response();
+	expect(fresh?.status()).toBe(200);
+	expect(await fresh!.json()).toEqual([here]);
+	await expect(sessions).toContainText(message('settings.sessions.ONLY_THIS_DEVICE'));
+	await expect(oldButton).toHaveCount(0);
+	expect(
+		harness.calls
+			.filter((call) => call.method === 'DELETE' || call.path === all)
+			.map((call) => [call.method, call.path])
+	).toEqual([
+		['DELETE', single],
+		['POST', all]
+	]);
+});
