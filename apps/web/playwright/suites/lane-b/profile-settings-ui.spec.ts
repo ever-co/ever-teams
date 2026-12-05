@@ -2529,3 +2529,62 @@ test('deleting the account and its data: the preview, its planHash, a 409 that c
 		JWT_DECODE_FAILURE
 	]);
 });
+
+test('requesting a rate in another currency keeps the employee’s current billing rate', async ({ app, fixture }) => {
+	const user = await mockUser();
+	const employee = {
+		...(user.employee as Record<string, unknown>),
+		id: fixture.ids.employee,
+		billRateValue: 40,
+		billRateCurrency: 'USD'
+	};
+	const page = await app(PAGE_PATH, { scenario: { manager: false } });
+	const api = await serve(page, fixture, { user: { ...user, employee } });
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const rates = section(page, 'rate');
+	const currentRate = fill('rates.PER_HOUR', { amount: await amountText(page, 'USD', 40) });
+	await expect(rates.getByText(currentRate, { exact: true })).toBeVisible();
+	await rates.getByRole('button', { name: message('rates.REQUEST_CHANGE_ACTION'), exact: true }).click();
+	const form = rates.getByRole('form', { name: message('rates.REQUEST_CHANGE') });
+	const currency = form.getByLabel(message('rates.CURRENCY'), { exact: true });
+	await expect(currency).toHaveValue('USD');
+	await form.getByLabel(message('rates.REQUESTED_RATE'), { exact: true }).fill('55');
+	await currency.selectOption('EUR');
+	await form.getByLabel(message('rates.REQUEST_REASON'), { exact: true }).fill('  More hours this quarter  ');
+	const [response] = await Promise.all([
+		page.waitForResponse(
+			(r) => r.url() === MOCK_ORIGIN + '/api/employee/rate-change-request' && r.request().method() === 'POST'
+		),
+		form.getByRole('button', { name: message('rates.REQUEST_SEND'), exact: true }).click()
+	]);
+	expect(response.status()).toBe(201);
+	expect(response.request().postDataJSON()).toEqual({
+		billRateCurrency: 'EUR',
+		billRateValue: 55,
+		reason: 'More hours this quarter',
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	});
+	await expect(rates.getByRole('status')).toContainText(message('rates.REQUEST_SENT'));
+	await rates.getByRole('button', { name: message('common.CLOSE'), exact: true }).click();
+	await expect(rates.getByText(currentRate, { exact: true })).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					new URL(req.url()).origin + new URL(req.url()).pathname === MOCK_ORIGIN + '/api/user/me'
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	expect(await read?.json()).toMatchObject({
+		id: fixture.ids.user,
+		employee: { id: fixture.ids.employee, billRateCurrency: 'USD', billRateValue: 40 }
+	});
+	await expect(rates.getByText(currentRate, { exact: true })).toBeVisible();
+	expect(api.writes()).toEqual(['POST /api/employee/rate-change-request']);
+});
