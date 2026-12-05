@@ -966,4 +966,55 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		).toEqual([]);
 		expectAllowedHosts(traffic, 'the signed-out board visit');
 	});
+
+	test('copying a whiteboard drawing as a PNG preserves the painted rectangle', async ({ app, context }) => {
+		await guardHosts(context);
+		const page = await app('/board');
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await page.evaluate(() => navigator.clipboard.writeText('Whiteboard export pending'));
+		await paintRectangle(page);
+		await page.getByTestId('main-menu-trigger').click();
+		await page.getByText('Export image...', { exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog.getByRole('heading', { name: 'Export image', exact: true }).first()).toBeVisible();
+		await dialog.getByText('1×', { exact: true }).click();
+		await dialog.getByRole('button', { name: 'Copy PNG to clipboard', exact: true }).click();
+		await expect
+			.poll(() =>
+				page.evaluate(async () =>
+					(await navigator.clipboard.read()).some((item) => item.types.includes('image/png'))
+				)
+			)
+			.toBe(true);
+		const shape = await page.evaluate(async () => {
+			const item = (await navigator.clipboard.read()).find((entry) => entry.types.includes('image/png'));
+			if (!item) throw new Error('Missing copied PNG');
+			const blob = await item.getType('image/png');
+			const bitmap = await createImageBitmap(blob);
+			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+			const ctx = canvas.getContext('2d');
+			if (!ctx) throw new Error('Missing image context');
+			ctx.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+			const dark = (x: number, y: number) => {
+				const i = (width * y + x) * 4;
+				return data[i + 3] > 128 && data[i] < 70 && data[i + 1] < 70 && data[i + 2] < 70;
+			};
+			const middleX = Math.floor(width / 2);
+			const middleY = Math.floor(height / 2);
+			const across = Array.from({ length: width }, (_, x) => x).filter((x) => dark(x, middleY));
+			const down = Array.from({ length: height }, (_, y) => y).filter((y) => dark(middleX, y));
+			return {
+				mime: blob.type,
+				spanX: Math.max(...across) - Math.min(...across) + 1,
+				spanY: Math.max(...down) - Math.min(...down) + 1,
+				centerDark: dark(middleX, middleY)
+			};
+		});
+		expect(shape.mime).toBe('image/png');
+		expect(Math.abs(shape.spanX - 180)).toBeLessThanOrEqual(5);
+		expect(Math.abs(shape.spanY - 120)).toBeLessThanOrEqual(5);
+		expect(shape.centerDark).toBe(false);
+	});
 });
