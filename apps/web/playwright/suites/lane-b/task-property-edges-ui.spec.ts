@@ -1348,3 +1348,63 @@ test('a held write: the row and the editor while the call is unanswered, then an
 	report('console', consoleFindings(shield));
 	expect(consoleFindings(shield)).toEqual([]);
 });
+
+test('choosing a priority icon by its search keyword keeps the glyph after reload', async ({ page, fixture }) => {
+	const rows = listFixture(fixture, 'priority');
+	const [sibling, target] = rows;
+	const api = await serveAndOpen(page, fixture, 'priority', rows);
+	await openEditorOf(page, target.id, 'priority');
+	const editor = editorOf(page, 'priority');
+	await editor.getByRole('button', { name: 'Choose an icon', exact: true }).click();
+	await page.getByRole('searchbox', { name: 'Search icons', exact: true }).fill('defect');
+	const bug = page.getByRole('button', { name: 'bug', exact: true });
+	await expect(bug).toHaveAttribute('aria-pressed', 'false');
+	await bug.click();
+	const chosen = editor.getByRole('button', { name: 'Icon: bug. Change it', exact: true });
+	await expect(chosen).toBeVisible();
+	const [updated] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'PUT' &&
+				resp.url() === MOCK_API_ORIGIN + '/api/task-priorities/' + target.id
+		),
+		saveButtonOf(page, 'priority').click()
+	]);
+	const look = { name: target.name, color: target.color, icon: 'hugeicons:bug' };
+	expect(updated.request().postDataJSON()).toEqual({
+		...look,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+	expect(updated.status()).toBe(200);
+	expect(await updated.json()).toMatchObject({ id: target.id, ...look });
+	await expect(editor).toHaveCount(0);
+	const [read] = await Promise.all([
+		page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === BOOTSTRAP_ROUTE &&
+						url.searchParams.get('organizationTeamId') === fixture.ids.teamA
+					);
+				})
+			),
+		page.reload()
+	]);
+	const fresh = await read.response();
+	expect(fresh?.status()).toBe(200);
+	const { items } = (await fresh!.json()).taskPriorities;
+	expect(items).toContainEqual(expect.objectContaining({ id: target.id, ...look }));
+	expect(items).toContainEqual(sibling);
+	await openEditorOf(page, target.id, 'priority');
+	await expect(chosen).toBeVisible();
+	await chosen.click();
+	await expect(bug).toHaveAttribute('aria-pressed', 'true');
+	expect(api.writes()).toHaveLength(1);
+});
