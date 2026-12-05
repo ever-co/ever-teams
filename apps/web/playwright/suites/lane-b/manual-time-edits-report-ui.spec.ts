@@ -2844,4 +2844,64 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		await expect(entry(lastTask.title)).toBeVisible();
 		await expect(entry(pickedName)).toHaveCount(0);
 	});
+
+	test('filtering time corrections by a task in deletion history keeps its original entry', async ({
+		page,
+		fixture
+	}) => {
+		const name = 'Suite deleted task';
+		const id = 'suite-task-3';
+		const history = historyRows(fixture);
+		await serveChangedLogs(page, { added: addedLogs(fixture), edited: editedLogs(fixture) });
+		await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { raw: { items: history, total: history.length } });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await openPreset(page, C.FILTER_LAST_7_DAYS);
+		await expectEntries(page, 5, 'the last seven days include the removed entry and live corrections');
+		const entries = feedEntries(page);
+		await expect(entries.filter({ hasText: fixture.names.task }).first()).toBeVisible();
+		await filterButton(page).click();
+		await page
+			.getByRole('menuitem')
+			.filter({ has: page.getByText(C.TASKS, { exact: true }) })
+			.click();
+		const period = lastSevenDaysPeriod();
+		const [read] = await Promise.all([
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === DAILY_PATH &&
+					url.searchParams.get('taskIds[0]') === id
+				);
+			}),
+			page.getByRole('menuitemcheckbox', { name, exact: true }).click()
+		]);
+		const url = new URL(read.url());
+		expect(Object.fromEntries(url.searchParams)).toMatchObject({
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			startDate: isoOf(period.from),
+			endDate: isoOf(period.to)
+		});
+		expect([...url.searchParams].filter(([key]) => key.startsWith('taskIds'))).toEqual([['taskIds[0]', id]]);
+		expect((await read.response())?.status()).toBe(200);
+		await closeFilterMenu(page);
+		const chip = filterChip(page, name);
+		await expect(chip).toBeVisible();
+		await expectEntries(page, 1, 'only the correction recorded against the chosen task remains');
+		await expect(entries).toContainText(name);
+		await expect(entries).toContainText(timeRangeOf(at(-2, 9), at(-2, 10, 30)));
+		await expect(entries).toContainText('Logged twice');
+		await expect(entries).toContainText(M.DELETED);
+		expect(await groupHeadersOf(feedGroups(page))).toEqual([
+			dayNameOf(localDay(-2)) + copy(M.ENTRIES_COUNT, { count: 1 }) + '·' + durationOf(0)
+		]);
+		await chip.click();
+		await expectEntries(page, 5, 'clearing the task filter restores the mixed feed');
+		await expect(entries.filter({ hasText: fixture.names.task }).first()).toBeVisible();
+		await expect(entries.filter({ hasText: name })).toBeVisible();
+	});
 });
