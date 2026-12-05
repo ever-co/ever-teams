@@ -3045,3 +3045,88 @@ test('adding time from Command on a teammate profile books the time to the signe
 	await expect(task).toContainText(durationOf(900));
 	expect(api.served().filter((call) => call.method === 'POST' && call.path === LOGS_PATH)).toHaveLength(1);
 });
+
+test('a diary week waiting for its entries hides the previous week’s hours', async ({ page, fixture }) => {
+	const member = {
+		fixture,
+		employeeId: fixture.ids.employee,
+		userId: fixture.ids.user,
+		fullName: fixture.names.user,
+		startHour: 10
+	};
+	const recentTitle = 'Review this week’s invoices';
+	const earlierTitle = 'Prepare the earlier estimate';
+	const recent = logOf({
+		...member,
+		id: randomUUID(),
+		offset: DAY,
+		seconds: 7200,
+		taskId: fixture.ids.task,
+		taskTitle: recentTitle
+	});
+	const earlier = logOf({
+		...member,
+		id: randomUUID(),
+		offset: DAY - 7,
+		seconds: 2700,
+		taskId: randomUUID(),
+		taskTitle: earlierTitle
+	});
+	const api = await serveDiaryApi(page, newStore(fixture, { logs: [recent, earlier] }));
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}&view=week`);
+	const week = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const sheet = week.getByLabel(copy(SH.TABLE_LABEL, { name: fixture.names.user }));
+	const taskRow = (title: string) => sheet.getByRole('rowheader').filter({ hasText: title });
+	const hours = (offset: number, seconds: number) =>
+		sheet.getByRole('columnheader', {
+			name: copy(SH.DAY_HEADER, { day: sheetDayLabelOf(localDay(offset)), total: durationOf(seconds) }),
+			exact: true
+		});
+	await expect(taskRow(recentTitle)).toBeVisible();
+	await expect(hours(DAY, 7200)).toBeVisible();
+	const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+	const days = weekOfLocalDay(localDay(DAY - 7));
+	const bounds = zoneRangeOf(dayKeyOf(days[0]), dayKeyOf(days[6]), zone);
+	const exactWeek = (url: URL) =>
+		url.origin + url.pathname === MOCK_ORIGIN + LOGS_PATH &&
+		url.searchParams.get('startDate') === bounds.start &&
+		url.searchParams.get('endDate') === bounds.end &&
+		url.searchParams.get('employeeIds[0]') === fixture.ids.employee &&
+		url.searchParams.get('tenantId') === fixture.ids.tenantA &&
+		url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+		url.searchParams.get('timeZone') === zone;
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(exactWeek, async (route) => {
+		if (route.request().method() === 'GET') await gate;
+		await route.fallback();
+	});
+	const read = page.waitForRequest(
+		(req) => req.method() === 'GET' && req.frame() === page.mainFrame() && exactWeek(new URL(req.url()))
+	);
+	try {
+		await page.getByRole('button', { name: D.PREVIOUS_WEEK, exact: true }).click();
+		const request = await read;
+		await expect.poll(() => paramsOfUrl(page)).toEqual({ date: localDayKey(DAY - 7), view: 'week' });
+		await expect(week).toBeVisible();
+		await expect(sheet).toBeHidden();
+		await expect(hours(DAY, 7200)).toBeHidden();
+		await expect(week.getByText(recentTitle, { exact: true })).toBeHidden();
+		release();
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([
+			expect.objectContaining({ id: earlier.id, duration: 2700, taskId: earlier.taskId })
+		]);
+		await expect(taskRow(earlierTitle)).toBeVisible();
+		await expect(hours(DAY - 7, 2700)).toBeVisible();
+		await expect(taskRow(recentTitle)).toHaveCount(0);
+		expect(api.writes().filter((call) => call.path === LOGS_PATH || call.path.startsWith(LOGS_PATH + '/'))).toEqual(
+			[]
+		);
+	} finally {
+		release();
+	}
+});
