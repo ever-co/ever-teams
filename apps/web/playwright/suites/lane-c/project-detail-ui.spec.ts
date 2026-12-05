@@ -2594,3 +2594,75 @@ test('a project timeline and the team calendar keep their own layouts after retu
 	await expect(bar(second)).toBeVisible();
 	await expect(bar(cross)).toHaveCount(0);
 });
+
+test('opening the budget report from a cost project keeps its currency and project selection', async ({
+	page,
+	fixture
+}) => {
+	const { ids, names } = fixture;
+	const selected = {
+		project: { id: ids.project, name: PROJECT_NAME, currency: 'EUR', membersCount: 2 },
+		budgetType: 'cost',
+		budget: 1000,
+		spent: 250,
+		remainingBudget: 750,
+		spentPercentage: 25
+	};
+	const sibling = {
+		project: {
+			id: 'b50f15ba-f8ed-4ac8-99ac-21edede13403',
+			name: 'Design for another client',
+			currency: 'USD',
+			membersCount: 1
+		},
+		budgetType: 'cost',
+		budget: 200,
+		spent: 180,
+		remainingBudget: 20,
+		spentPercentage: 90
+	};
+	const h = await serveProject(page, ids, names, { reportRows: [selected, sibling] });
+	Object.assign(h.project(), { budgetType: 'cost', budget: 1000, currency: 'EUR' });
+	await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+	const figures = stripCells(page);
+	const remaining = fill(BUDGET.LEFT, { amount: '€750.00' });
+	await expect(figures.filter({ hasText: BUDGET.COLUMN_SPENT })).toContainText('€250.00');
+	await expect(figures.filter({ hasText: LIST.COLUMN_BUDGET }).filter({ hasText: '€1,000.00' })).toBeVisible();
+	await expect(figures.filter({ hasText: BUDGET.COLUMN_REMAINING })).toContainText(remaining);
+	const reportPath = '/reports/project-budget?project=' + ids.project;
+	const link = page.getByRole('link', { name: CONSUMPTION.OPEN_REPORT, exact: true });
+	await expect(link).toHaveAttribute('href', reportPath);
+	await link.click();
+	const assertSelection = async () => {
+		await expect(page).toHaveURL(APP_ORIGIN + reportPath);
+		await expect(
+			page.getByRole('button', { name: fill(BUDGET.REMOVE_FILTER, { value: PROJECT_NAME }), exact: true })
+		).toBeVisible();
+		const board = page.getByRole('region', { name: BUDGET.BOARD_LABEL });
+		const card = board.getByRole('listitem').filter({ has: page.locator(`a[href="/projects/${ids.project}"]`) });
+		await expect(card).toContainText(PROJECT_NAME);
+		await expect(card).toContainText(remaining);
+		await expect(board.locator(`a[href="/projects/${sibling.project.id}"]`)).toHaveCount(0);
+	};
+	await assertSelection();
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.method() === 'GET' &&
+					req.frame() === page.mainFrame() &&
+					url.origin + url.pathname === MOCK_API_ORIGIN + REPORT_ROUTE &&
+					url.searchParams.get('tenantId') === ids.tenantA &&
+					url.searchParams.get('organizationId') === ids.organizationA
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await read).response();
+	expect(response?.status()).toBe(200);
+	expect(await response!.json()).toEqual([selected, sibling]);
+	await assertSelection();
+	expect(h.writesAfter(0)).toEqual([]);
+});
