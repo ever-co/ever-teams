@@ -1939,3 +1939,104 @@ test('retrying the Asana project mapping list restores the existing connection b
 	).toEqual([]);
 	expectAllowedHosts(traffic, 'retrying the connected Asana mappings');
 });
+
+test('a manager can read older Linear conflicts without losing the newest disagreements', async ({ page, fixture }) => {
+	const ids = githubIds(fixture);
+	const conflicts = Array.from({ length: 51 }, (_, index) => {
+		const createdAt = new Date(Date.UTC(2026, 10, 11, 8, 0, 0) + index * 60_000).toISOString();
+		return {
+			id: `bb000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+			integrationId: LINEAR_INTEGRATION_ID,
+			mappingId: null,
+			runId: null,
+			taskId: ids.task,
+			sourceId: `LINE-${index + 1}`,
+			field: 'title',
+			syncedValue: `Original title ${index + 1}`,
+			platformValue: `Team title ${index + 1}`,
+			externalValue: `Linear title ${index + 1}`,
+			status: 'open',
+			resolution: null,
+			resolvedAt: null,
+			resolvedByUserId: null,
+			createdAt
+		};
+	}).reverse();
+
+	const newest = conflicts[0];
+	const oldest = conflicts[conflicts.length - 1];
+	const listUrl = MOCK_API_ORIGIN + '/api/integration/linear/' + LINEAR_INTEGRATION_ID + '/conflicts';
+	const conflictWrites: string[] = [];
+
+	await serveStore(
+		page,
+		ids,
+		newStore(ids, {}, { providerStatus: { linear: connectedLinearStatus(ids.organizationA) } })
+	);
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_INTEGRATION_LINEAR_ENABLED: 'true' });
+
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			(url.origin + url.pathname === listUrl || (url.origin + url.pathname).startsWith(listUrl + '/')) &&
+			['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method())
+		)
+			conflictWrites.push(req.method() + ' ' + url.pathname);
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === listUrl,
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() !== 'GET') return route.fallback();
+			const params = new URL(request.url()).searchParams;
+			return route.fulfill({
+				headers: CORS_HEADERS,
+				json: conflicts
+					.filter((row) => row.status === params.get('status'))
+					.slice(0, Number(params.get('take')))
+			});
+		}
+	);
+	const readOpen = (take: number) =>
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().frame() === page.mainFrame() &&
+				response.request().method() === 'GET' &&
+				url.origin + url.pathname === listUrl &&
+				url.searchParams.get('status') === 'open' &&
+				!url.searchParams.has('runId') &&
+				url.searchParams.get('take') === String(take)
+			);
+		});
+	const [firstPage] = await Promise.all([readOpen(50), signInAndVisit(page, fixture, PAGE_PATH)]);
+	expect(firstPage.status()).toBe(200);
+	expect(await firstPage.json()).toEqual(conflicts.slice(0, 50));
+	const panel = page.getByTestId('linear-conflicts');
+	const conflictRows = panel.getByRole('listitem');
+	const showOlder = panel.getByRole('button', { name: 'Show older conflicts', exact: true });
+	const newestRow = panel.getByTestId('conflict-' + newest.id);
+	const oldestRow = panel.getByTestId('conflict-' + oldest.id);
+
+	await expect(panel).toBeVisible();
+	await expect(conflictRows).toHaveCount(50);
+	await expect(newestRow).toBeVisible();
+	await expect(newestRow.locator('dd')).toHaveText([newest.platformValue, newest.externalValue]);
+	await expect(oldestRow).toHaveCount(0);
+	await expect(showOlder).toBeVisible();
+
+	const [expanded] = await Promise.all([readOpen(100), showOlder.click()]);
+	expect(expanded.status()).toBe(200);
+	expect(await expanded.json()).toEqual(conflicts);
+
+	await expect(oldestRow).toBeVisible();
+	await expect(oldestRow.locator('dd')).toHaveText([oldest.platformValue, oldest.externalValue]);
+	await expect(conflictRows).toHaveCount(conflicts.length);
+	await expect(newestRow).toBeVisible();
+	await expect(newestRow.locator('dd')).toHaveText([newest.platformValue, newest.externalValue]);
+	await expect(showOlder).toBeHidden();
+
+	expect(conflictWrites).toEqual([]);
+});
