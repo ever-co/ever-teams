@@ -215,3 +215,55 @@ test('reading a product update clears the other tab and flags only newer entries
 	await expect(older.getByText('New', { exact: true })).toHaveCount(0);
 	await expect(newer.getByText('New', { exact: true })).toBeVisible();
 });
+
+test('opening a product update link in a new tab keeps the update and the task list in place', async ({
+	app,
+	page,
+	context,
+	fixture
+}) => {
+	const older = { ...first, learnMoreUrl: APP_ORIGIN + '/release-notes/october-one' };
+	const newer = { ...second, learnMoreUrl: APP_ORIGIN + '/release-notes/october-two' };
+	await serveUpdates(page, [newer, older]);
+	const destinations: string[] = [];
+	await context.route(
+		(url) => url.href === older.learnMoreUrl || url.href === newer.learnMoreUrl,
+		(route) => {
+			const url = route.request().url();
+			destinations.push(url);
+			const title = url === older.learnMoreUrl ? 'October dashboard notes' : 'October planning notes';
+			return route.fulfill({
+				contentType: 'text/html; charset=utf-8',
+				body: '<!doctype html><html lang="en"><title>' + title + '</title><h1>' + title + '</h1></html>'
+			});
+		}
+	);
+	await app('/team/tasks');
+	const task = page.locator(`[data-task-id="${fixture.ids.task}"]`);
+	await expect(task).toContainText(fixture.names.task);
+	await page.getByRole('button', { name: "What's new (new updates)", exact: true }).click();
+	const panel = page.getByRole('dialog', { name: "What's new", exact: true });
+	const linkOf = (title: string) =>
+		panel
+			.getByRole('listitem')
+			.filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+			.getByRole('link', { name: 'Learn more', exact: true });
+	const chosen = linkOf(older.title);
+	const originalDocument = await page.evaluate(() => performance.timeOrigin);
+	await expect(linkOf(newer.title)).toHaveAttribute('href', newer.learnMoreUrl);
+	await expect(chosen).toHaveAttribute('href', older.learnMoreUrl);
+	await chosen.focus();
+	await expect(chosen).toBeFocused();
+	const [details] = await Promise.all([page.waitForEvent('popup'), page.keyboard.press('Enter')]);
+	await expect(details).toHaveURL(older.learnMoreUrl);
+	await expect(details.getByRole('heading', { name: 'October dashboard notes', exact: true })).toBeVisible();
+	expect(destinations).toEqual([older.learnMoreUrl]);
+	await expect(page).toHaveURL(APP_ORIGIN + '/team/tasks');
+	await expect(panel).toBeVisible();
+	expect(await page.evaluate(() => performance.timeOrigin)).toBe(originalDocument);
+	await details.close();
+	await expect(chosen).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(panel).toBeHidden();
+	await expect(task).toBeVisible();
+});
