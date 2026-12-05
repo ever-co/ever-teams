@@ -466,3 +466,65 @@ test('exporting the team calendar includes due tasks outside the visible month',
 	}
 	expect(file).not.toContain('SUMMARY:' + tasks[2].title);
 });
+
+test('opening a hidden task from a crowded calendar day shows that same task in the drawer', async ({
+	page,
+	fixture
+}) => {
+	const crowded = ['Confirm requirements', 'Draft the brief', 'Prepare design notes', 'Review with the client'].map(
+		(title, index) => ({
+			id: '19191919-1111-4111-8111-11111111127' + index,
+			title,
+			dueDate: '2027-03-12T12:00:00.000Z'
+		})
+	);
+	const control = { id: fixture.ids.task, title: fixture.names.task, dueDate: '2027-03-13T12:00:00.000Z' };
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await serveTeamTasks(page, fixture, [...crowded, control]);
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && crowded.some((task) => url.pathname === '/api/tasks/' + task.id),
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const path = new URL(route.request().url()).pathname;
+			const task = crowded.find((item) => path === '/api/tasks/' + item.id)!;
+			const response = await route.fetch();
+			return route.fulfill({ response, json: { ...(await response.json()), ...task } });
+		}
+	);
+	await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+	await expect(page.getByRole('grid', { name: "Team's tasks" }).locator('[data-task-id]')).toHaveCount(5);
+	await page.clock.setFixedTime(new Date('2027-03-10T12:00:00Z'));
+	await page.getByRole('tab', { name: 'Calendar', exact: true }).click();
+	const calendar = page.getByRole('region', { name: 'Calendar', exact: true });
+	const day = calendar.getByRole('gridcell', { name: 'Friday, March 12', exact: true });
+	await expect(
+		calendar
+			.getByRole('gridcell', { name: 'Saturday, March 13', exact: true })
+			.getByText(control.title, { exact: true })
+	).toBeVisible();
+	const visible = day.locator('button[data-selected]');
+	await expect(visible).toHaveCount(3);
+	const missing = [];
+	for (const task of crowded) {
+		if ((await day.getByText(task.title, { exact: true }).count()) === 0) missing.push(task);
+	}
+	expect(missing).toHaveLength(1);
+	const [target] = missing;
+	await day.getByRole('button', { name: '+1 more', exact: true }).click();
+	const overflow = page.getByRole('dialog').filter({ has: page.getByText('Friday, March 12', { exact: true }) });
+	for (const task of crowded) await expect(overflow.getByText(task.title, { exact: true })).toBeVisible();
+	await expect(overflow.locator('button[data-selected]')).toHaveCount(4);
+	await expect(overflow.getByText(control.title, { exact: true })).toHaveCount(0);
+	await overflow
+		.getByRole('button')
+		.filter({ has: page.getByText(target.title, { exact: true }) })
+		.click();
+	await expect(overflow).toBeHidden();
+	const fullPage = page.getByRole('link', { name: 'Open full page', exact: true });
+	const drawer = page.getByRole('dialog').filter({ has: fullPage });
+	await expect(drawer.getByText(target.title, { exact: true })).toBeVisible();
+	await expect(drawer.getByRole('link', { name: 'Open full page', exact: true })).toHaveAttribute(
+		'href',
+		'/task/' + target.id
+	);
+});
