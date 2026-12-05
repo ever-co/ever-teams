@@ -874,3 +874,94 @@ test('opening an overdue task beyond the timeline shows its original due date', 
 
 	expect(writes).toEqual([]);
 });
+
+test.describe('task dates west of UTC', () => {
+	test.use({ timezoneId: 'America/New_York' });
+	test('correcting an early task due date saves it on the start day', async ({ page, fixture }) => {
+		const { ids } = fixture;
+		const taskUrl = MOCK_ORIGIN + '/api/tasks/' + ids.task;
+		const startDay = '2027-03-10T00:00:00.000Z';
+		let dates = { startDate: startDay, dueDate: '2027-03-12T00:00:00.000Z' };
+		const writes: string[] = [];
+		page.on('request', (request) => {
+			const url = new URL(request.url());
+			if (
+				url.origin === MOCK_ORIGIN &&
+				/^\/api\/tasks(?:\/|$)/.test(url.pathname) &&
+				['POST', 'PATCH', 'PUT', 'DELETE'].includes(request.method())
+			) {
+				writes.push(request.method() + ' ' + url.pathname);
+			}
+		});
+		await page.route(
+			(url) => url.origin + url.pathname === taskUrl,
+			async (route) => {
+				const method = route.request().method();
+				if (method !== 'GET' && method !== 'PUT') return route.fallback();
+				const response = await route.fetch();
+				if (!response.ok()) return route.fulfill({ response });
+				const task = await response.json();
+				if (task.id !== ids.task) throw new Error('Expected the signed-in member’s task');
+				if (method === 'PUT') {
+					dates = { startDate: task.startDate, dueDate: task.dueDate };
+					return route.fulfill({ response });
+				}
+				return route.fulfill({ response, json: { ...task, ...dates } });
+			}
+		);
+		await signInAndVisit(page, fixture, '/task/' + ids.task, { requireShell: false });
+		const start = page.getByRole('button', { name: 'Start date', exact: true });
+		const due = page.getByRole('button', { name: 'Due date', exact: true });
+		await expect(start).toContainText('Mar 10');
+		await expect(due).toContainText('Mar 12');
+		await page.clock.setFixedTime(new Date('2027-03-09T12:00:00Z'));
+		await due.click();
+		const picker = page.locator('[data-slot="popover-content"]');
+		await picker.getByRole('button', { name: 'Today Tue, Mar 9', exact: true }).click();
+		await expect(
+			page
+				.locator('[data-sonner-toast]')
+				.getByText('The due date must come after the start date.', { exact: true })
+		).toBeVisible();
+		const tomorrow = picker.getByRole('button', { name: 'Tomorrow Wed, Mar 10', exact: true });
+		await expect(tomorrow).toBeVisible();
+		await expect(due).toContainText('Mar 12');
+		expect(writes).toEqual([]);
+
+		const savedResponse = page.waitForResponse(
+			(resp) =>
+				resp.frame() === page.mainFrame() &&
+				resp.request().method() === 'PUT' &&
+				resp.url().split('?')[0] === taskUrl
+		);
+		await tomorrow.click();
+		const saved = await savedResponse;
+		const expectedDates = { startDate: startDay, dueDate: startDay };
+		expect(saved.status()).toBe(200);
+		expect(saved.request().postDataJSON()).toMatchObject({
+			...expectedDates,
+			tenantId: ids.tenantA,
+			organizationId: ids.organizationA
+		});
+		expect(await saved.json()).toMatchObject({ id: ids.task, ...expectedDates });
+		await expect(due).toContainText('Mar 10');
+
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url().split('?')[0] === taskUrl
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const detail = await (await fresh).response();
+		expect(detail?.status()).toBe(200);
+		expect(await detail!.json()).toMatchObject({ id: ids.task, ...expectedDates });
+		await expect(start).toContainText('Mar 10');
+		await expect(due).toContainText('Mar 10');
+		expect(writes).toEqual(['PUT /api/tasks/' + ids.task]);
+	});
+});
