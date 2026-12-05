@@ -2906,3 +2906,124 @@ test('replacing a mention before posting a task comment keeps only the chosen te
 	await expect(activity.getByText(root.comment, { exact: true })).toBeVisible();
 	expect(posts).toEqual([expected]);
 });
+
+test('creating a status on a task keeps the chosen glyph when the status is renamed before saving', async ({
+	page,
+	fixture
+}) => {
+	const { ids } = fixture;
+	const id = uuid('000000000b78');
+	const name = 'Ready for delivery';
+	const metadata = metadataServed(ids);
+	const items: Array<Record<string, unknown>> = [...metadata.taskStatuses.items];
+	const statuses = { items, total: items.length };
+	await serveTaskDetail(page, ids, { metadata: { ...metadata, taskStatuses: statuses } });
+	const createUrl = MOCK_API_ORIGIN + '/api/task-statuses';
+	const taskUrl = MOCK_API_ORIGIN + '/api/tasks/' + ids.task;
+	const writes: string[] = [];
+	page.on('request', (req) => {
+		if (
+			[createUrl, taskUrl].includes(req.url().split('?')[0]) &&
+			['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + new URL(req.url()).pathname);
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === createUrl,
+		(route) => {
+			if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (route.request().method() !== 'POST') return route.fallback();
+			const body = route.request().postDataJSON() as Record<string, unknown>;
+			const saved = { ...body, id, isSystem: false };
+			statuses.items.push(saved);
+			statuses.total = statuses.items.length;
+			return route.fulfill({ status: 201, headers: CORS_HEADERS, json: saved });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const status = page
+		.locator('div.grid > span > span.truncate')
+		.and(page.getByText('Status', { exact: true }))
+		.locator('../..')
+		.getByRole('button');
+	await status.click();
+	await page.getByRole('button', { name: 'Create status', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	const field = dialog.getByPlaceholder('Create new status', { exact: true });
+	await field.fill('Delivery review');
+	await dialog.getByRole('button', { name: /^status( type)?$/i }).click();
+	const list = page.getByRole('listbox');
+	await list
+		.getByRole('option')
+		.filter({ has: page.getByText('in progress', { exact: true }) })
+		.click();
+	await dialog.getByRole('button', { name: 'Icon: in progress. Change it', exact: true }).click();
+	await page.getByRole('searchbox', { name: 'Search icons', exact: true }).fill('verify');
+	const glyph = page.getByRole('button', { name: 'testing', exact: true });
+	await glyph.click();
+	await field.fill(name);
+	// Opening and cancelling Sort updates the parent form while it still holds the custom icon.
+	await dialog.getByRole('button', { name: 'Sort', exact: true }).click();
+	const sorting = page
+		.getByRole('dialog')
+		.filter({ has: page.getByRole('heading', { name: 'Sort task statuses', exact: true }) });
+	await sorting.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(sorting).toBeHidden();
+	const chosen = dialog.getByRole('button', { name: 'Icon: testing. Change it', exact: true });
+	await chosen.click();
+	await expect(glyph).toHaveAttribute('aria-pressed', 'true');
+	await page.keyboard.press('Escape');
+	await expect(field).toHaveValue(name);
+	const [created] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'POST' &&
+				resp.url().split('?')[0] === createUrl
+		),
+		dialog.getByRole('button', { name: 'Create', exact: true }).click()
+	]);
+	const expected = {
+		name,
+		value: 'ready-for-delivery',
+		icon: 'hugeicons:testing',
+		template: 'in-progress',
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		organizationTeamId: ids.teamA
+	};
+	expect(created.status()).toBe(201);
+	expect(created.request().postDataJSON()).toMatchObject(expected);
+	expect(await created.json()).toMatchObject({ id, ...expected });
+	await expect(dialog).toBeHidden();
+	const [read] = await Promise.all([
+		page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === '/api/task-metadata/bootstrap' &&
+						url.searchParams.get('organizationTeamId') === ids.teamA
+					);
+				})
+			),
+		page.reload({ waitUntil: 'domcontentloaded' })
+	]);
+	const fresh = await read.response();
+	expect(fresh?.status()).toBe(200);
+	expect((await fresh!.json()).taskStatuses.items).toContainEqual(expect.objectContaining({ id, ...expected }));
+	await status.click();
+	await expect(list.getByRole('option').filter({ has: page.getByText(name, { exact: true }) })).toHaveAttribute(
+		'aria-selected',
+		'false'
+	);
+	await expect(list.getByRole('option').filter({ has: page.getByText('open', { exact: true }) })).toHaveAttribute(
+		'aria-selected',
+		'true'
+	);
+	expect(writes).toEqual(['POST /api/task-statuses']);
+});
