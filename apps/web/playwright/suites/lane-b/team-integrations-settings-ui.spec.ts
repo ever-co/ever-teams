@@ -1623,4 +1623,72 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 		await expect(control).toHaveCount(0);
 		expect(writes).toEqual([resolveUrl]);
 	});
+
+	test('turning off invoice payments saves test mode and preserves the connector address after reload', async ({
+		page,
+		fixture
+	}) => {
+		const address = MOCK_API_ORIGIN + '/example/checkout';
+		const path = '/api/invoice-payments/connection';
+		const url = MOCK_API_ORIGIN + path;
+		let connection = { connected: true, checkoutEndpoint: address, isEnabled: true, isTestMode: false };
+		const traffic = await guardHosts(page.context());
+		await page.route(url, (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() === 'PUT') {
+				const { checkoutEndpoint, isEnabled, isTestMode } = request.postDataJSON();
+				connection = { connected: true, checkoutEndpoint, isEnabled, isTestMode };
+			} else if (request.method() !== 'GET') return route.fallback();
+			return route.fulfill({ headers: CORS_HEADERS, json: connection });
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const copy = EN.invoices.payments;
+		const section = page.locator('section#invoice-payments');
+		const endpoint = section.getByRole('textbox', { name: copy.ENDPOINT, exact: true });
+		const enabled = section.getByRole('switch', { name: copy.ENABLED, exact: true });
+		const testMode = section.getByRole('switch', { name: copy.TEST_MODE, exact: true });
+		await expect(endpoint).toHaveValue(address);
+		await expect(enabled).toBeChecked();
+		await expect(testMode).not.toBeChecked();
+		await enabled.click();
+		await testMode.click();
+		await expect(enabled).not.toBeChecked();
+		await expect(testMode).toBeChecked();
+		const expected = { checkoutEndpoint: address, isEnabled: false, isTestMode: true };
+		const [saved] = await Promise.all([
+			page.waitForResponse((resp) => resp.url() === url && resp.request().method() === 'PUT'),
+			section.getByRole('button', { name: copy.SAVE, exact: true }).click()
+		]);
+		expect(saved.status()).toBe(200);
+		expect(saved.request().postDataJSON()).toEqual(expected);
+		await expect(page.locator('[data-sonner-toast]').getByText(copy.SAVED, { exact: true })).toBeVisible();
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const fresh = page.waitForRequest(
+			(req) => reloaded && req.frame() === page.mainFrame() && req.url() === url && req.method() === 'GET'
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const read = await (await fresh).response();
+		expect(read?.status()).toBe(200);
+		expect(await read!.json()).toEqual({ connected: true, ...expected });
+		await expect(endpoint).toHaveValue(address);
+		await expect(enabled).not.toBeChecked();
+		await expect(testMode).toBeChecked();
+		expect(
+			traffic
+				.calls()
+				.filter(
+					(call) =>
+						call.origin === MOCK_API_ORIGIN &&
+						call.path.startsWith('/api/invoice-payments/') &&
+						['PUT', 'POST', 'PATCH', 'DELETE'].includes(call.method)
+				)
+				.map(({ method, path }) => ({ method, path }))
+		).toEqual([{ method: 'PUT', path }]);
+		expect(traffic.calls().filter((call) => call.origin + call.path === address)).toEqual([]);
+		expectAllowedHosts(traffic, 'saving the invoice payment connection');
+	});
 });
