@@ -208,7 +208,7 @@ const SH = copyTable(
 );
 const ED = copyTable(
 	EN.dashboard.timesheets.SHEET.EDIT,
-	['SHOW_ENTRIES', 'CELL_INPUT', 'EMPTY_HINT', 'INVALID_TITLE', 'INVALID', 'ADD_ROW'],
+	['SHOW_ENTRIES', 'CELL_INPUT', 'EMPTY_HINT', 'INVALID_TITLE', 'INVALID', 'ADD_ROW', 'LOCK_APPROVED'],
 	'dashboard.timesheets.SHEET.EDIT'
 );
 const CAL = copyTable(
@@ -2704,6 +2704,103 @@ test('booking the first time in an empty diary week shows it on the selected day
 	expect(read?.status()).toBe(200);
 	expect(await read!.json()).toContainEqual(expect.objectContaining({ ...expected, id: created.id, duration: 4500 }));
 	await assertDay();
+	expect(
+		api
+			.writes()
+			.filter((call) => call.path === LOGS_PATH || call.path.startsWith(LOGS_PATH + '/'))
+			.map((call) => [call.method, call.path])
+	).toEqual([['POST', LOGS_PATH]]);
+});
+
+test('an approved diary day keeps its entries while another day accepts time', async ({ page, fixture }) => {
+	const offset = -8;
+	const day = localDay(offset);
+	const week = weekOfLocalDay(day);
+	const other = week.find((candidate) => dayKeyOf(candidate) !== dayKeyOf(day))!;
+	const approved = logOf({
+		id: 'a2480000-0000-4000-8000-000000000001',
+		fixture,
+		employeeId: fixture.ids.employee,
+		userId: fixture.ids.user,
+		fullName: fixture.names.user,
+		taskId: fixture.ids.task,
+		taskTitle: fixture.names.task,
+		offset,
+		startHour: 10,
+		seconds: 3600
+	});
+	approved.timesheet.status = 'APPROVED';
+	const store = newStore(fixture, { logs: [approved] });
+	const api = await serveDiaryApi(page, store);
+	await signInAndVisit(page, fixture, DIARY_PATH + '?date=' + dayKeyOf(day) + '&view=week', {
+		scenario: weekSheetTests.scenarioForWrites
+	});
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const button = sheet.getByRole('button').and(sheet.getByTitle(ED.LOCK_APPROVED, { exact: true }));
+	await expect(button).toHaveText(durationOf(approved.duration));
+	await button.click();
+	const panel = page.getByRole('dialog', { name: SH.ENTRIES_LABEL, exact: true });
+	const range = entryClockOf(new Date(approved.startedAt)) + ' – ' + entryClockOf(new Date(approved.stoppedAt));
+	await expect(panel.getByRole('listitem')).toContainText(range);
+	await expect(panel.getByRole('button', { name: C.DELETE, exact: true })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	await expect(panel).toBeHidden();
+	const box = sheet.getByRole('textbox', {
+		name: copy(ED.CELL_INPUT, { task: fixture.names.task, day: sheetDayLabelOf(other) }),
+		exact: true
+	});
+	await expect(box).toHaveValue('');
+	await box.fill('0:45');
+	const save = page.waitForResponse(
+		(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_ORIGIN + LOGS_PATH
+	);
+	await box.press('Enter');
+	const response = await save;
+	expect(response.status()).toBe(201);
+	const start = new Date(other);
+	start.setHours(PLACEMENT_START_HOUR, 0, 0, 0);
+	const expected = {
+		taskId: fixture.ids.task,
+		employeeId: fixture.ids.employee,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		startedAt: isoOf(start),
+		stoppedAt: isoOf(new Date(start.getTime() + 45 * 60_000))
+	};
+	expect(response.request().postDataJSON()).toMatchObject(expected);
+	const created = await response.json();
+	expect(created).toMatchObject({ ...expected, duration: 2700 });
+	await expect(box).toHaveValue(durationOf(2700));
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin + url.pathname === MOCK_ORIGIN + LOGS_PATH &&
+					url.searchParams.get('employeeIds[0]') === fixture.ids.employee
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const refreshed = await (await read).response();
+	expect(refreshed?.status()).toBe(200);
+	expect(await refreshed!.json()).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				id: approved.id,
+				startedAt: approved.startedAt,
+				stoppedAt: approved.stoppedAt,
+				duration: 3600,
+				timesheet: expect.objectContaining({ status: 'APPROVED' })
+			}),
+			expect.objectContaining({ ...expected, id: created.id, duration: 2700 })
+		])
+	);
+	await expect(box).toHaveValue(durationOf(2700));
+	await expect(button).toHaveText(durationOf(approved.duration));
 	expect(
 		api
 			.writes()
