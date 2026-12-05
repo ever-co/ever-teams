@@ -2839,3 +2839,70 @@ test('taking back a reaction on a task comment keeps the teammate’s reaction',
 	await assertChip(false);
 	expect(writes).toEqual([toggleBody, toggleBody]);
 });
+
+test('replacing a mention before posting a task comment keeps only the chosen teammate', async ({ page, fixture }) => {
+	const { ids, names } = fixture;
+	const [root] = commentsServed(ids);
+	const id = uuid('000000000b77');
+	const { store } = await serveTaskDetail(page, ids, { comments: [root] });
+	const isComment = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/comment';
+	const posts: Array<Record<string, unknown>> = [];
+	await page.route(isComment, (route) => {
+		if (route.request().method() !== 'POST') return route.fallback();
+		const body = route.request().postDataJSON() as Record<string, unknown>;
+		posts.push(body);
+		const saved = { ...root, ...body, id, createdAt: new Date().toISOString() };
+		store.comments.push(saved);
+		return route.fulfill({ status: 201, headers: CORS_HEADERS, json: saved });
+	});
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const activity = sectionByHeading(page, C.ACTIVITY);
+	await activity.scrollIntoViewIfNeeded();
+	const field = activity.getByRole('combobox', { name: EN.taskDrawer.ADD_COMMENT, exact: true });
+	const options = activity.getByRole('listbox', { name: EN.taskDrawer.MENTION, exact: true });
+	for (const name of [names.user, names.teammate]) {
+		await field.fill('@');
+		await options
+			.getByRole('option')
+			.filter({ has: page.getByText(name, { exact: true }) })
+			.click();
+		await expect(field).toHaveValue('@' + name + ' ');
+		await expect(options).toBeHidden();
+	}
+	const comment = '@' + names.teammate + ' please review the estimate.';
+	await field.press('End');
+	await page.keyboard.insertText('please review the estimate.');
+	await expect(field).toHaveValue(comment);
+	const [reply] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'POST' &&
+				isComment(new URL(resp.url()))
+		),
+		field.press('Control+Enter')
+	]);
+	const expected = {
+		comment,
+		entity: 'Task',
+		entityId: ids.task,
+		entityName: TASK_TITLE,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		mentionEmployeeIds: [ids.teammateEmployee]
+	};
+	expect(posts).toEqual([expected]);
+	expect(reply.status()).toBe(201);
+	expect(await reply.json()).toMatchObject({ id, ...expected });
+	const displayed = activity.getByRole('paragraph').filter({ hasText: comment });
+	await expect(displayed).toHaveText(comment);
+	const after = commentsAfterReload(page, ids);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await activity.scrollIntoViewIfNeeded();
+	const fresh = await (await after).response();
+	expect(fresh?.status()).toBe(200);
+	expect((await fresh!.json()).items).toContainEqual(expect.objectContaining({ id, ...expected }));
+	await expect(displayed).toHaveText(comment);
+	await expect(activity.getByText(root.comment, { exact: true })).toBeVisible();
+	expect(posts).toEqual([expected]);
+});
