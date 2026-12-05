@@ -1889,3 +1889,69 @@ test('a narrowed Inbox keeps the answer on Escape and returns to the question af
 	await expect(row).toBeFocused();
 	expect(posts().map((call) => parseBody(call))).toEqual([{ text }]);
 });
+
+test('an open meeting invitation offers Join when the meeting opens and removes it when the meeting ends', async ({
+	page,
+	fixture
+}) => {
+	const id = 'weekly-planning-invitation';
+	const title = 'Weekly planning';
+	const start = Date.now();
+	const minute = 60_000;
+	const appointment = {
+		id: 'weekly-planning-appointment',
+		agenda: title,
+		startDateTime: new Date(start + 15 * minute).toISOString(),
+		endDateTime: new Date(start + 45 * minute).toISOString(),
+		location:
+			APP_ORIGIN +
+			'/meet/jitsi?' +
+			new URLSearchParams({ room: Buffer.from('weekly-planning').toString('base64') }),
+		host: { name: fixture.names.teammate }
+	};
+	const invitedUrl = MOCK_ORIGIN + '/api/employee-appointment/invited';
+	await page.route(
+		(url) => url.origin + url.pathname === invitedUrl,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: [appointment] });
+		}
+	);
+	const harness = await serveInbox(page, {
+		items: [
+			notice(id, {
+				type: 'Meeting',
+				title: 'You are invited to "' + title + '"',
+				entity: 'EmployeeAppointment',
+				entityId: appointment.id,
+				metadata: { sentByEmployeeId: fixture.ids.teammateEmployee },
+				recipient: { isRead: true }
+			})
+		]
+	});
+	const read = page.waitForResponse(
+		(response) => response.request().method() === 'GET' && response.url().split('?')[0] === invitedUrl
+	);
+	await openInbox(page, fixture);
+	const row = rowButton(page, id);
+	await expect(row).toBeVisible();
+	await page.clock.install({ time: new Date(start) });
+	await row.click();
+	const response = await read;
+	expect(response.ok()).toBe(true);
+	expect(await response.json()).toEqual([appointment]);
+	const detail = aside(page);
+	const meetings = detail.getByRole('button', { name: 'Open meetings', exact: true });
+	const join = detail.getByRole('button', { name: 'Join ' + title, exact: true });
+	await expect(meetings).toBeVisible();
+	await expect(detail.getByText(title, { exact: true })).toBeVisible();
+	await expect(join).toHaveCount(0);
+	await page.clock.fastForward(6 * minute);
+	await expect(join).toBeVisible();
+	await expect(join).toBeEnabled();
+	await page.clock.fastForward(40 * minute);
+	await expect(join).toHaveCount(0);
+	await expect(meetings).toBeVisible();
+	await expect(page).toHaveURL(APP_ORIGIN + INBOX_PATH);
+	expect(harness.calls.filter((call) => call.method !== 'GET')).toEqual([]);
+});
