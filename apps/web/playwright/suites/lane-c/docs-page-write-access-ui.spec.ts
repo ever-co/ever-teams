@@ -1267,18 +1267,24 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 		);
 		await reader.goto(copied, { waitUntil: 'domcontentloaded' });
 		const target = blockAnchor(reader, BLOCK_PARAGRAPH);
-		const highlighted = reader.locator('.docs-active-block[data-block-id], .docs-active-block[data-blockid]');
-		await expect
-			.poll(() =>
-				highlighted.evaluateAll((nodes) =>
-					nodes.map((node) => node.getAttribute('data-block-id') ?? node.getAttribute('data-blockid'))
-				)
-			)
-			.toEqual([BLOCK_PARAGRAPH]);
-		await expect(target).toHaveText(TEXT.paragraph);
-		await expect(target).toBeInViewport();
 		const fresh = await documentRead;
 		expect(fresh.status()).toBe(200);
+		// The highlight lasts four seconds. Check each rendered frame once the reader receives the document.
+		await reader.waitForFunction(
+			(id) => {
+				const marked = document.querySelectorAll(
+					'.docs-active-block[data-block-id], .docs-active-block[data-blockid]'
+				);
+				return (
+					marked.length === 1 &&
+					(marked[0].getAttribute('data-block-id') ?? marked[0].getAttribute('data-blockid')) === id
+				);
+			},
+			BLOCK_PARAGRAPH,
+			{ polling: 'raf', timeout: 15_000 }
+		);
+		await expect(target).toHaveText(TEXT.paragraph);
+		await expect(target).toBeInViewport();
 		expect(await fresh.json()).toMatchObject({ id: PAGE_ID, canWrite: false });
 		await expect(notice(reader, 'note', TEXT.noWriteAccess)).toBeVisible();
 		await expect(editableEditor(reader)).toHaveCount(0);
@@ -1453,4 +1459,65 @@ test('the document outline jumps to the correct section after an empty heading',
 	await expect(start).toBeInViewport({ ratio: 1 });
 	await expect(target).not.toBeInViewport();
 	await expect(page).toHaveURL(new RegExp('/docs/' + PAGE_ID + '$'));
+});
+
+test('checking off one document action item preserves the unfinished item after reload', async ({ page, fixture }) => {
+	const { documentUrl, contentUrl, editor } = await openAutosavedDocument(page, fixture);
+	const names = ['Review the draft', 'Send the summary'];
+	const item = (text: string, checked: boolean) =>
+		expect.objectContaining({
+			type: 'taskItem',
+			attrs: expect.objectContaining({ checked }),
+			content: [expect.objectContaining({ type: 'paragraph', content: [{ type: 'text', text }] })]
+		});
+	const expectedList = (checked: boolean) =>
+		expect.objectContaining({ type: 'taskList', content: [item(names[0], checked), item(names[1], false)] });
+	await editor.getByText(TEXT.paragraph, { exact: true }).click();
+	await page.keyboard.press('End');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('[ ] ');
+	await page.keyboard.insertText(names[0]);
+	await page.keyboard.press('Enter');
+	await page.keyboard.insertText(names[1]);
+	const boxes = editor.getByRole('checkbox');
+	const firstBox = editor.getByRole('checkbox', { name: 'Task item checkbox for ' + names[0], exact: true });
+	const secondBox = editor.getByRole('checkbox', { name: 'Task item checkbox for ' + names[1], exact: true });
+	await expect(boxes).toHaveCount(2);
+	await expect(firstBox).not.toBeChecked();
+	await expect(secondBox).not.toBeChecked();
+	const firstChecked = page.waitForResponse((resp) => {
+		if (resp.request().method() !== 'PUT' || resp.url().split('?')[0] !== contentUrl) return false;
+		const blocks = resp.request().postDataJSON().contentJson.content as Array<{
+			type: string;
+			content?: Array<{ attrs?: { checked?: boolean } }>;
+		}>;
+		return blocks.find((block) => block.type === 'taskList')?.content?.[0]?.attrs?.checked === true;
+	});
+	await firstBox.check({ timeout: 15000 });
+	const saved = await firstChecked;
+	expect(saved.status()).toBe(200);
+	expect(saved.request().postDataJSON().contentJson.content).toContainEqual(expectedList(true));
+	const stored = await saved.json();
+	await expect(secondBox).not.toBeChecked();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.method() === 'GET' &&
+					req.frame() === page.mainFrame() &&
+					req.url().split('?')[0] === documentUrl
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect(await read!.json()).toMatchObject({
+		version: stored.version,
+		updatedAt: stored.updatedAt,
+		contentJson: { content: expect.arrayContaining([expectedList(true)]) }
+	});
+	await expect(editor.getByRole('listitem').getByRole('paragraph')).toHaveText(names);
+	await expect(firstBox).toBeChecked();
+	await expect(secondBox).not.toBeChecked();
 });
