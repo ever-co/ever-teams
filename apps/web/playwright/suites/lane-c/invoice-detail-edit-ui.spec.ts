@@ -2270,4 +2270,98 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 			['PUT', WITH_ITEMS_PATH]
 		]);
 	});
+
+	test('saving changes to a sent invoice preserves the corrected note when resending is refused', async ({
+		page,
+		fixture
+	}) => {
+		const source = servedInvoice({ status: 'SENT' });
+		const store = await serveInvoices(page, {
+			invoice: source,
+			emailRefusal: { status: 503, message: 'Delivery unavailable' }
+		});
+		const detailPath = INVOICES_PATH + '/' + INVOICE_ID;
+		const emailPath = '/invoices/email/' + encodeURIComponent(CLIENT_EMAIL);
+		const note = 'Please use the revised purchase order.';
+		await signInAndVisit(page, fixture, detailPath, { scenario: FULL_SET });
+		await expect(contentRegion(page).getByText(SERVED_NOTE, { exact: true })).toBeVisible();
+		await openMenu(page);
+		await menuItem(page, EN.common.EDIT).click();
+		await fieldInput(page, NEW.terms.NOTE).fill(note);
+		await primaryButton(page, T.edit.SAVE).first().click();
+		const confirm = openDialog(page);
+		const saveResponse = page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'PUT' &&
+				resp.url() === MOCK_API_ORIGIN + '/api' + WITH_ITEMS_PATH
+		);
+		const afterSave = saveResponse.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'PUT' &&
+					req.url() === MOCK_API_ORIGIN + '/api' + emailPath
+			)
+		);
+		const [saved, resend] = await Promise.all([
+			saveResponse,
+			afterSave,
+			expect(
+				page
+					.locator('[data-sonner-toast]')
+					.getByText(filled(T.edit.SAVED_NOT_SENT, { number: SERVED_NUMBER }), { exact: true })
+			).toBeVisible(),
+			confirm.getByRole('button', { name: T.edit.confirm.SAVE_AND_SEND_AGAIN, exact: true }).click()
+		]);
+		const refused = await resend.response();
+		const expected = { id: INVOICE_ID, terms: termsOf(note), status: 'SENT' };
+		expect(saved.request().postDataJSON()).toMatchObject({
+			terms: termsOf(note),
+			status: 'SENT',
+			organizationId: ORG_ID,
+			tenantId: TENANT_ID
+		});
+		expect(saved.status()).toBe(200);
+		expect(await saved.json()).toMatchObject(expected);
+		expect(resend.postDataJSON()).toEqual({
+			params: {
+				invoiceNumber: SERVED_NUMBER,
+				invoiceId: INVOICE_ID,
+				isEstimate: false,
+				organizationId: ORG_ID,
+				tenantId: TENANT_ID
+			},
+			tenantId: TENANT_ID,
+			organizationId: ORG_ID
+		});
+		expect(refused?.status()).toBe(503);
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href);
+
+		const [read] = await Promise.all([
+			page
+				.waitForEvent(
+					'framenavigated',
+					(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname === detailPath
+				)
+				.then(() =>
+					page.waitForRequest(
+						(req) =>
+							req.frame() === page.mainFrame() &&
+							req.method() === 'GET' &&
+							req.url().split('?')[0] === MOCK_API_ORIGIN + '/api' + DETAIL_READ_PATH
+					)
+				),
+			page.goto(new URL(detailPath, APP_ORIGIN).href, { waitUntil: 'domcontentloaded' })
+		]);
+		const fresh = await read.response();
+		expect(fresh?.status()).toBe(200);
+		expect(await fresh!.json()).toMatchObject(expected);
+		await expect(standingBadge(page)).toHaveText(T.status.SENT);
+		await expect(contentRegion(page).getByText(note, { exact: true })).toBeVisible();
+		expect(store.writesOf().map((call) => [call.method, call.path])).toEqual([
+			['PUT', WITH_ITEMS_PATH],
+			['PUT', emailPath]
+		]);
+	});
 });
