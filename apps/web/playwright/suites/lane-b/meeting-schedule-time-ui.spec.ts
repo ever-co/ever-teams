@@ -578,3 +578,123 @@ test('correcting a guest address keeps the participants already added', async ({
 	]);
 	expect(posts).toHaveLength(1);
 });
+
+test('a host can rename an ongoing meeting after correcting a past reschedule', async ({ app, fixture, page }) => {
+	const originalTitle = 'January ongoing review';
+	const renamedTitle = 'January ongoing review renamed';
+	const startDateTime = '2028-01-15T10:00:27.000Z';
+	const endDateTime = '2028-01-15T10:30:27.000Z';
+
+	const seeded = await page.request.post(`${MOCK_ORIGIN}/api/employee-appointment`, {
+		data: {
+			employeeId: fixture.ids.employee,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			agenda: originalTitle,
+			location: `${APP_ORIGIN}/meet/jitsi?room=${encodeURIComponent(
+				Buffer.from('january-room').toString('base64')
+			)}`,
+			startDateTime,
+			endDateTime
+		}
+	});
+
+	expect(seeded.ok()).toBe(true);
+	const { id } = (await seeded.json()) as { id: string };
+	expect(id).toBeTruthy();
+
+	await page.clock.setFixedTime(new Date('2028-01-15T10:11:00.000Z'));
+
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/user/me',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const user = await response.json();
+			return route.fulfill({ response, json: { ...user, timeZone: 'Europe/Madrid' } });
+		}
+	);
+
+	const collection = MOCK_ORIGIN + '/api/employee-appointment';
+	const collectionPath = new URL(collection).pathname;
+	const writes: Array<{ method: string; path: string; body: Record<string, unknown> | null }> = [];
+
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin !== MOCK_ORIGIN ||
+			!(url.pathname === collectionPath || url.pathname.startsWith(collectionPath + '/'))
+		)
+			return;
+		const method = request.method();
+		if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+			writes.push({ method, path: url.pathname, body: request.postDataJSON() });
+		}
+	});
+
+	await app('/meet', { requireShell: false });
+
+	const cards = page.getByTestId('scheduled-meeting');
+	const card = cards.filter({ hasText: originalTitle });
+	await expect(card.getByRole('button', { name: `Join ${originalTitle}`, exact: true })).toBeVisible();
+	await card.getByRole('button', { name: `Actions for ${originalTitle}`, exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+
+	const dialog = page.getByRole('dialog');
+	await expect(dialog.getByTestId('meeting-time-zone')).toContainText('Europe/Madrid');
+	await expect(dialog.locator('#meeting-time')).toHaveValue(/^0?11:00(?:\s*AM)?$/i);
+
+	const title = dialog.locator('#meeting-title');
+	await expect(title).toHaveValue(originalTitle);
+
+	await title.fill(renamedTitle);
+	await dialog.locator('#meeting-time').fill('11:10');
+	await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
+
+	await expect(dialog.getByRole('alert')).toHaveText('Pick a time that has not passed.');
+	expect(writes).toEqual([]);
+	await expect(title).toHaveValue(renamedTitle);
+	await expect(dialog.locator('#meeting-time')).toHaveValue(/^0?11:10(?:\s*AM)?$/i);
+
+	await dialog.locator('#meeting-time').fill('11:00');
+	await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
+	await expect(dialog).toBeHidden();
+	await expect(cards.filter({ hasText: renamedTitle })).toBeVisible();
+
+	expect(writes).toEqual([
+		{
+			method: 'PUT',
+			path: collectionPath + '/' + id,
+			body: expect.objectContaining({ agenda: renamedTitle, startDateTime, endDateTime })
+		}
+	]);
+
+	let reloaded = false;
+	page.on('framenavigated', (frame) => {
+		if (frame === page.mainFrame()) reloaded = true;
+	});
+	const reread = page.waitForRequest(
+		(req) =>
+			reloaded &&
+			req.frame() === page.mainFrame() &&
+			req.method() === 'GET' &&
+			req.url().split('?')[0] === collection
+	);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await reread).response();
+	expect(response?.status()).toBe(200);
+	const stored = (await response!.json()) as { items: Array<Record<string, unknown>> };
+	expect(stored.items.filter((item) => item.id === id)).toEqual([
+		expect.objectContaining({
+			id,
+			agenda: renamedTitle,
+			startDateTime,
+			endDateTime
+		})
+	]);
+
+	expect(writes).toHaveLength(1);
+	await expect(cards.getByRole('button', { name: `Actions for ${originalTitle}`, exact: true })).toHaveCount(0);
+	await expect(cards).toHaveCount(1);
+	await expect(cards.getByRole('button', { name: `Actions for ${renamedTitle}`, exact: true })).toBeVisible();
+});
