@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Frame, Locator } from '@playwright/test';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN, mockReset, signInAndVisit } from '../../helpers';
+import { APP_ORIGIN, mockReset, overrideRuntimeEnv, signInAndVisit } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -2412,4 +2412,115 @@ test('moving a project start past its target moves the target one calendar month
 	await expect(start).toHaveText('Dec 10');
 	await expect(end).toHaveText('Jan 10, 2027');
 	expect(harness.writesAfter(0)).toEqual(['PUT ' + path]);
+});
+
+test('restoring from a project trash returns the task to that project’s task list', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_TRASH_ENABLED: 'true' });
+	const { ids, names } = fixture;
+	const [task, other, otherActive] = servedTasks(fixture);
+	const otherProject = uuidOf('0000000000bb');
+	const activeTasks: ServedTask[] = [{ ...otherActive, projectId: otherProject }];
+	await serveProject(page, ids, names, { tasks: activeTasks });
+	const removed = [
+		{ id: String(task.id), title: String(task.title), projectId: ids.project, deletedAt: dayIso(-1) },
+		{ id: String(other.id), title: String(other.title), projectId: otherProject, deletedAt: dayIso(-2) }
+	];
+	const trashPath = '/api/tasks/trash';
+	const restorePath = '/api/tasks/' + String(task.id) + '/recover';
+	const writes: string[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && [trashPath, restorePath].includes(url.pathname),
+		(route) => {
+			const req = route.request(),
+				url = new URL(req.url());
+			if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (url.pathname === trashPath && req.method() === 'GET') {
+				const projectId = url.searchParams.get('projectId');
+				const rows = removed.filter((row) => !projectId || row.projectId === projectId);
+				const skip = Number(url.searchParams.get('skip') ?? 0),
+					take = Number(url.searchParams.get('take') ?? 50);
+				return route.fulfill({
+					headers: CORS_HEADERS,
+					json: { items: rows.slice(skip, skip + take), total: rows.length }
+				});
+			}
+			if (req.method() === 'PUT' && url.pathname === restorePath) {
+				writes.push(url.pathname);
+				const index = removed.findIndex((row) => row.id === String(task.id));
+				if (index < 0)
+					return route.fulfill({ status: 404, headers: CORS_HEADERS, json: { message: 'No task in trash' } });
+				removed.splice(index, 1);
+				activeTasks.push(task);
+				return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			}
+			return route.fallback();
+		}
+	);
+	await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+	await settle(page);
+	const trashRead = page.waitForRequest((req) => {
+		const url = new URL(req.url());
+		return (
+			req.method() === 'GET' &&
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === trashPath &&
+			url.searchParams.get('projectId') === ids.project &&
+			url.searchParams.get('organizationTeamId') === ids.teamA
+		);
+	});
+	await sectionsTablist(page).getByRole('tab', { name: EN.taskTrash.TAB, exact: true }).click();
+	const list = await trashRead;
+	expect(Object.fromEntries(new URL(list.url()).searchParams)).toEqual({
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		organizationTeamId: ids.teamA,
+		projectId: ids.project,
+		skip: '0',
+		take: '50'
+	});
+	const listed = await list.response();
+	expect(listed?.ok()).toBe(true);
+	expect((await listed!.json()).items).toEqual([expect.objectContaining({ id: task.id, projectId: ids.project })]);
+	const target = page.getByRole('listitem').filter({ has: page.getByText(String(task.title), { exact: true }) });
+	await expect(target).toBeVisible();
+	await expect(page.getByText(String(other.title), { exact: true })).toHaveCount(0);
+	const put = page.waitForResponse(
+		(resp) => resp.request().method() === 'PUT' && resp.url().split('?')[0] === MOCK_API_ORIGIN + restorePath
+	);
+	await target.getByRole('button', { name: 'Restore', exact: true }).click();
+	const restored = await put;
+	expect(restored.status()).toBe(204);
+	expect(Object.fromEntries(new URL(restored.url()).searchParams)).toEqual({
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA
+	});
+	await expect(target).toHaveCount(0);
+	await sectionsTablist(page)
+		.getByRole('tab', { name: /^Tasks\b/ })
+		.click();
+	const activeRow = page.locator(CONTENT).getByText(String(task.title), { exact: true });
+	await expect(activeRow).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + TASKS_ROUTE
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	expect((await read!.json()).items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: task.id, projectId: ids.project }),
+			expect.objectContaining({ id: otherActive.id, projectId: otherProject })
+		])
+	);
+	await expect(page.locator(CONTENT).getByText(String(otherActive.title), { exact: true })).toHaveCount(0);
+	await expect(activeRow).toBeVisible();
+	await expect(page.locator(CONTENT).getByText(String(other.title), { exact: true })).toHaveCount(0);
+	expect(writes).toEqual([restorePath]);
 });
