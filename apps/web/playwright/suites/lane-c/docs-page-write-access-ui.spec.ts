@@ -2089,3 +2089,88 @@ test('correcting a document comment keeps it on the original paragraph after rel
 		}
 	]);
 });
+
+test('reloading a document locked during editing replaces the unsaved draft with its locked text', async ({
+	page,
+	fixture
+}) => {
+	const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	const saveUrl = documentUrl + '/content';
+	const initial = stubPageOf(fixture, { canWrite: true });
+	const publishedText = 'Published plan.';
+	const locked = {
+		...initial,
+		canWrite: false,
+		isLocked: true,
+		updatedAt: '2026-01-06T09:00:00.000Z',
+		version: 2,
+		contentHtml: '<p>' + publishedText + '</p>',
+		contentJson: {
+			type: 'doc',
+			content: [
+				{
+					type: 'paragraph',
+					attrs: { blockId: BLOCK_PARAGRAPH },
+					content: [{ type: 'text', text: publishedText }]
+				}
+			]
+		}
+	};
+	await stubDocsPage(page, fixture, { canWrite: true });
+	let remoteLocked = false;
+	const changes = docsWritesSent(page);
+	await page.route(
+		(url) => [documentUrl, saveUrl].includes(url.origin + url.pathname),
+		async (route) => {
+			const req = route.request();
+			const url = new URL(req.url());
+			if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (url.origin + url.pathname === documentUrl && req.method() === 'GET')
+				return route.fulfill({ headers: CORS_HEADERS, json: remoteLocked ? locked : initial });
+			if (url.origin + url.pathname === saveUrl && req.method() === 'PUT' && remoteLocked)
+				return route.fulfill({
+					status: 423,
+					headers: CORS_HEADERS,
+					json: { statusCode: 423, message: 'Document locked' }
+				});
+			return route.fallback();
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const editor = editableEditor(page);
+	await editor.getByText(TEXT.paragraph, { exact: true }).click();
+	remoteLocked = true;
+	await page.keyboard.press('End');
+	const suffix = ' Draft revision.';
+	const draft = TEXT.paragraph + suffix;
+	const [refused] = await Promise.all([
+		page.waitForResponse((resp) => resp.url() === saveUrl && resp.request().method() === 'PUT'),
+		page.keyboard.insertText(suffix)
+	]);
+	expect(refused.status()).toBe(423);
+	const body = refused.request().postDataJSON();
+	expect(body.contentHtml).toContain(draft);
+	expect(body.contentJson.content).toContainEqual(
+		expect.objectContaining({ type: 'paragraph', content: [{ type: 'text', text: draft }] })
+	);
+	const warning = page.getByRole('alert').filter({ hasText: EN_DOCS.LOCKED_WHILE_EDITING });
+	await expect(warning).toBeVisible();
+	await expect(editor.getByText(draft, { exact: true })).toBeVisible();
+	const [read] = await Promise.all([
+		page.waitForRequest((req) => {
+			const url = new URL(req.url());
+			return (
+				req.frame() === page.mainFrame() && req.method() === 'GET' && url.origin + url.pathname === documentUrl
+			);
+		}),
+		warning.getByRole('button', { name: EN_DOCS.RELOAD, exact: true }).click()
+	]);
+	const response = await read.response();
+	expect(response?.status()).toBe(200);
+	expect(await response?.json()).toEqual(locked);
+	await expect(notice(page, 'note', TEXT.locked)).toBeVisible();
+	await expect(page.locator('article').getByText(publishedText, { exact: true })).toBeVisible();
+	await expect(page.locator('article').getByText(draft, { exact: true })).toHaveCount(0);
+	await expect(editor).toHaveCount(0);
+	expect(changes).toEqual([{ method: 'PUT', path: DOCS_BASE + '/' + PAGE_ID + '/content' }]);
+});
