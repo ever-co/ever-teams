@@ -15,6 +15,7 @@ import { WorkspaceDangerSection } from './workspace-danger-section';
 import { WorkspaceDataSection } from './workspace-data-section';
 import { WorkspaceFormatsSection } from './workspace-formats-section';
 import { WorkspaceIdentitySection } from './workspace-identity-section';
+import { WorkspaceLicenceSection } from './workspace-licence-section';
 import { WorkspacePrivateProjectsSection } from './workspace-private-projects-section';
 import { WorkspaceRatesSection } from './workspace-rates-section';
 import { WorkspaceSettingsSkeleton } from './workspace-settings-skeleton';
@@ -92,6 +93,8 @@ export function WorkspaceSettingsPage() {
 				canEdit={settings.canEdit}
 				saveEnforcePrivateProjects={saveEnforcePrivateProjects}
 			/>
+			{/* Read only, for the administrators of a self-hosted workspace; nothing else on this page depends on it */}
+			<WorkspaceLicenceSection />
 			{dataExport.canExport && (
 				<WorkspaceDataSection
 					isExporting={dataExport.isExporting}
