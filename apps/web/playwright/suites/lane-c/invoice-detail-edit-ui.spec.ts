@@ -2068,4 +2068,67 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 			['PUT', ACTION_PATH]
 		]);
 	});
+
+	test('an invoice with a tax-exempt line keeps its total when opened for editing', async ({ page, fixture }) => {
+		const store = await serveInvoices(page, {
+			invoice: servedInvoice({
+				tax: 10,
+				discountValue: 0,
+				totalValue: 210,
+				invoiceItems: servedInvoice().invoiceItems.map((item, index) => ({
+					...item,
+					quantity: 1,
+					price: 100,
+					totalValue: 100,
+					applyTax: index === 0
+				}))
+			})
+		});
+		const detailPath = INVOICES_PATH + '/' + INVOICE_ID;
+		await signInAndVisit(page, fixture, detailPath, { scenario: FULL_SET });
+		const expectedRows = [
+			NEW.adjustments.SUBTOTAL + ' = ' + money(200),
+			filled(T.detail.TAX_PERCENT, { percent: percentText(10) }) + ' = ' + percentText(10),
+			NEW.TOTAL + ' = ' + money(210)
+		];
+		const checkPaper = async () => {
+			await expect(contentRegion(page).getByText(LINE_ONE, { exact: true })).toBeVisible();
+			await expect(contentRegion(page).getByText(LINE_TWO, { exact: true })).toBeVisible();
+			await expect.poll(async () => (await totalsPairs(page)).slice(-3)).toEqual(expectedRows);
+		};
+		await checkPaper();
+		await openMenu(page);
+		await menuItem(page, EN.common.EDIT).click();
+		await expect(
+			page.getByText(filled(T.edit.NOT_FROM_TIME_TITLE, { number: String(SERVED_NUMBER) }), { exact: true })
+		).toBeVisible();
+		await expect(page.getByText(T.edit.NOT_FROM_TIME_MESSAGE, { exact: true })).toBeVisible();
+		await expect(primaryButton(page, T.edit.SAVE)).toHaveCount(0);
+		let committed = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) committed = true;
+		});
+		const fresh = page.waitForRequest(
+			(req) =>
+				committed &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				new URL(req.url()).pathname === '/api' + DETAIL_READ_PATH
+		);
+		await page.goto(new URL(detailPath, page.url()).href, { waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.ok()).toBe(true);
+		expect(await response!.json()).toMatchObject({
+			id: INVOICE_ID,
+			status: 'DRAFT',
+			tax: 10,
+			totalValue: 210,
+			invoiceItems: [
+				{ description: LINE_ONE, applyTax: true },
+				{ description: LINE_TWO, applyTax: false }
+			]
+		});
+		await checkPaper();
+		expect(store.writesOf()).toEqual([]);
+	});
 });
