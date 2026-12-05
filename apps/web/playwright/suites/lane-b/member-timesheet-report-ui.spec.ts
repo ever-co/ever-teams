@@ -1223,6 +1223,70 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 
 	test.describe('phone', () => {
 		test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+		test('filtering rejected time on a phone keeps the full status and member name readable', async ({
+			page,
+			fixture
+		}) => {
+			const week = servedWeek();
+			const state = newStore(fixture, week);
+			const api = await serveTimesheetApi(page, state);
+			const entry = servedLogs(fixture, week).find((log) => log.id === 'teammate-denied');
+			if (!entry) throw new Error('Missing rejected teammate entry');
+			const timeRange = timeRangeOf(new Date(String(entry.startedAt)), new Date(String(entry.stoppedAt)));
+			await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+			await openServedWeek(page, api, week);
+			await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).tap();
+			await expect(logRows(page)).toHaveCount(6);
+			const filter = (label: string) => statusStrip(page).getByRole('button', { name: new RegExp('^' + label) });
+			await filter(T.STATUS.DENIED).tap();
+			await expect(filter(T.STATUS.DENIED)).toHaveAttribute('aria-pressed', 'true');
+			await expect(logRows(page)).toHaveCount(1);
+			const row = logRows(page).filter({
+				has: page.getByRole('link', { name: 'Suite teammate task', exact: true })
+			});
+			await row.scrollIntoViewIfNeeded();
+			const visibleText = (value: string) => row.getByText(value, { exact: true }).and(row.locator(':visible'));
+			await expect(visibleText(copy(T.REJECTION_REASON, { reason: 'Wrong day' }))).toBeVisible();
+			for (const value of [T.STATUS.DENIED, timeRange, fixture.names.teammate]) {
+				const label = visibleText(value);
+				await expect(label).toBeVisible();
+				const available = await label.evaluate((element) => {
+					const range = document.createRange();
+					range.selectNodeContents(element);
+					const text = range.getBoundingClientRect();
+					let left = 0,
+						right = document.documentElement.clientWidth;
+					for (let box: Element | null = element; box; box = box.parentElement) {
+						if (getComputedStyle(box).overflowX === 'visible') continue;
+						const start = box.getBoundingClientRect().left + box.clientLeft;
+						left = Math.max(left, start);
+						right = Math.min(right, start + box.clientWidth);
+					}
+					return {
+						width: text.width,
+						overflowsBy: Math.max(
+							left - text.left,
+							text.right - right,
+							element.scrollWidth - element.clientWidth
+						)
+					};
+				});
+				expect(available.width, value).toBeGreaterThan(0);
+				expect(available.overflowsBy, value + ' is readable without horizontal scrolling').toBeLessThanOrEqual(
+					1
+				);
+			}
+			await filter(T.STATUS.ALL).tap();
+			await expect(filter(T.STATUS.ALL)).toHaveAttribute('aria-pressed', 'true');
+			await expect(logRows(page)).toHaveCount(6);
+			expect(
+				api.calls.filter(
+					(call) =>
+						call.path.startsWith(LOGS_PATH) && ['PUT', 'POST', 'DELETE', 'PATCH'].includes(call.method)
+				)
+			).toEqual([]);
+		});
+
 		test('tapping a timesheet entry on a phone opens that task and returns to the same list', async ({
 			page,
 			fixture
