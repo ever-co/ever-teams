@@ -133,3 +133,67 @@ test('clearing the meeting participants opens a personal board in the same phone
 	expect(popupCount).toBe(0);
 	expect(invitationWriteCount).toBe(0);
 });
+
+test('starting a meeting with clipboard access denied shows the teammate and room link', async ({
+	app,
+	page,
+	fixture,
+	context
+}) => {
+	await context.grantPermissions([], { origin: APP_ORIGIN });
+	await page.route(
+		(url) => url.origin === APP_ORIGIN && url.pathname === '/api/livekit',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ json: { token: 'synthetic-livekit-token' } });
+		}
+	);
+	await app('/team/tasks', { scenario: { manager: false } });
+	expect(
+		await page.evaluate(
+			async () => (await navigator.permissions.query({ name: 'clipboard-write' as PermissionName })).state
+		)
+	).toBe('denied');
+	await page.getByRole('button', { name: 'Account menu', exact: true }).tap();
+	await page.getByRole('button', { name: 'Collaborate', exact: true }).tap();
+	const dialog = page
+		.getByRole('dialog')
+		.filter({ has: page.getByRole('heading', { name: 'Collaborate', exact: true }) });
+	const teammate = dialog
+		.getByRole('checkbox')
+		.filter({ has: page.getByText(fixture.names.teammate, { exact: true }) });
+	await teammate.tap();
+	await expect(teammate).toBeChecked();
+	await expect(dialog.getByText('You and 1 teammate', { exact: true })).toBeVisible();
+	const link = dialog
+		.locator('section')
+		.filter({ has: page.getByRole('heading', { name: 'Room link', exact: true }) })
+		.locator('span[title]');
+	await expect(link).toHaveAttribute('title', /\/meet\/livekit\?roomName=/);
+	const expected = new URL((await link.getAttribute('title'))!);
+	expect(expected.origin).toBe(APP_ORIGIN);
+	const info = page
+		.locator('[data-sonner-toast]')
+		.filter({
+			has: page.getByText('Send it to ' + fixture.names.teammate + ' so they can join.', { exact: true })
+		});
+	const [answer] = await Promise.all([
+		page.waitForResponse((r) => {
+			const url = new URL(r.url());
+			return (
+				url.origin === APP_ORIGIN &&
+				url.pathname === '/api/livekit' &&
+				r.request().method() === 'GET' &&
+				url.searchParams.get('roomName') === expected.searchParams.get('roomName')
+			);
+		}),
+		Promise.all([
+			expect(info.getByText(expected.href, { exact: true })).toBeVisible(),
+			dialog.getByRole('button', { name: 'Start meeting', exact: true }).tap()
+		])
+	]);
+	expect(answer.ok()).toBe(true);
+	await expect(page).toHaveURL(expected.href);
+	await expect(page.getByTestId('meet-join-now')).toBeVisible({ timeout: 30_000 });
+	expect(context.pages()).toHaveLength(1);
+});
