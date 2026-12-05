@@ -1985,3 +1985,107 @@ test('following a muted document restores its subscription after reload', async 
 		{ method: 'POST', path: followPath }
 	]);
 });
+
+test('correcting a document comment keeps it on the original paragraph after reload', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const rootId = 'ff300000-0000-4000-8000-000000000341';
+	const otherId = 'ff300000-0000-4000-8000-000000000342';
+	const prefix = '[[block:' + BLOCK_PARAGRAPH + ']]\n';
+	const oldText = 'Please check the delivery date';
+	const revised = 'Please confirm the revised delivery date';
+	const root = {
+		id: rootId,
+		entity: 'Document',
+		entityId: PAGE_ID,
+		comment: prefix + oldText,
+		employeeId: ids.employee,
+		createdByUserId: ids.user,
+		parentId: null,
+		createdAt: '2026-03-10T12:00:00Z'
+	};
+	const sibling = {
+		...root,
+		id: otherId,
+		comment: 'Ready for the weekly review',
+		employeeId: ids.teammateEmployee,
+		createdByUserId: ids.teammateUser
+	};
+	const path = '/api/comment';
+	const isList = (url: URL) =>
+		url.origin === MOCK_API_ORIGIN &&
+		url.pathname === path &&
+		url.searchParams.get('where[entity]') === 'Document' &&
+		url.searchParams.get('where[entityId]') === PAGE_ID &&
+		url.searchParams.get('where[tenantId]') === ids.tenantA &&
+		url.searchParams.get('where[organizationId]') === ids.organizationA;
+	const writes: Array<{ method: string; path: string; body: unknown }> = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && (url.pathname === path || url.pathname.startsWith(path + '/')),
+		async (route) => {
+			const req = route.request(),
+				method = req.method(),
+				url = new URL(req.url());
+			if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (method === 'GET') {
+				if (!isList(url)) return route.fallback();
+				return route.fulfill({ headers: CORS_HEADERS, json: { items: [root, sibling], total: 2 } });
+			}
+			const body = req.postDataJSON();
+			writes.push({ method, path: url.pathname, body });
+			if (method !== 'PUT' || url.pathname !== path + '/' + rootId || typeof body?.comment !== 'string')
+				return route.fallback();
+			root.comment = body.comment;
+			return route.fulfill({ headers: CORS_HEADERS, json: root });
+		}
+	);
+	await openDocsPage(page, fixture, { canWrite: true });
+	const button = page.getByRole('button', { name: EN_DOCS.COMMENTS, exact: true });
+	const panel = page.getByRole('complementary', { name: EN_DOCS.COMMENTS, exact: true });
+	const thread = panel.locator(`[data-thread-id="${rootId}"]`);
+	const other = panel.locator(`[data-thread-id="${otherId}"]`);
+	await button.click();
+	await expect(thread.getByText(oldText, { exact: true })).toBeVisible();
+	await expect(thread.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await thread.getByRole('button', { name: EN_DOCS.COMMENT_MENU, exact: true }).click();
+	await page.getByRole('menuitem', { name: EN_DOCS.COMMENT_EDIT, exact: true }).click();
+	const editor = thread.getByRole('textbox');
+	await expect(editor).toHaveValue(oldText);
+	await editor.fill(revised);
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.frame() === page.mainFrame() &&
+				resp.request().method() === 'PUT' &&
+				resp.url().split('?')[0] === MOCK_API_ORIGIN + path + '/' + rootId
+		),
+		thread.getByRole('button', { name: EN_DOCS.SAVE, exact: true }).click()
+	]);
+	expect(saved.status()).toBe(200);
+	expect(await saved.json()).toMatchObject({ id: rootId, comment: prefix + revised });
+	await expect(thread.getByText(revised, { exact: true })).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && isList(new URL(req.url()))
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await button.click();
+	const response = await (await fresh).response();
+	expect(response?.status()).toBe(200);
+	expect((await response!.json()).items).toEqual([
+		expect.objectContaining({ id: rootId, comment: prefix + revised }),
+		sibling
+	]);
+	await expect(thread.getByText(revised, { exact: true })).toBeVisible();
+	await expect(thread.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await expect(other.getByText(sibling.comment, { exact: true })).toBeVisible();
+	expect(writes).toEqual([
+		{
+			method: 'PUT',
+			path: path + '/' + rootId,
+			body: { comment: prefix + revised, tenantId: ids.tenantA, organizationId: ids.organizationA }
+		}
+	]);
+});
