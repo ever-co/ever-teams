@@ -102,3 +102,62 @@ test('a member starts and stops the task timer through Command from Work diary',
 	const writes = (await mock.calls(timerPath)).filter((request) => request.method === 'POST');
 	expect(writes.map((request) => request.path)).toEqual([timerPath + 'start', timerPath + 'stop']);
 });
+
+test('starting a timer in Command tracks the chosen task while another task detail stays open', async ({
+	app,
+	page,
+	fixture,
+	mock
+}) => {
+	const viewedId = 'b2610000-0000-4000-8000-000000000019';
+	const viewedTitle = 'Prepare the draft agenda';
+	const detail = '/api/tasks/' + viewedId;
+	const asViewed = (task: Record<string, unknown>) => ({ ...task, id: viewedId, title: viewedTitle, number: 19 });
+	await page.route(
+		(url) => url.origin === MOCK_ORIGIN && [detail, '/api/tasks', '/api/tasks/team'].includes(url.pathname),
+		async (route) => {
+			const req = route.request();
+			if (req.method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const body = await response.json();
+			if (new URL(req.url()).pathname === detail) return route.fulfill({ response, json: asViewed(body) });
+			const original = body.items.find((item: { id: string }) => item.id === fixture.ids.task);
+			if (!original) return route.fulfill({ response });
+			return route.fulfill({
+				response,
+				json: { ...body, items: [...body.items, asViewed(original)], total: body.total + 1 }
+			});
+		}
+	);
+	await app('/task/' + viewedId, {
+		scenario: { manager: false, timerRunning: false, requirePlanToTrack: false, hasPlan: false }
+	});
+	const heading = page.getByRole('heading', { name: viewedTitle, level: 1, exact: true });
+	await expect(heading).toBeVisible();
+	await page.getByRole('button', { name: 'Command', exact: true }).click();
+	const search = page.getByPlaceholder('Type a command or search');
+	await search.fill(fixture.names.task);
+	const start = page
+		.getByRole('option')
+		.filter({ has: page.getByText('Start timer: ' + fixture.names.task, { exact: true }) });
+	const [saved] = await Promise.all([page.waitForResponse(timerPost('start')), start.click()]);
+	expect(saved.ok()).toBe(true);
+	expect(saved.request().postDataJSON()).toMatchObject({
+		taskId: fixture.ids.task,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		organizationTeamId: fixture.ids.teamA,
+		source: 'TEAMS'
+	});
+	await expect(search).toBeHidden();
+	await expect(heading).toBeVisible();
+	expect(await reloadAndReadTimerStatus(page)).toMatchObject({
+		running: true,
+		lastLog: { taskId: fixture.ids.task }
+	});
+	await expect(heading).toBeVisible();
+	await expect(page).toHaveURL(new RegExp('/task/' + viewedId + '$'));
+	expect((await mock.calls(timerPath)).filter((req) => req.method === 'POST').map((req) => req.path)).toEqual([
+		timerPath + 'start'
+	]);
+});
