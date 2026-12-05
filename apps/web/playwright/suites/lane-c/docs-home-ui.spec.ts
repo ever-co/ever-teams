@@ -1992,4 +1992,75 @@ test.describe('lane-c · the Docs trash (docs-trash.tsx, use-docs-tree.ts:70-81)
 			['POST', restore, scope]
 		]);
 	});
+
+	test('searching document text opens a body match and lists a matching title only once', async ({
+		page,
+		fixture
+	}) => {
+		const query = 'cobalt';
+		const paragraph = 'The cobalt finish was approved on Thursday.';
+		const titleName = 'Cobalt decisions',
+			bodyName = 'Release minutes';
+		const titleRow = pageRow(fixture, PARENT_ID, { name: titleName });
+		const bodyRow = pageRow(fixture, SIBLING_ID, {
+			name: bodyName,
+			contentJson: {
+				type: 'doc',
+				content: [{ type: 'paragraph', content: [{ type: 'text', text: paragraph }] }]
+			},
+			contentHtml: '<p>' + paragraph + '</p>'
+		});
+		const unrelated = pageRow(fixture, CHILD_ID, { name: 'Ordinary notes' });
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', {
+			count: 3,
+			lists: true,
+			single: true,
+			pages: [titleRow, bodyRow, unrelated]
+		});
+		await expect(treeRow(page, PARENT_ID)).toBeVisible();
+		const isSearch = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN && url.pathname === DOCS_BASE && url.searchParams.get('q') === query;
+		await page.route(isSearch, (route) =>
+			route.request().method() === 'GET'
+				? route.fulfill({ headers: CORS_HEADERS, json: { items: [bodyRow, titleRow], total: 2 } })
+				: route.fallback()
+		);
+		const search = page.waitForResponse(
+			(resp) => resp.request().method() === 'GET' && isSearch(new URL(resp.url()))
+		);
+		await page.getByRole('textbox', { name: 'Search pages', exact: true }).fill(query);
+		const result = await search;
+		expect(result.status()).toBe(200);
+		expect(Object.fromEntries(new URL(result.url()).searchParams)).toMatchObject({
+			q: query,
+			searchIn: 'content',
+			'kind[0]': 'PAGE',
+			archived: 'exclude',
+			'where[organizationId]': fixture.ids.organizationA,
+			'where[tenantId]': fixture.ids.tenantA
+		});
+		expect((await result.json()).items.map((item: { id: string }) => item.id)).toEqual([SIBLING_ID, PARENT_ID]);
+		const links = page.getByRole('region', { name: 'Results', exact: true }).getByRole('link');
+		await expect(links).toHaveText([titleName, bodyName]);
+		await expect(links.nth(0)).toHaveAttribute('href', '/docs/' + PARENT_ID);
+		await expect(links.nth(1)).toHaveAttribute('href', '/docs/' + SIBLING_ID);
+		const detail = page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'GET' &&
+				resp.url().split('?')[0] === MOCK_API_ORIGIN + DOCS_BASE + '/' + SIBLING_ID
+		);
+		await links.getByText(bodyName, { exact: true }).click();
+		const opened = await detail;
+		expect(opened.status()).toBe(200);
+		expect(await opened.json()).toMatchObject({
+			id: SIBLING_ID,
+			name: bodyName,
+			contentHtml: '<p>' + paragraph + '</p>'
+		});
+		await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + SIBLING_ID);
+		await expect(titleField(page).first()).toHaveValue(bodyName);
+		await expect(page.getByText(paragraph, { exact: true })).toBeVisible();
+		expect(requests.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toEqual([]);
+	});
 });
