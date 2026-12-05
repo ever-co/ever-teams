@@ -163,3 +163,93 @@ test('moves the start of an overnight run to a time after midnight', async ({ ap
 		)
 	).toEqual([]);
 });
+
+test('a refused running-start correction leaves the original time visible when the panel reopens', async ({
+	app,
+	fixture,
+	mock,
+	page
+}) => {
+	const logId = 'c0d0a700-b133-4000-8000-000000000317';
+	const original = '2027-01-15T22:50:00.000Z';
+	const proposed = '2027-01-15T23:15:00.000Z';
+	const base = MOCK_ORIGIN + '/api/timesheet/timer/';
+	const endpoint = base + 'started-at';
+	const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+	const bodies: unknown[] = [];
+	const writes: string[] = [];
+	const originalStart = /Started at (?:11:50\s*PM|23:50)\. Change the start/i;
+	const explanation = 'The start of a running timer cannot be changed on this server yet.';
+
+	await page.clock.setFixedTime(new Date('2027-01-15T23:40:00Z'));
+	await mock.scenario({
+		manager: false,
+		timerRunning: true,
+		timerLogId: logId,
+		timerStartedAt: original,
+		extraPermissions: ['ALLOW_MODIFY_TIME']
+	});
+	page.on('request', (request) => {
+		const url = request.url().split('?')[0];
+		if (request.method() === 'POST' && (url === base + 'start' || url === base + 'stop')) writes.push(url);
+	});
+	await page.route(endpoint, async (route) => {
+		const request = route.request();
+		if (request.method() !== 'PUT') return route.fallback();
+		const data = request.postDataJSON() as Record<string, unknown>;
+		bodies.push(data);
+		if (!('startedAt' in data)) {
+			return route.fulfill({ status: 400, json: { statusCode: 400, message: 'A start time is required' } });
+		}
+		return route.fulfill({
+			status: 404,
+			json: { statusCode: 404, message: 'Cannot PUT /api/timesheet/timer/started-at' }
+		});
+	});
+
+	await app('/', { requireShell: false });
+	const clock = page.locator('[data-timer-surface]:visible').getByRole('button', { name: /Change the start/ });
+	await expect(clock).toHaveAccessibleName(originalStart);
+	const panel = page.getByRole('dialog').filter({ hasText: 'Start of the running timer' });
+	const picker = panel.getByRole('button', { name: 'Pick a time' });
+	const save = panel.getByRole('button', { name: 'Save', exact: true });
+	const notice = panel.getByText(explanation, { exact: true });
+	const documentStart = await page.evaluate(() => performance.timeOrigin);
+	const responseWith = (status: number) =>
+		page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' &&
+				response.request().frame() === page.mainFrame() &&
+				response.url().split('?')[0] === endpoint &&
+				response.status() === status
+		);
+	expect(bodies).toEqual([]);
+	await Promise.all([responseWith(400), clock.click()]);
+	await picker.click();
+	await page.getByRole('option', { name: /^(?:12:15\s*AM|00:15)$/i }).click();
+	await Promise.all([responseWith(404), save.click()]);
+	await expect(notice).toBeVisible();
+	await expect(save).toHaveCount(0);
+	await expect(picker).toHaveCount(0);
+	await expect(clock).toHaveAccessibleName(originalStart);
+
+	await page.keyboard.press('Escape');
+	await expect(panel).toBeHidden();
+	await clock.click();
+	await expect(notice).toBeVisible();
+	await expect(save).toHaveCount(0);
+	await expect(picker).toHaveCount(0);
+	expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+	expect(bodies).toEqual([scope, { ...scope, startedAt: proposed }]);
+
+	expect(await reloadAndReadTimerStatus(page)).toMatchObject({
+		running: true,
+		lastLog: { id: logId, taskId: fixture.ids.task, startedAt: original }
+	});
+	await expect(clock).toHaveAccessibleName(originalStart);
+	await expect(
+		page.locator('[data-timer-surface]:visible').getByRole('button', { name: 'Stop timer', exact: true })
+	).toBeEnabled();
+	expect(bodies).toEqual([scope, { ...scope, startedAt: proposed }]);
+	expect(writes).toEqual([]);
+});
