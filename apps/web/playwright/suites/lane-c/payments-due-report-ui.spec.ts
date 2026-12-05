@@ -183,8 +183,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * ## What this file does not cover
  *
  * The PDF's bytes (only its file name is checked); `NO_MEMBERS_TITLE` (finding 10); the `UPDATING` bar and the skeletons
- * (`isUpdating` / `isLoading`, which need a slow read this file does not arm); the `MAX_CURRENCY_FIGURES = 3` tile cap
- * (`payments-due.ts`); the `chart` the hook builds (finding 2); and what other
+ * (`isUpdating` / `isLoading`, which need a slow read this file does not arm); the `chart` the hook builds (finding 2); and what other
  * specs already pin for this page — `suites/lane-a/reports-gate-by-role-ui.spec.ts` (who may open it) and
  * `suites/api/**` (the Next route twins).
  */
@@ -2157,5 +2156,60 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 			[name, localDayKeyOf(localDay(second)), 1, 30, 'EUR', 30].join(','),
 			[name, C.TOTAL, 3, '', 'EUR', 80].join(',')
 		]);
+	});
+
+	test('a four-currency pay statement ranks balances by tracked time and exports each currency separately', async ({
+		page,
+		fixture
+	}) => {
+		const employeeId = fixture.ids.employee;
+		const balances = [
+			{ currency: 'USD', hours: 4, rate: 5, amount: 20 },
+			{ currency: 'EUR', hours: 3, rate: 10, amount: 30 },
+			{ currency: 'GBP', hours: 2, rate: 25, amount: 50 },
+			{ currency: 'CAD', hours: 1, rate: 80, amount: 80 }
+		];
+		// Serve the least-tracked currency first so neither the input order nor a descending amount sort matches the expected order.
+		const entries = balances
+			.slice()
+			.reverse()
+			.map(({ currency, hours, rate, amount }) => ({
+				employeeId,
+				seconds: hours * 3600,
+				amount,
+				rate,
+				currency: 'USD',
+				lineCurrency: currency
+			}));
+		await serveReport(page, { days: [{ offset: 0, entries }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const tiles = tilesRegion(page).getByRole('article');
+		await expect(tiles).toHaveCount(balances.length);
+		for (const [index, { currency, amount }] of balances.entries()) {
+			await expect(tiles.nth(index)).toHaveAccessibleName(copy(FIGURES.OWED_IN, { currency }));
+			await expect(tiles.nth(index)).toContainText(moneyOf(amount, currency));
+		}
+		await expect(memberCard(page, fixture.names.user)).toHaveCount(4);
+		expect(await sectionTitlesOf(memberStatements(page))).toEqual(
+			balances.map(({ currency }) => copy(FIGURES.OWED_IN, { currency }))
+		);
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click()
+		]);
+		const file = await download.path();
+		if (!file) throw new Error('The pay statement CSV was not downloaded');
+		const [header, ...rows] = readFileSync(file, 'utf8').trim().split(/\r?\n/);
+		expect(header).toBe(
+			[C.MEMBER, C.DATE, P.export.DURATION_HOURS, P.export.RATE_PER_HOUR, P.export.CURRENCY, P.COLUMN_OWED].join(
+				','
+			)
+		);
+		const day = localDayKeyOf(localDay(0));
+		const expected = balances.flatMap(({ currency, hours, rate, amount }) =>
+			[day, C.TOTAL].map((label) => [fixture.names.user, label, hours, rate, currency, amount].join(','))
+		);
+		expect(rows.sort()).toEqual(expected.sort());
 	});
 });
