@@ -2,6 +2,19 @@ import { expect, test } from '../../fixtures';
 import { MOCK_ORIGIN } from '../../test-servers';
 import { reloadAndReadTimerStatus } from '../../timer-status';
 
+const dayMs = 86_400_000;
+function isRecentWindow(url: URL, employeeId: string) {
+	const query = url.searchParams;
+	const start = Date.parse(query.get('startDate') ?? '');
+	const end = Date.parse(query.get('endDate') ?? '');
+	return (
+		url.origin === MOCK_ORIGIN &&
+		url.pathname === '/api/timesheet/time-log' &&
+		query.get('employeeIds[0]') === employeeId &&
+		Math.round((end - start) / dayMs) === 14
+	);
+}
+
 test('starting recent work uses the selected team task once after repeated entries', async ({
 	page,
 	app,
@@ -27,22 +40,14 @@ test('starting recent work uses the selected team task once after repeated entri
 			});
 		}
 	);
-	const dayMs = 86_400_000;
 	const reads: URL[] = [];
 	await page.route(
 		(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/timesheet/time-log',
 		async (route) => {
 			const req = route.request();
-			const url = new URL(req.url()),
-				query = url.searchParams;
-			const from = Date.parse(query.get('startDate') ?? ''),
-				to = Date.parse(query.get('endDate') ?? '');
-			if (
-				req.method() !== 'GET' ||
-				query.get('employeeIds[0]') !== ids.employee ||
-				Math.round((to - from) / dayMs) !== 14
-			)
-				return route.fallback();
+			const url = new URL(req.url());
+			if (req.method() !== 'GET' || !isRecentWindow(url, ids.employee)) return route.fallback();
+			const to = Date.parse(url.searchParams.get('endDate')!);
 			reads.push(url);
 			const recent = (id: string, taskId: string, daysAgo: number) => ({
 				id,
@@ -131,4 +136,97 @@ test('starting recent work uses the selected team task once after repeated entri
 	expect((await mock.calls(startPath)).filter((req) => req.path === startPath && req.method === 'POST')).toHaveLength(
 		1
 	);
+});
+
+test('retrying recent work restores the task without starting its timer until selected', async ({
+	page,
+	app,
+	fixture,
+	mock
+}) => {
+	const { ids } = fixture;
+	const startPath = '/api/timesheet/timer/start';
+	const match = (url: URL) => isRecentWindow(url, ids.employee);
+	let available = false;
+	const refusal = page.waitForResponse(
+		(resp) =>
+			resp.request().frame() === page.mainFrame() &&
+			resp.request().method() === 'GET' &&
+			match(new URL(resp.url())) &&
+			resp.status() === 503
+	);
+	await page.route(match, async (route) => {
+		const req = route.request();
+		if (req.method() !== 'GET') return route.fallback();
+		const response = await route.fetch();
+		if (!available)
+			return route.fulfill({
+				response,
+				status: 503,
+				json: { statusCode: 503, message: 'Recent time unavailable' }
+			});
+		const end = Date.parse(new URL(req.url()).searchParams.get('endDate')!) - dayMs;
+		return route.fulfill({
+			response,
+			json: [
+				{
+					id: '33000000-0000-4000-8000-000000000001',
+					employeeId: ids.employee,
+					taskId: ids.task,
+					startedAt: new Date(end - 600000).toISOString(),
+					stoppedAt: new Date(end).toISOString(),
+					duration: 600
+				}
+			]
+		});
+	});
+	await app('/', { scenario: { manager: false, timerRunning: false, requirePlanToTrack: false, hasPlan: false } });
+	await page.getByPlaceholder('What are you working on?', { exact: true }).click();
+	const recent = page.getByRole('region', { name: 'Recent', exact: true });
+	await expect(recent.getByRole('alert')).toContainText('Your recent tasks could not be loaded.');
+	expect(await (await refusal).json()).toMatchObject({ statusCode: 503, message: 'Recent time unavailable' });
+	const start = recent.getByRole('button', { name: 'Start the timer on ' + fixture.names.task, exact: true });
+	await expect(start).toHaveCount(0);
+	available = true;
+	const [req] = await Promise.all([
+		page.waitForRequest(
+			(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && match(new URL(req.url()))
+		),
+		recent.getByRole('button', { name: 'Try again', exact: true }).click()
+	]);
+	const query = new URL(req.url()).searchParams;
+	expect(query.get('organizationId')).toBe(ids.organizationA);
+	expect(query.get('tenantId')).toBe(ids.tenantA);
+	expect(query.getAll('employeeIds[0]')).toEqual([ids.employee]);
+	const recovered = await req.response();
+	expect(recovered?.status()).toBe(200);
+	expect(await recovered!.json()).toEqual([
+		expect.objectContaining({ taskId: ids.task, employeeId: ids.employee, duration: 600 })
+	]);
+	await expect(recent.getByRole('alert')).toHaveCount(0);
+	await expect(start).toBeVisible();
+	const starts = async () =>
+		(await mock.calls(startPath)).filter((req) => req.path === startPath && req.method === 'POST');
+	expect(await starts()).toHaveLength(0);
+	const [started] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'POST' &&
+				resp.url() === MOCK_ORIGIN + startPath
+		),
+		start.click()
+	]);
+	expect(started.ok()).toBe(true);
+	expect(started.request().postDataJSON()).toMatchObject({
+		taskId: ids.task,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		organizationTeamId: ids.teamA
+	});
+	expect(await reloadAndReadTimerStatus(page)).toMatchObject({ running: true, lastLog: { taskId: ids.task } });
+	await expect(
+		page.locator('[data-timer-surface]:visible').getByRole('button', { name: 'Stop timer', exact: true })
+	).toBeVisible();
+	expect(await starts()).toHaveLength(1);
 });
