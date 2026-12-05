@@ -2459,3 +2459,123 @@ test('resolving and reopening a task discussion preserves its replies', async ({
 	await expect(folded).toHaveCount(0);
 	expect(writes).toEqual(['PUT ' + rootPath, 'PUT ' + rootPath]);
 });
+
+test('undoing a removed task attachment restores the original file beside the untouched attachment', async ({
+	page,
+	fixture
+}) => {
+	const { ids } = fixture;
+	const [pdf, note] = filesServed(ids);
+	const { store } = await serveTaskDetail(page, ids, { files: [pdf, note] });
+	const links = '/api/plugins/docs/links';
+	const undoId = uuid('000000000a89');
+	const scoped = (url: URL) =>
+		url.origin === MOCK_API_ORIGIN &&
+		url.pathname === links &&
+		url.searchParams.get('entity') === 'Task' &&
+		url.searchParams.get('entityId') === ids.task &&
+		url.searchParams.get('organizationId') === ids.organizationA;
+	const writes: Array<[string, string]> = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname.startsWith('/api/plugins/docs/') &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method())
+		)
+			writes.push([req.method(), url.pathname]);
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && (url.pathname === links || url.pathname === links + '/' + pdf.id),
+		async (route) => {
+			const req = route.request();
+			if (req.method() === 'DELETE' && new URL(req.url()).pathname === links + '/' + pdf.id) {
+				store.files = store.files.filter((entry) => entry.id !== pdf.id);
+				return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			}
+			if (req.method() === 'POST' && new URL(req.url()).pathname === links) {
+				const body = req.postDataJSON();
+				if (body.documentId !== pdf.documentId || body.entityId !== ids.task || body.entity !== 'Task')
+					return route.fulfill({
+						status: 422,
+						headers: CORS_HEADERS,
+						json: { message: 'Unknown attachment target' }
+					});
+				const restored = { ...pdf, id: undoId };
+				store.files.push(restored);
+				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: restored });
+			}
+			return route.fallback();
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const files = page.getByRole('region', { name: EN.entityFiles.TITLE, exact: true });
+	const pdfButton = files.getByTitle(fill(EN.entityFiles.OPEN, { name: FILE_NAME }), { exact: true });
+	const other = files.getByTitle(fill(EN.entityFiles.OPEN, { name: NOTE_NAME }), { exact: true });
+	await files.scrollIntoViewIfNeeded();
+	await expect(pdfButton).toBeVisible();
+	await expect(other).toBeVisible();
+	await pdfButton.hover();
+	const deleted = page.waitForResponse(
+		(resp) =>
+			resp.request().method() === 'DELETE' && resp.url().split('?')[0] === MOCK_API_ORIGIN + links + '/' + pdf.id
+	);
+	await files.getByRole('button', { name: fill(EN.entityFiles.REMOVE, { name: FILE_NAME }), exact: true }).click();
+	expect((await deleted).status()).toBe(204);
+	const toast = page
+		.locator('[data-sonner-toast]')
+		.filter({ hasText: fill(EN.entityFiles.REMOVED, { name: FILE_NAME }) });
+	await expect(toast).toBeVisible();
+	await expect(pdfButton).toHaveCount(0);
+	await expect(other).toBeVisible();
+	const saved = page.waitForResponse(
+		(resp) => resp.request().method() === 'POST' && resp.url().split('?')[0] === MOCK_API_ORIGIN + links
+	);
+	await toast.getByRole('button', { name: EN.entityFiles.UNDO, exact: true }).click();
+	const restored = await saved;
+	expect(restored.status()).toBe(201);
+	expect(restored.request().postDataJSON()).toEqual({
+		documentId: pdf.documentId,
+		entity: 'Task',
+		entityId: ids.task,
+		organizationId: ids.organizationA,
+		tenantId: ids.tenantA
+	});
+	expect(await restored.json()).toMatchObject({ id: undoId, documentId: pdf.documentId });
+	await expect(pdfButton).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && scoped(new URL(req.url()))
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await files.scrollIntoViewIfNeeded();
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	const { items } = await read!.json();
+	expect(items).toHaveLength(2);
+	expect(items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				id: undoId,
+				documentId: pdf.documentId,
+				entityId: ids.task,
+				document: pdf.document
+			}),
+			expect.objectContaining({
+				id: note.id,
+				documentId: note.documentId,
+				entityId: ids.task,
+				document: note.document
+			})
+		])
+	);
+	await expect(pdfButton).toBeVisible();
+	await expect(other).toBeVisible();
+	expect(writes).toEqual([
+		['DELETE', links + '/' + pdf.id],
+		['POST', links]
+	]);
+});
