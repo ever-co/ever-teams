@@ -140,8 +140,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - Not covered: the Ever Platform section and the usage-statistics switch (`suites/mock/ever-settings.spec.ts`,
  *   `suites/mock/ever-platform.spec.ts`); the return page `/integration/github` (`suites/lane-b/github-integrations-return-ui.spec.ts`);
  *   the server-side `/api/integration/*` route twins (`suites/lane-b/integration-connect-routes.spec.ts`); the connected
- *   Asana / Trello / Jira panels and every mapping, run and conflict write (their components have unit tests beside
- *   them); Trello's token return (`POST /api/integration/trello/connect`, `use-trello-integration.ts:172-187`) — it
+ *   Asana / Trello / Jira panels, mapping and run writes, and conflict actions beyond keeping Linear's value (see the provider unit tests);
+ *   Trello's token return (`POST /api/integration/trello/connect`, `use-trello-integration.ts:172-187`) — it
  *   needs a `?provider=trello` return with a token in the hash, which is the provider's own flow, not this page's;
  *   the Import and invoice-payments sections' writes (the Import section is static, `import-section.tsx:20-44`).
  * - Strict Mode's double mount (`playwright/helpers.ts:37-43`) is why the GitHub reads arrive twice on a cold load in
@@ -704,6 +704,30 @@ const consoleFindings = (shield: Shield, expected: string[] = []) =>
 /** A DEV toast carrying `text` (`core/components/common/dev-error-toaster.tsx:17-18,158`). Only ever asserted as
  *  "appeared": toasts arrive and expire on their own timer. */
 const toastOf = (page: Page, text: string) => page.locator('[data-sonner-toast]').filter({ hasText: text });
+
+const connectedLinearStatus = (organizationId: string) => ({
+	configured: true,
+	defaultStateMap: {
+		triage: 'TODO',
+		backlog: 'TODO',
+		unstarted: 'IN_PROGRESS',
+		started: 'IN_PROGRESS',
+		completed: 'DONE',
+		canceled: 'DONE'
+	},
+	connection: {
+		id: LINEAR_INTEGRATION_ID,
+		organizationId,
+		linearOrganizationId: 'probe-linear-org',
+		linearOrganizationName: 'Probe Linear',
+		linearOrganizationUrlKey: 'probe-linear',
+		connectedByUserId: null,
+		attentionReason: null,
+		tokenExpiresAt: null,
+		lastSyncedAt: '2026-11-20T10:00:00.000Z',
+		createdAt: '2026-10-01T10:00:00.000Z'
+	}
+});
 
 const githubIds = (fixture: { ids: Record<string, string> }) => fixture.ids;
 
@@ -1313,29 +1337,7 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 			{},
 			{
 				providerStatus: {
-					linear: {
-						configured: true,
-						defaultStateMap: {
-							triage: 'TODO',
-							backlog: 'TODO',
-							unstarted: 'IN_PROGRESS',
-							started: 'IN_PROGRESS',
-							completed: 'DONE',
-							canceled: 'DONE'
-						},
-						connection: {
-							id: LINEAR_INTEGRATION_ID,
-							organizationId: ids.organizationA,
-							linearOrganizationId: 'probe-linear-org',
-							linearOrganizationName: 'Probe Linear',
-							linearOrganizationUrlKey: 'probe-linear',
-							connectedByUserId: null,
-							attentionReason: null,
-							tokenExpiresAt: null,
-							lastSyncedAt: '2026-11-20T10:00:00.000Z',
-							createdAt: '2026-10-01T10:00:00.000Z'
-						}
-					},
+					linear: connectedLinearStatus(ids.organizationA),
 					// Configured but not connected: the row offers a live Connect (`integration-provider-status.ts:35`).
 					asana: { configured: true, connection: null, webhooks: false, defaultSectionMap: {} },
 					// Not set up: the row names why and disables Connect (`linear-provider.tsx:106,116`, `asana-provider.tsx:98,108`,
@@ -1486,5 +1488,139 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 		expect(whatStillWasAsked.some((path) => path.startsWith('/api/organization-projects/setting/'))).toBe(false);
 		expect(consoleFindings(shield)).toEqual([]);
 		expectAllowedHosts(traffic, 'a non-manager on the integrations page');
+	});
+
+	test('keeping the Linear title moves only that conflict to resolved history', async ({ page, fixture }) => {
+		const ids = githubIds(fixture);
+		await serveStore(
+			page,
+			ids,
+			newStore(ids, {}, { providerStatus: { linear: connectedLinearStatus(ids.organizationA) } })
+		);
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INTEGRATION_LINEAR_ENABLED: 'true' });
+		const target = {
+			id: 'bb000000-0000-4000-8000-000000000279',
+			integrationId: LINEAR_INTEGRATION_ID,
+			mappingId: null,
+			runId: null,
+			taskId: ids.task,
+			sourceId: 'LINE-1',
+			field: 'title',
+			syncedValue: 'Original title',
+			platformValue: 'Team title',
+			externalValue: 'Linear title',
+			status: 'open',
+			resolution: null,
+			resolvedAt: null,
+			resolvedByUserId: null,
+			createdAt: '2026-11-11T08:00:00.000Z'
+		};
+		const other = {
+			...target,
+			id: 'bb000000-0000-4000-8000-000000000280',
+			field: 'description',
+			sourceId: 'LINE-2',
+			syncedValue: 'Original description',
+			platformValue: 'Team description',
+			externalValue: 'Linear description'
+		};
+		const saved = {
+			...target,
+			status: 'resolved',
+			resolution: 'kept_external',
+			resolvedAt: '2026-11-11T08:01:00.000Z',
+			resolvedByUserId: ids.user
+		};
+		const listUrl = MOCK_API_ORIGIN + '/api/integration/linear/' + LINEAR_INTEGRATION_ID + '/conflicts';
+		const resolveUrl = listUrl + '/' + target.id + '/resolve';
+		let resolved = false;
+		const writes: string[] = [];
+		page.on('request', (req) => {
+			if (req.url().startsWith(listUrl) && req.method() === 'POST') writes.push(req.url());
+		});
+		await page.route(
+			(url) => url.origin + url.pathname === listUrl || url.href === resolveUrl,
+			async (route) => {
+				const req = route.request();
+				const url = new URL(req.url());
+				if (req.method() === 'GET' && url.origin + url.pathname === listUrl) {
+					const rows = resolved ? [saved, other] : [target, other];
+					return route.fulfill({
+						headers: CORS_HEADERS,
+						json: rows.filter((row) => row.status === url.searchParams.get('status'))
+					});
+				}
+				if (req.method() === 'POST' && url.href === resolveUrl) {
+					const body = req.postDataJSON();
+					if (
+						body?.keep !== 'external' ||
+						body.tenantId !== ids.tenantA ||
+						body.organizationId !== ids.organizationA
+					) {
+						return route.fulfill({
+							status: 422,
+							headers: CORS_HEADERS,
+							json: { message: 'Unexpected conflict resolution' }
+						});
+					}
+					resolved = true;
+					return route.fulfill({ headers: CORS_HEADERS, json: saved });
+				}
+				return route.fallback();
+			}
+		);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const panel = page.getByTestId('linear-conflicts');
+		const row = panel.getByTestId('conflict-' + target.id);
+		const control = panel.getByTestId('conflict-' + other.id);
+		const keep = { name: "Keep Linear's value", exact: true };
+		await expect(row.locator('dd')).toHaveText([target.platformValue, target.externalValue]);
+		await expect(control.getByRole('button', keep)).toBeVisible();
+		const [answer] = await Promise.all([
+			page.waitForResponse((resp) => resp.url() === resolveUrl && resp.request().method() === 'POST'),
+			row.getByRole('button', keep).click()
+		]);
+		expect(answer.ok()).toBe(true);
+		expect(answer.request().postDataJSON()).toEqual({
+			keep: 'external',
+			tenantId: ids.tenantA,
+			organizationId: ids.organizationA
+		});
+		expect(await answer.json()).toMatchObject({ id: target.id, status: 'resolved', resolution: 'kept_external' });
+		await expect(panel.getByText('Resolved: the task keeps the value it has now.', { exact: true })).toBeVisible();
+		await expect(row).toHaveCount(0);
+		await expect(control.getByRole('button', keep)).toBeVisible();
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const readList = (status: string) =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					reloaded &&
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin + url.pathname === listUrl &&
+					url.searchParams.get('status') === status
+				);
+			});
+		const freshOpen = readList('open');
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const openResponse = await (await freshOpen).response();
+		expect(openResponse?.ok()).toBe(true);
+		expect(await openResponse?.json()).toEqual([other]);
+		await expect(control.getByRole('button', keep)).toBeEnabled();
+		await expect(row).toHaveCount(0);
+		const history = readList('resolved');
+		await panel.getByRole('button', { name: 'Resolved', exact: true }).click();
+		const list = await (await history).response();
+		expect(list?.ok()).toBe(true);
+		expect(await list?.json()).toEqual([saved]);
+		await expect(row).toContainText("Kept Linear's value");
+		await expect(row.locator('dd')).toHaveText([target.platformValue, target.externalValue]);
+		await expect(row.getByRole('button', keep)).toHaveCount(0);
+		await expect(control).toHaveCount(0);
+		expect(writes).toEqual([resolveUrl]);
 	});
 });
