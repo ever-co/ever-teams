@@ -210,6 +210,23 @@ test('groups team tasks by due date and keeps the grouping after reload', async 
 	for (const row of rows) await expect(row).toBeVisible();
 });
 
+function teamTasksAfterReload(page: Page, teamId: string) {
+	return page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === MOCK_ORIGIN &&
+					url.pathname === '/api/tasks/team' &&
+					url.searchParams.get('where[teams][0]') === teamId
+				);
+			})
+		);
+}
+
 test('shifting a task range and shortening its end from the timeline saves both dates', async ({ page, fixture }) => {
 	const { ids } = fixture;
 	const day = (date: string) => date + 'T00:00:00.000Z';
@@ -277,20 +294,7 @@ test('shifting a task range and shortening its end from the timeline saves both 
 	};
 	await edit('Alt+ArrowRight', movedStart, movedEnd, 'Mar 9 – Mar 11');
 	await edit('Alt+Shift+ArrowLeft', movedStart, initialEnd, 'Mar 9 – Mar 10');
-	const listRead = page
-		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
-		.then(() =>
-			page.waitForRequest((req) => {
-				const url = new URL(req.url());
-				return (
-					req.frame() === page.mainFrame() &&
-					req.method() === 'GET' &&
-					url.origin === MOCK_ORIGIN &&
-					url.pathname === '/api/tasks/team' &&
-					url.searchParams.get('where[teams][0]') === ids.teamA
-				);
-			})
-		);
+	const listRead = teamTasksAfterReload(page, ids.teamA);
 	await page.reload({ waitUntil: 'domcontentloaded' });
 	const response = await (await listRead).response();
 	expect(response?.status()).toBe(200);
@@ -304,4 +308,90 @@ test('shifting a task range and shortening its end from the timeline saves both 
 	await expect(bar).toHaveAccessibleName(target.title + ' · Mar 9 – Mar 10');
 	await expect(other).toHaveAccessibleName(controlLabel);
 	expect(writes).toHaveLength(2);
+});
+
+test('scrolling the timeline beneath a held task changes its due date', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const target = { id: ids.task, title: fixture.names.task, startDate: null, dueDate: '2027-03-10T00:00:00.000Z' };
+	const control = {
+		id: '19191919-1111-4111-8111-111111111114',
+		title: 'Publish summary',
+		startDate: null,
+		dueDate: '2027-05-10T00:00:00.000Z'
+	};
+	const movedDue = '2027-03-12T00:00:00.000Z';
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await page.clock.setFixedTime(new Date('2027-03-09T12:00:00Z'));
+	await serveTeamTasks(page, fixture, [target, control]);
+	const writes: Array<{ path: string; body: Record<string, unknown>; status: number }> = [];
+	const taskPath = '/api/tasks/' + target.id;
+	await page.route(
+		(url) =>
+			url.origin === MOCK_ORIGIN && (url.pathname === taskPath || url.pathname === '/api/tasks/' + control.id),
+		async (route) => {
+			const req = route.request();
+			if (req.method() !== 'PUT') return route.fallback();
+			const path = new URL(req.url()).pathname;
+			const body = req.postDataJSON();
+			const response = await route.fetch();
+			writes.push({ path, body, status: response.status() });
+			if (response.ok() && path === taskPath) {
+				target.dueDate = body.dueDate;
+				if ('startDate' in body) target.startDate = body.startDate;
+			}
+			return route.fulfill({ response });
+		}
+	);
+	await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+	await page.getByRole('tab', { name: 'Timeline', exact: true }).click();
+	const bar = page.getByTestId('timeline-bar-' + target.id);
+	const label = (day: string) => target.title + ' · Mar ' + day + ' · due date only';
+	await expect(bar).toHaveAccessibleName(label('10'));
+	await bar.scrollIntoViewIfNeeded();
+	const scrollLeft = () => bar.evaluate((el) => el.closest('.overflow-auto')!.scrollLeft);
+	const initialLeft = await scrollLeft();
+	const box = await bar.boundingBox();
+	if (!box) throw new Error('The task bar has no screen position');
+	await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+	await page.mouse.down();
+	const twoDays = 72; // Week zoom has 36 pixels per day.
+	try {
+		await page.mouse.wheel(twoDays, 0);
+		await expect.poll(scrollLeft).toBe(initialLeft + twoDays);
+		expect(writes).toEqual([]);
+	} finally {
+		await page.mouse.up();
+	}
+	await expect(bar).toHaveAccessibleName(label('12'));
+	await expect.poll(() => writes.length).toBe(1);
+	expect(writes).toEqual([
+		{
+			path: taskPath,
+			status: 200,
+			body: expect.objectContaining({
+				dueDate: movedDue,
+				organizationId: ids.organizationA,
+				tenantId: ids.tenantA
+			})
+		}
+	]);
+	const fullPage = page.getByRole('link', { name: 'Open full page', exact: true });
+	const drawer = page.getByRole('dialog').filter({ has: fullPage });
+	await expect(drawer).toBeHidden();
+	await bar.click();
+	await expect(drawer).toBeVisible();
+	await expect(fullPage).toHaveAttribute('href', '/task/' + target.id);
+	await page.keyboard.press('Escape');
+	const fresh = teamTasksAfterReload(page, ids.teamA);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect((await read!.json()).items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: target.id, startDate: null, dueDate: movedDue }),
+			expect.objectContaining(control)
+		])
+	);
+	await expect(bar).toHaveAccessibleName(label('12'));
+	expect(writes).toHaveLength(1);
 });
