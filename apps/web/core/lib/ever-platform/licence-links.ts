@@ -6,7 +6,7 @@ import { EVER_TEAMS_HOSTED_DOMAIN } from '@/core/constants/config/constants';
  *
  * Server only: this file names Ever hosts, and browser code never does (the client bundle is scanned for
  * them, `tools/egress-audit`). The browser receives the checked addresses from `/api/licence-summary` and
- * shows them as text a person may copy.
+ * shows them as text a person may copy, or open in a new tab from a button.
  *
  * No address is written here, as a default or otherwise: what is shown comes from the installation's own
  * Gauzy API, and an address that does not pass the check is not shown at all.

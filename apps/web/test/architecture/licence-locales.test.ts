@@ -66,6 +66,8 @@ describe('licence messages', () => {
 				'NOTICE_NO_LICENCE',
 				'NOTICE_OVER',
 				'NOT_CONNECTED',
+				'OPEN',
+				'OPENS_IN_NEW_TAB',
 				'OPTIONAL',
 				'PLAN_EXPIRED',
 				'PLAN_LABEL',
@@ -84,6 +86,10 @@ describe('licence messages', () => {
 		expect(t('SEE_LICENCES')).toBe('See licences');
 		expect(t('FREE')).toBe('Free under AGPL');
 		expect(t('MEMBERS_COVERED', { members: 27, covered: 25 })).toBe('27 members, licence covers 25');
+		// The button beside the address, and what it does, in plain words
+		expect(t('OPEN')).toBe('Open');
+		expect(t('OPENS_IN_NEW_TAB')).toBe('Opens in a new tab');
+		expect(t('ADDRESS_HINT')).toBe('Open the address in a new tab, or copy it');
 	});
 
 	it('name no figure of their own: the numbers and the price come from the answer', () => {

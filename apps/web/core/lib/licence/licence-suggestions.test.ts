@@ -225,6 +225,7 @@ describe('what the Licence section says', () => {
 		['plain http', 'http://app.ever.co/billing'],
 		['a script', 'javascript:alert(1)'],
 		['credentials', 'https://user:pass@app.ever.co/billing'],
+		['a port of its own', 'https://app.ever.co:8443/billing'],
 		['no address', ''],
 		['a path', '/billing']
 	])('shows no address for %s', (_name, address) => {

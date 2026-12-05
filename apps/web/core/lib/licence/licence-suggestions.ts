@@ -179,11 +179,18 @@ export type LicenceActionKind = 'add_members' | 'see_licences';
 
 export interface LicenceAction {
 	kind: LicenceActionKind;
-	/** The address, as text a person may copy. Never rendered as a link (see `tools/egress-audit`). */
+	/**
+	 * The address, as text a person may copy, or open in a new tab from a button. Never rendered as a link
+	 * (see `tools/egress-audit`).
+	 */
 	address: string;
 }
 
-/** An https address without credentials, or an empty string. The route already checked its host. */
+/**
+ * An https address without credentials and without a port of its own, or an empty string: what the route
+ * keeps (`safeLicenceLink`), apart from the host, which the route already checked and browser code never
+ * names. It is what is shown, copied and opened, so the three are always the same address.
+ */
 export function shownAddressOf(address: string): string {
 	let url: URL;
 	try {
@@ -191,7 +198,7 @@ export function shownAddressOf(address: string): string {
 	} catch {
 		return '';
 	}
-	if (url.protocol !== 'https:' || url.username || url.password) return '';
+	if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
 	return url.href;
 }
 
