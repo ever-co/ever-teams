@@ -1755,3 +1755,88 @@ test('downloading Markdown recovers a document edit after its save is refused', 
 	expect(saveStatuses.length).toBeGreaterThan(0);
 	expect(saveStatuses.every((status) => status === 500)).toBe(true);
 });
+
+test('downloading a document folder saves its Markdown pages together', async ({ page, fixture }) => {
+	const folder = {
+		...stubPageOf(fixture, { canWrite: true }),
+		id: PAGE_ID,
+		kind: 'FOLDER',
+		name: 'Field notes',
+		contentHtml: '',
+		contentJson: null
+	};
+	const children = ['Agenda', 'Minutes'].map((name, index) => ({
+		...stubPageOf(fixture, { canWrite: true }),
+		id: PAGE_ID + '-child-' + index,
+		name,
+		parentId: PAGE_ID,
+		index
+	}));
+	const folderPath = DOCS_BASE + '/' + PAGE_ID,
+		exportPath = folderPath + '/export/markdown';
+	// A ZIP containing Agenda.md and Minutes.md, with a different paragraph in each.
+	const archive = Buffer.from(
+		'UEsDBBQAAAAAAAAAIVzpiNGLHQAAAB0AAAAJAAAAQWdlbmRhLm1kIyBBZ2VuZGEKClRodXJzZGF5IHBsYW5uaW5nLgpQSwMEFAAAAAAAAAAhXM7p2rYdAAAAHQAAAAoAAABNaW51dGVzLm1kIyBNaW51dGVzCgpSZXZpZXcgdGhlIGRhdGVzLgpQSwECFAAUAAAAAAAAACFc6YjRix0AAAAdAAAACQAAAAAAAAAAAAAAgAEAAAAAQWdlbmRhLm1kUEsBAhQAFAAAAAAAAAAhXM7p2rYdAAAAHQAAAAoAAAAAAAAAAAAAAIABRAAAAE1pbnV0ZXMubWRQSwUGAAAAAAIAAgBvAAAAiQAAAAAA',
+		'base64'
+	);
+	const exports: URL[] = [],
+		writes: string[] = [],
+		downloads: string[] = [];
+	page.on('download', (download) => downloads.push(download.suggestedFilename()));
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname.startsWith(DOCS_PREFIX) &&
+			!['GET', 'OPTIONS'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + url.pathname);
+	});
+	await stubDocsPage(page, fixture, { canWrite: true });
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && [DOCS_BASE, folderPath, exportPath].includes(url.pathname),
+		async (route) => {
+			const req = route.request(),
+				url = new URL(req.url());
+			if (req.method() !== 'GET') return route.fallback();
+			if (url.pathname === folderPath) return route.fulfill({ headers: CORS_HEADERS, json: folder });
+			if (url.pathname === DOCS_BASE) {
+				const items = url.searchParams.get('archived') === 'only' ? [] : [folder, ...children];
+				return route.fulfill({ headers: CORS_HEADERS, json: { items, total: items.length } });
+			}
+			exports.push(url);
+			return route.fulfill({ headers: { ...CORS_HEADERS, 'content-type': 'application/zip' }, body: archive });
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const subpages = page.getByRole('region', { name: EN_DOCS.SUB_PAGES, exact: true });
+	for (const child of children) {
+		await expect(subpages.getByRole('link', { name: child.name, exact: true })).toHaveAttribute(
+			'href',
+			'/docs/' + child.id
+		);
+	}
+	const folderActions = page
+		.getByRole('button', { name: EN_DOCS.PAGE_MENU, exact: true })
+		.and(page.locator('button:not([role="tree"] button)'));
+	await folderActions.click();
+	const [download, response] = await Promise.all([
+		page.waitForEvent('download'),
+		page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'GET' &&
+				new URL(resp.url()).origin + new URL(resp.url()).pathname === MOCK_API_ORIGIN + exportPath
+		),
+		page.getByRole('menuitem', { name: EN_DOCS.EXPORT_FOLDER_ZIP, exact: true }).click()
+	]);
+	expect(response.status()).toBe(200);
+	expect(exports.map((url) => Object.fromEntries(url.searchParams))).toEqual([
+		{ organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA, subtree: 'true' }
+	]);
+	expect(downloads).toEqual(['Field notes.zip']);
+	const file = await download.path();
+	if (!file) throw new Error('The folder export has no local file');
+	expect(readFileSync(file)).toEqual(archive);
+	await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + PAGE_ID);
+	expect(writes).toEqual([]);
+});
