@@ -2840,4 +2840,66 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		await expect(target).toHaveCount(0);
 		expect(api.writes()).toHaveLength(1);
 	});
+
+	test('leaving a week during Copy last week keeps those rows out of the new sheet', async ({ page, fixture }) => {
+		const weeks = servedWeeks();
+		const api = await serveTimesheetApi(page, newStore(fixture, weeks));
+		await dialogFooterViewport(page);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION] }
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const sheet = sheetTable(page, fixture.names.user);
+		const zone = await browserZoneOf(page);
+		const menu = page.getByRole('button', { name: T.SHEET.COPY.MENU, exact: true });
+		const chooseCopy = async () => {
+			await menu.click();
+			await pickMenuItem(page, T.SHEET.COPY.ROWS_AND_TIME_HINT);
+		};
+		const previousRead = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === LOGS_PATH &&
+			url.searchParams.get('startDate') === weeks.last.from &&
+			url.searchParams.get('endDate') === weeks.last.to &&
+			url.searchParams.get('employeeIds[0]') === fixture.ids.employee &&
+			!url.searchParams.has('employeeIds[1]');
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(previousRead, async (route) => {
+			if (route.request().method() === 'GET') await gate;
+			return route.fallback();
+		});
+		const asked = page.waitForRequest((req) => req.method() === 'GET' && previousRead(new URL(req.url())));
+		const opened = openedWeekOf();
+		try {
+			await chooseCopy();
+			await asked;
+			await expect(menu).toBeDisabled();
+			await stepWeeksTo(page, api, weeks.shown, opened, provedOnSheet(sheet, zone));
+			await expect(sheet.getByRole('rowheader').filter({ hasText: fixture.names.task })).toBeVisible();
+		} finally {
+			release();
+		}
+		const response = await (await asked).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: 'last-copy-a', taskId: COPY_TASK_A }),
+				expect.objectContaining({ id: 'last-copy-b', taskId: COPY_TASK_B })
+			])
+		);
+		await expect(menu).toBeEnabled();
+		const confirm = dialogOf(page, T.SHEET.COPY.CONFIRM_TITLE);
+		await expect(confirm).toHaveCount(0);
+		await expect(sheet.getByRole('rowheader').filter({ hasText: COPY_TASK_A_TITLE })).toHaveCount(0);
+		await expect(sheet.getByRole('rowheader').filter({ hasText: COPY_TASK_B_TITLE })).toHaveCount(0);
+		await stepWeeksTo(page, api, opened, weeks.shown, provedOnSheet(sheet, zone));
+		await chooseCopy();
+		await expect(confirm).toContainText(copy(T.SHEET.COPY.CONFIRM_BODY, { total: durationOf(8100), count: 2 }));
+		await clickDialogButton(confirm.getByRole('button', { name: C.CANCEL, exact: true }));
+		await expect(confirm).toHaveCount(0);
+		expect(api.writes()).toEqual([]);
+	});
 });
