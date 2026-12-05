@@ -124,12 +124,13 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * (`suites/lane-b/session-routing.spec.ts`), the app's own `app/api/favorite/…` route handlers (their `route.test.ts` files),
  * the optimistic add and its rollback as such (`core/hooks/favorites/use-favorite-toggle.test.tsx`), the grouping rules as
  * such (`core/lib/utils/favorites.test.ts`), the pages a row links to (this file checks only where a link goes), the
- * `FavoriteStarButton` / `FavoriteMark` of other pages, and a failed **chat** favourite (`favorite-parts.tsx:104` — refusals
+ * `FavoriteMark` of other pages, and a failed **chat** favourite (`favorite-parts.tsx:104` — refusals
  * are armed for `/favorite` only).
  */
 
 const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 'utf8')) as {
 	favorites: {
+		FAVORITE: string;
 		TITLE: string;
 		DESCRIPTION: string;
 		REMOVE: string;
