@@ -201,3 +201,49 @@ test('a pinned custom app opens Work diary and stays removed after reload', asyn
 	await expect(menu.getByText('Ever Gauzy', { exact: true })).toBeVisible();
 	await expect(menu.getByText(name, { exact: true })).toHaveCount(0);
 });
+
+test('correcting a custom app address keeps its name and opens the saved destination after reload', async ({
+	app,
+	page
+}) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_EVER_APP_LINKS: 'gauzy=' + MOCK_ORIGIN });
+	await app('/', { scenario: { manager: false } });
+	const launcher = page.getByRole('button', { name: 'App Launcher', exact: true });
+	const menu = page.getByRole('menu', { name: 'App Launcher', exact: true });
+	await launcher.click();
+	await menu.getByRole('menuitem', { name: 'Manage apps', exact: true }).click();
+
+	const settings = page.locator('#manage-apps');
+	const name = settings.getByRole('textbox', { name: 'Name', exact: true });
+	const address = settings.getByRole('textbox', { name: 'Address', exact: true });
+	const add = settings.getByRole('button', { name: 'Add app', exact: true });
+	const title = 'My diary';
+	const url = APP_ORIGIN + '/work-diary';
+	const saved = settings.getByRole('button', { name: 'Remove ' + title, exact: true });
+	await name.fill(title);
+	await address.fill('work diary');
+	await add.click();
+	const error = 'Enter a web address that starts with https:// or http://.';
+	await expect(settings.getByRole('alert')).toHaveText(error);
+	await expect(address).toHaveAttribute('aria-invalid', 'true');
+	await expect(address).toHaveAccessibleDescription(error);
+	await expect(name).toHaveValue(title);
+	await expect(address).toHaveValue('work diary');
+	await expect(saved).toHaveCount(0);
+
+	await address.fill(url);
+	await add.click();
+	await expect(saved).toHaveCount(1);
+	await expect(settings.getByRole('alert')).toHaveCount(0);
+	await expect(address).not.toHaveAttribute('aria-invalid', 'true');
+	await expect(address).toHaveValue('');
+	await expect(name).toHaveValue('');
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await launcher.click();
+	const shortcut = menu.getByRole('menuitem').filter({ has: page.getByText(title, { exact: true }) });
+	await expect(shortcut).toHaveCount(1);
+	await expect(shortcut).toHaveAttribute('href', url);
+	await shortcut.click();
+	await expect(page).toHaveURL(url);
+	await expect(page.getByRole('heading', { name: 'Work diary', level: 1 })).toBeVisible();
+});
