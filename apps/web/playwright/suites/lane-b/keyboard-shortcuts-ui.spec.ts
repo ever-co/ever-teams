@@ -262,3 +262,125 @@ test('Escape cancels a task title edit before closing the drawer', async ({ app,
 	await expect(fullPage).toHaveAttribute('href', '/task/' + fixture.ids.task);
 	expect(taskWriteRequests).toEqual([]);
 });
+
+test('a member can favorite a focused task from its keyboard context menu', async ({ app, fixture, page }) => {
+	const employeeId = fixture.ids.employee;
+	const organizationId = fixture.ids.organizationA;
+	const tenantId = fixture.ids.tenantA;
+	const taskId = fixture.ids.task;
+
+	const favorites: Array<Record<string, string>> = [];
+	const favoritePosts: Array<Record<string, string>> = [];
+	const favoriteId = '00000000-0000-4000-8000-000000000238';
+	const scope = {
+		'where[employeeId]': employeeId,
+		'where[organizationId]': organizationId,
+		'where[tenantId]': tenantId
+	};
+
+	await page.route(
+		(url) =>
+			url.origin === MOCK_ORIGIN &&
+			(url.pathname === '/api/favorite' || url.pathname === '/api/favorite/employee'),
+		async (route) => {
+			const request = route.request();
+			const method = request.method();
+			const url = new URL(request.url());
+			const headers = {
+				'Access-Control-Allow-Origin': APP_ORIGIN,
+				'Access-Control-Allow-Credentials': 'true',
+				'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+				'Access-Control-Allow-Headers': request.headers()['access-control-request-headers'] ?? 'Content-Type'
+			};
+
+			if (method === 'OPTIONS') {
+				return route.fulfill({ status: 204, headers });
+			}
+
+			if (url.pathname === '/api/favorite' && method === 'POST') {
+				const body = (request.postDataJSON() ?? {}) as Record<string, string>;
+				favoritePosts.push(body);
+
+				const created = {
+					id: favoriteId,
+					...body
+				};
+				favorites.push(created);
+
+				return route.fulfill({ status: 201, headers, json: created });
+			}
+
+			if (url.pathname === '/api/favorite/employee' && method === 'GET') {
+				const items = favorites.filter(
+					(row) =>
+						row.employeeId === url.searchParams.get('where[employeeId]') &&
+						row.organizationId === url.searchParams.get('where[organizationId]') &&
+						row.tenantId === url.searchParams.get('where[tenantId]')
+				);
+				return route.fulfill({ headers, json: { items, total: items.length } });
+			}
+
+			return route.fallback();
+		}
+	);
+
+	await app('/team/tasks', { scenario: { manager: false } });
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const row = grid.locator(`[role="row"][data-task-id="${taskId}"]`);
+	await expect(row).toContainText(fixture.names.task);
+
+	await row.focus();
+	await expect(row).toBeFocused();
+	await row.press('Shift+F10');
+
+	const addFavorite = page.getByRole('menuitem', { name: 'Add task to favorites', exact: true });
+	await expect(addFavorite).toBeVisible();
+
+	await page.keyboard.press('Home');
+	const menuItems = page.getByRole('menu').getByRole('menuitem');
+	const itemCount = await menuItems.count();
+	for (let index = 0; index < itemCount; index++) {
+		if (await addFavorite.evaluate((item) => item === document.activeElement)) break;
+		await page.keyboard.press('ArrowDown');
+	}
+	await expect(addFavorite).toBeFocused();
+	const accepted = page.waitForResponse(
+		(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_ORIGIN + '/api/favorite'
+	);
+	await page.keyboard.press('Enter');
+	expect((await accepted).status()).toBe(201);
+
+	await expect.poll(() => favoritePosts.length).toBe(1);
+	expect(favoritePosts[0]).toEqual({
+		entity: 'Task',
+		entityId: taskId,
+		employeeId,
+		organizationId,
+		tenantId
+	});
+
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_ORIGIN + '/api/favorite/employee'
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await fresh;
+	expect(Object.fromEntries(new URL(read.url()).searchParams)).toEqual(scope);
+	const response = await read.response();
+	expect(response?.status()).toBe(200);
+	expect((await response!.json()).items).toEqual([{ id: favoriteId, ...favoritePosts[0] }]);
+
+	await expect(row).toContainText(fixture.names.task);
+	await row.focus();
+	await expect(row).toBeFocused();
+	await row.press('Shift+F10');
+
+	await expect(page.getByRole('menuitem', { name: 'Remove task from favorites', exact: true })).toBeVisible();
+	expect(favoritePosts.length).toBe(1);
+});
