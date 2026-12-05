@@ -353,7 +353,7 @@ function recordBrowserCalls(page: Page) {
 }
 
 const taskOf = (sequence: number, overrides: Partial<ServedTask> = {}): ServedTask => ({
-	id: `77777777-7777-4777-8777-0000000000${String(sequence).padStart(2, '0')}`,
+	id: `77777777-7777-4777-8777-${String(sequence).padStart(12, '0')}`,
 	title: `Probe trash ${sequence}`,
 	deletedAt: dayIso(-sequence),
 	...overrides
@@ -1112,6 +1112,33 @@ test.describe('lane-a · /team/tasks/trash: what the trash page shows and what t
 	});
 
 	// ------------------------------------------------ 12. more than one page
+
+	test('loading more trash after a new deletion keeps one row for each task', async ({ page, fixture }) => {
+		await turnTrashOn(page);
+		const initialTasks = Array.from({ length: 102 }, (_, index) => taskOf(index + 1));
+		const served = await serveTaskTrash(page, { items: initialTasks });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect(rows(page)).toHaveCount(50, { timeout: 20_000 });
+		served.items.unshift(taskOf(103));
+		await loadMoreButton(page, 50, 102).click();
+		await expect
+			.poll(() => served.shapes(), { timeout: 15_000 })
+			.toEqual([`GET ${TRASH_ROUTE}${listQuery(fixture)}`, `GET ${TRASH_ROUTE}${secondQuery(fixture)}`]);
+		await expect(rows(page)).toHaveCount(99);
+		await expect(rows(page).getByText(taskOf(50).title, { exact: true })).toHaveCount(1);
+		await loadMoreButton(page, 99, 103).click();
+		const thirdQuery = secondQuery(fixture).replace('skip=50', 'skip=100');
+		await expect
+			.poll(() => served.shapes(), { timeout: 15_000 })
+			.toEqual([
+				`GET ${TRASH_ROUTE}${listQuery(fixture)}`,
+				`GET ${TRASH_ROUTE}${secondQuery(fixture)}`,
+				`GET ${TRASH_ROUTE}${thirdQuery}`
+			]);
+		await expect(rows(page)).toHaveCount(102);
+		expect(await rowTexts(page)).toEqual(initialTasks.map((task) => plainRow(task.title, task.deletedAt)));
+		await expect(loadMoreButton(page, 102, 103)).toHaveCount(0);
+	});
 
 	test('12 · more than a page: fifty rows, the Load more label, and the next page it reads', async ({
 		page,

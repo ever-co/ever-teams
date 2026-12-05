@@ -1,12 +1,12 @@
-// cspell:ignore projectdetail Projectopen
+// cspell:ignore projectdetail Projectopen filechooser
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import type { Locator } from '@playwright/test';
+import type { Frame, Locator } from '@playwright/test';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN, mockReset, signInAndVisit } from '../../helpers';
+import { APP_ORIGIN, mockReset, overrideRuntimeEnv, signInAndVisit } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -353,9 +353,9 @@ function listSearch(ids: Record<string, string>) {
 type ServedTask = Record<string, unknown>;
 type ServedRates = {
 	id: string;
-	billRateValue: number;
+	billRateValue: number | null;
 	currency: string;
-	members: Array<{ employeeId: string; billRateValue: number }>;
+	members: Array<{ employeeId: string; billRateValue: number | null }>;
 };
 type ServedLink = {
 	id: string;
@@ -380,6 +380,7 @@ type ServedScript = {
 	reportRows?: Array<Record<string, unknown>>;
 	links?: ServedLink[];
 	docsPages?: Array<Record<string, unknown>>;
+	uploadedFiles?: ServedLink['document'][];
 	rates?: ServedRates;
 	/** A status the `GET …/rates` read answers instead of the rates row. */
 	ratesRefusal?: number;
@@ -605,14 +606,16 @@ async function serveProject(
 				entity: String(body.entity),
 				entityId: String(body.entityId),
 				createdAt: dayIso(0),
-				document: docsPage
-					? {
-							id: documentId,
-							name: String(docsPage.name),
-							kind: 'PAGE',
-							updatedAt: String(docsPage.updatedAt)
-						}
-					: { id: documentId, name: 'Attached page', kind: 'PAGE' }
+				document:
+					script.uploadedFiles?.find((file) => file.id === documentId) ??
+					(docsPage
+						? {
+								id: documentId,
+								name: String(docsPage.name),
+								kind: 'PAGE',
+								updatedAt: String(docsPage.updatedAt)
+							}
+						: { id: documentId, name: 'Attached page', kind: 'PAGE' })
 			};
 			store.links = [...store.links, link];
 			return answer(201, link);
@@ -651,7 +654,7 @@ async function serveProject(
 		}
 		if (path === PROJECT_RATE_PATH(ids.project) || path.startsWith(`${PROJECT_PATH(ids.project)}/members/`)) {
 			const body = JSON.parse(String(request.postData() ?? '{}')) as Record<string, unknown>;
-			const value = Number(body.billRateValue);
+			const value = body.billRateValue === null ? null : Number(body.billRateValue);
 			if (path.includes('/members/')) {
 				const employeeId = decodeURIComponent(path.slice(path.indexOf('/members/') + 9).split('/rate')[0]);
 				const row = store.rates.members.find((member) => member.employeeId === employeeId);
@@ -1101,6 +1104,125 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 
 	// ------------- 4. the People tab: the rows, the rates as printed, and what saving a rate sends
 
+	test('the project task calendar keeps the team task grouping and scope', async ({ page, fixture }) => {
+		const { ids, names } = fixture;
+		const dueDate = dayIso(0);
+		const tasks = servedTasks(fixture, dueDate);
+		const otherTask = { ...tasks[2], projectId: uuidOf('0000000000ab') };
+		const projectTasks = tasks.slice(0, 2);
+
+		await serveProject(page, ids, names, { tasks: [...projectTasks, otherTask] });
+
+		const laneUrl = (path: string) => `${APP_ORIGIN}${path}`;
+		const teamTasksUrl = laneUrl('/team/tasks');
+		const projectTasksUrl = laneUrl(`${PROJECTS_PATHNAME(ids.project)}?tab=tasks`);
+
+		await signInAndVisit(page, fixture, '/team/tasks');
+		await settle(page);
+
+		const scopes = page.getByRole('tablist', { name: 'Tasks shown' });
+		const teamGrid = page.getByRole('grid');
+		const displayButton = page.getByRole('button', { name: 'Display', exact: true });
+		const groupingSelect = page.getByText('Grouping', { exact: true }).locator('..').getByRole('combobox');
+		const otherTeamRow = teamGrid.locator(`[data-task-id="${tasks[2].id}"]`);
+		const calendar = page.getByTestId('project-tasks-calendar');
+
+		await expect(scopes).toBeVisible({ timeout: 20_000 });
+
+		await scopes.getByRole('tab', { name: /^All\b/ }).click();
+		await expect(scopes.getByRole('tab', { name: /^All\b/ })).toHaveAttribute('aria-selected', 'true');
+
+		await displayButton.click();
+		await groupingSelect.click();
+		await page.getByRole('option', { name: 'Due date', exact: true }).click();
+		await page.keyboard.press('Escape');
+
+		await expect(teamGrid).toBeVisible({ timeout: 20_000 });
+		await expect(otherTeamRow).toContainText(TASK_DONE);
+
+		await page.goto(projectTasksUrl, { waitUntil: 'domcontentloaded' });
+		await settle(page);
+
+		await expect(layoutTablist(page)).toBeVisible({ timeout: 20_000 });
+
+		await layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true }).click({ timeout: 15_000 });
+
+		await expect(calendar).toBeVisible({ timeout: 20_000 });
+		await expect(layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+
+		await expect(calendar).toContainText(plural(TEAM_TASKS.CALENDAR_DUE_COUNT, projectTasks.length));
+		await expect(calendar.getByText(TASK_OPEN, { exact: true })).toBeVisible();
+		await expect(calendar.getByText(TASK_RUNNING, { exact: true })).toBeVisible();
+		await expect(calendar.getByText(TASK_DONE, { exact: true })).toHaveCount(0);
+
+		await page.goBack();
+		await expect(page).toHaveURL(teamTasksUrl);
+		await settle(page);
+
+		await expect(scopes.getByRole('tab', { name: /^All\b/ })).toHaveAttribute('aria-selected', 'true');
+		await expect(teamGrid).toBeVisible({ timeout: 20_000 });
+		await expect(otherTeamRow).toContainText(TASK_DONE);
+
+		await displayButton.click();
+		await expect(groupingSelect).toHaveText('Due date');
+		await page.keyboard.press('Escape');
+
+		await page.goForward();
+		await settle(page);
+
+		await expect(calendar).toBeVisible({ timeout: 20_000 });
+		await expect(layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+
+		await expect(calendar).toContainText(plural(TEAM_TASKS.CALENDAR_DUE_COUNT, projectTasks.length));
+		await expect(calendar.getByText(TASK_OPEN, { exact: true })).toBeVisible();
+		await expect(calendar.getByText(TASK_RUNNING, { exact: true })).toBeVisible();
+		await expect(calendar.getByText(TASK_DONE, { exact: true })).toHaveCount(0);
+	});
+
+	test('downloads only this project’s dated tasks as all-day calendar events', async ({ page, fixture }) => {
+		const { ids, names } = fixture;
+		const dueDate = '2027-01-31T12:00:00.000Z';
+		const [dated, undated, elsewhere] = servedTasks(fixture, dueDate);
+		await serveProject(page, ids, names, {
+			tasks: [dated, { ...undated, dueDate: null }, { ...elsewhere, projectId: uuidOf('0000000000ab') }]
+		});
+		await signInAndVisit(page, fixture, `${PROJECTS_PATHNAME(ids.project)}?tab=tasks`);
+		await expect(pageRows(page)).toHaveCount(2);
+		await expect(pageRows(page).filter({ hasText: TASK_RUNNING })).toBeVisible();
+
+		await page.clock.setFixedTime(new Date(dueDate));
+		await layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true }).click();
+		const calendar = page.getByTestId('project-tasks-calendar');
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			calendar.getByRole('button', { name: TEAM_TASKS.CALENDAR_EXPORT, exact: true }).click()
+		]);
+		expect(download.suggestedFilename()).toBe('ever-teams-due-dates.ics');
+		const path = await download.path();
+		if (!path) throw new Error('Chrome returned no calendar download path');
+		const file = readFileSync(path, 'utf8');
+		// cspell:ignore VCALENDAR VEVENT DTEND DTSTART
+		expect(file).toMatch(/^BEGIN:VCALENDAR\r\n/);
+		expect(file).toMatch(/\r\nEND:VCALENDAR\r\n$/);
+		const events = [...file.matchAll(/BEGIN:VEVENT\r\n([\s\S]*?)\r\nEND:VEVENT/g)];
+		expect(events).toHaveLength(1);
+		const lines = events[0][1].split('\r\n');
+		expect(lines).toEqual(
+			expect.arrayContaining([
+				`UID:task-${dated.id}@ever-teams`,
+				`SUMMARY:${TASK_OPEN}`,
+				'DTSTART;VALUE=DATE:20270131',
+				'DTEND;VALUE=DATE:20270201'
+			])
+		);
+	});
+
 	test('4 · the People tab prints each rate, and saving the project rate and a member rate is two PUTs', async ({
 		page,
 		fixture
@@ -1173,6 +1295,52 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 	});
 
 	// ------------- 5. editing the project: the composer's write and the two reads that write invalidates
+
+	test('clearing a member rate keeps the project rate after reload', async ({ page, fixture }) => {
+		const { ids, names } = fixture;
+		const harness = await serveProject(page, ids, names, {});
+		await signInAndVisit(page, fixture, `${PROJECTS_PATHNAME(ids.project)}?tab=people`);
+		await settle(page);
+
+		const memberLabel = fill(RATES.RATE_ON_PROJECT_OF, { name: names.teammate });
+		const memberRate = `${memberLabel}: ${money(90)}`;
+		const projectDefault = `${RATES.PROJECT_RATE}: ${money(75)}`;
+
+		await expect(page.getByRole('button', { name: memberRate, exact: true })).toBeVisible();
+		await expect(page.getByRole('button', { name: projectDefault, exact: true })).toBeVisible();
+
+		await page.getByRole('button', { name: memberRate, exact: true }).click({ timeout: 15_000 });
+		const popover = dialogOf(page);
+		await expect(popover).toBeVisible({ timeout: 15_000 });
+
+		const beforeClear = harness.calls.length;
+		await popover.getByRole('button', { name: C.CLEAR, exact: true }).click({ timeout: 15_000 });
+		await expect(popover).toHaveCount(0, { timeout: 15_000 });
+
+		expect(harness.bodyOf('PUT', MEMBER_RATE_PATH(ids.project, ids.teammateEmployee), beforeClear)).toEqual({
+			billRateValue: null,
+			organizationId: ids.organizationA,
+			tenantId: ids.tenantA
+		});
+
+		const expectCleared = async () => {
+			await expect(page.getByRole('button', { name: projectDefault, exact: true })).toBeVisible({
+				timeout: 20_000
+			});
+			await expect(page.getByRole('button', { name: memberLabel, exact: true })).toContainText(RATES.ADD_RATE);
+			await expect(page.getByRole('button', { name: memberRate, exact: true })).toHaveCount(0);
+		};
+
+		await expectCleared();
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+
+		await expectCleared();
+
+		expect(harness.writesAfter(beforeClear)).toEqual([
+			`PUT ${MEMBER_RATE_PATH(ids.project, ids.teammateEmployee)}`
+		]);
+	});
 
 	test('5 · Edit project: what the save sends, what the header shows after it, and the two reads it invalidates', async ({
 		page,
@@ -1255,6 +1423,83 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 				{ timeout: 20_000 }
 			)
 			.toEqual([PROJECTS_ROUTE, PROJECT_PATH(ids.project)].sort());
+	});
+
+	test('a refused project description stays editable and the corrected text reopens after saving', async ({
+		page,
+		fixture
+	}) => {
+		const { ids } = fixture;
+		const harness = await serveProject(page, ids, fixture.names, {});
+		await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+		await settle(page);
+		const target = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === PROJECT_PATH(ids.project);
+		const attempts: unknown[] = [];
+		await page.route(target, async (route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			attempts.push(route.request().postDataJSON());
+			if (attempts.length === 1)
+				return route.fulfill({ status: 422, headers: CORS_HEADERS, json: { message: 'Refused description.' } });
+			return route.fallback();
+		});
+		const put = () =>
+			page.waitForResponse(
+				(response) => response.request().method() === 'PUT' && target(new URL(response.url()))
+			);
+		const section = descriptionSection(page);
+		const editor = section.locator('[contenteditable="true"]');
+		const firstText = 'First description edit';
+		const revisedText = 'Revised project description';
+		const initial = harness.project().description;
+		await expect(section).toContainText('Probe description');
+		await section.getByRole('button', { name: RICH.EDIT, exact: true }).click();
+		await expect(editor).toHaveText('Probe description');
+		const replaceText = async (value: string) => {
+			await editor.click();
+			await page.keyboard.press('Control+a');
+			await page.keyboard.insertText(value);
+			await expect(editor).toHaveText(value);
+		};
+		await replaceText(firstText);
+		const [refused] = await Promise.all([put(), editor.press('Control+Enter')]);
+		expect(refused.status()).toBe(422);
+		await expect(editor).toBeEditable();
+		await expect(editor).toHaveText(firstText);
+		expect(harness.project().description).toBe(initial);
+		await replaceText(revisedText);
+		const [saved] = await Promise.all([put(), section.getByRole('button', { name: C.SAVE, exact: true }).click()]);
+		expect(saved.ok()).toBe(true);
+		await expect(editor).toHaveCount(0);
+		await expect(section).toContainText(revisedText);
+		let reloaded = false;
+		const markReload = (frame: Frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		};
+		page.on('framenavigated', markReload);
+		const [request] = await Promise.all([
+			page.waitForRequest(
+				(request) =>
+					reloaded &&
+					request.method() === 'GET' &&
+					request.frame() === page.mainFrame() &&
+					target(new URL(request.url()))
+			),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]).finally(() => page.off('framenavigated', markReload));
+		const read = await request.response();
+		expect(read?.status()).toBe(200);
+		expect(await read!.json()).toMatchObject({
+			id: ids.project,
+			description: expect.stringContaining(revisedText)
+		});
+		await expect(section).toContainText(revisedText);
+		expect(attempts).toEqual(
+			[firstText, revisedText].map((text) => ({
+				description: expect.stringContaining(text),
+				tenantId: ids.tenantA,
+				organizationId: ids.organizationA
+			}))
+		);
 	});
 
 	// ------------- 6. the description editor: what its save carries, and what a reload reads back
@@ -1574,6 +1819,84 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 
 	// ------------- 10. the Docs tab: the linked pages, detaching one, attaching one, and New page
 
+	test('searching descriptions finds a project document beyond the first fifty pages', async ({ page, fixture }) => {
+		const { ids, names } = fixture;
+		const updatedAt = dayIso(-1);
+		const targetName = 'Team launch plan';
+		const searchQuery = 'handoff budget';
+		const targetId = uuidOf('000000000051');
+		const docsPages = [
+			...Array.from({ length: 50 }, (_, i) => ({
+				id: uuidOf(`0000000000${String(i + 1).padStart(2, '0')}`),
+				kind: 'PAGE',
+				name: `Reference ${String(i + 1).padStart(2, '0')}`,
+				description: i % 2 === 0 ? 'Budget reference' : 'Handoff checklist',
+				index: i + 1,
+				visibility: 'ORGANIZATION',
+				updatedAt
+			})),
+			{
+				id: targetId,
+				kind: 'PAGE',
+				name: targetName,
+				description: 'Budget review and handoff checklist',
+				index: 51,
+				visibility: 'ORGANIZATION',
+				updatedAt
+			}
+		];
+		const harness = await serveProject(page, ids, names, { docsPages, links: [] });
+		await signInAndVisit(page, fixture, `${PROJECTS_PATHNAME(ids.project)}?tab=docs`);
+		await settle(page);
+		test.skip(!(await docsShown(page)), 'The Docs tab requires E2E_DOCS=1');
+
+		await page.getByRole('button', { name: DOCS.ATTACH_PAGE, exact: true }).click({ timeout: 15_000 });
+		const picker = dialogOf(page);
+		const candidates = picker.getByRole('list', { name: DOCS.ATTACH_PAGE, exact: true }).getByRole('button');
+		await expect(candidates).toHaveCount(50);
+		await expect(picker.getByRole('button', { name: targetName, exact: true })).toHaveCount(0);
+
+		const beforeSearch = harness.calls.length;
+		await picker.getByLabel(DOCS.SEARCH_PAGES, { exact: true }).fill(searchQuery);
+		await expect(candidates).toHaveCount(1);
+		await expect(picker.getByRole('button', { name: targetName, exact: true })).toBeVisible();
+		expect(
+			harness.calls.slice(beforeSearch).filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))
+		).toEqual([]);
+
+		const beforeAttach = harness.calls.length;
+		await picker.getByRole('button', { name: targetName, exact: true }).click({ timeout: 15_000 });
+		await expect
+			.poll(() => innerTexts(pageRows(page)), { timeout: 20_000 })
+			.toEqual([`${targetName} ${mediumDate(updatedAt)}`]);
+		await expect(pageRows(page)).toHaveCount(1);
+		const attachCalls = harness.calls
+			.slice(beforeAttach)
+			.filter((call) => call.method === 'POST' && call.path === DOCS_LINKS_ROUTE);
+		expect(attachCalls).toHaveLength(1);
+		expect(jsonBody(attachCalls[0])).toEqual({
+			documentId: targetId,
+			entity: 'OrganizationProject',
+			entityId: ids.project,
+			organizationId: ids.organizationA,
+			tenantId: ids.tenantA
+		});
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await settle(page);
+		await expect(page.locator(`${CONTENT} a[href="/docs/${targetId}"]`)).toBeVisible({ timeout: 20_000 });
+
+		await page.getByRole('button', { name: DOCS.ATTACH_PAGE, exact: true }).click({ timeout: 15_000 });
+		await expect(candidates).toHaveCount(50);
+		await picker.getByLabel(DOCS.SEARCH_PAGES, { exact: true }).fill(searchQuery);
+		await expect(picker.getByText(DOCS.NO_MATCHES, { exact: true })).toBeVisible({ timeout: 20_000 });
+		expect(
+			harness.calls
+				.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))
+				.map(({ method, path }) => [method, path])
+		).toEqual([['POST', DOCS_LINKS_ROUTE]]);
+	});
+
 	test('10 · the Docs tab prints each linked page, detaches and attaches with a body, and New page posts then goes there', async ({
 		page,
 		fixture
@@ -1874,4 +2197,472 @@ test.describe('lane-c · the project page: what it prints, what it sends, and wh
 		await expect(section.getByText('Probe description', { exact: true })).toBeVisible();
 		expect(harness.writesAfter(beforeEdit)).toEqual([]);
 	});
+
+	test('attaching a file to a project keeps its bytes available after reload', async ({ page, context, fixture }) => {
+		const { ids, names } = fixture;
+		const filename = 'review-notes.txt';
+		const contents = 'Release checklist\nConfirm team sign-off.\n';
+		const docId = uuidOf('0000000000e5');
+		const documents: ServedLink['document'][] = [];
+		const project = await serveProject(page, ids, names, { uploadedFiles: documents });
+		const uploadPath = DOCS_DOCUMENTS_ROUTE + '/upload';
+		const downloadPath = DOCS_DOCUMENTS_ROUTE + '/' + docId + '/download';
+		const fileUrl = APP_ORIGIN + '/files/' + docId + '/' + filename;
+		const forms: FormData[] = [];
+		let bytes = Buffer.alloc(0);
+		const downloads: string[] = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [uploadPath, downloadPath].includes(url.pathname),
+			async (route) => {
+				const req = route.request();
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() === 'GET' && new URL(req.url()).pathname === downloadPath) {
+					downloads.push(req.url());
+					return route.fulfill({ headers: CORS_HEADERS, json: { url: fileUrl } });
+				}
+				if (req.method() !== 'POST' || new URL(req.url()).pathname !== uploadPath) return route.fallback();
+				const data = req.postDataBuffer();
+				if (!data) throw Error('Missing multipart body');
+				const form = await new Response(new Uint8Array(data), {
+					headers: { 'content-type': req.headers()['content-type'] }
+				}).formData();
+				forms.push(form);
+				const file = form.get('files');
+				if (!file || typeof file === 'string') throw Error('Expected file in multipart upload');
+				bytes = Buffer.from(await file.arrayBuffer());
+				const document = {
+					id: docId,
+					kind: 'FILE' as const,
+					name: file.name,
+					mimeType: file.type,
+					fileSize: file.size
+				};
+				documents.push(document);
+				return route.fulfill({
+					status: 201,
+					headers: CORS_HEADERS,
+					json: { results: [{ document }], rejected: [] }
+				});
+			}
+		);
+		await context.route(fileUrl, (route) =>
+			route.fulfill({ contentType: 'text/plain; charset=utf-8', body: bytes })
+		);
+		await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+		const files = page.getByRole('region', { name: FILES.TITLE, exact: true });
+		const choose = page.waitForEvent('filechooser');
+		await files.getByRole('button', { name: FILES.ATTACH, exact: true }).click();
+		await (await choose).setFiles({ name: filename, mimeType: 'text/plain', buffer: Buffer.from(contents) });
+		const fileButton = files.getByTitle(fill(FILES.OPEN, { name: filename }), { exact: true });
+		await expect(fileButton).toBeVisible();
+		expect(forms).toHaveLength(1);
+		expect([...forms[0].keys()].sort()).toEqual(['files', 'organizationId', 'tenantId']);
+		expect(forms[0].get('tenantId')).toBe(ids.tenantA);
+		expect(forms[0].get('organizationId')).toBe(ids.organizationA);
+		expect(bytes.toString('utf8')).toBe(contents);
+		const linkBody = {
+			documentId: docId,
+			entity: 'OrganizationProject',
+			entityId: ids.project,
+			tenantId: ids.tenantA,
+			organizationId: ids.organizationA
+		};
+		expect(project.bodyOf('POST', DOCS_LINKS_ROUTE)).toEqual(linkBody);
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === DOCS_LINKS_ROUTE &&
+						url.searchParams.get('entityId') === ids.project &&
+						url.searchParams.get('entity') === 'OrganizationProject' &&
+						url.searchParams.get('organizationId') === ids.organizationA
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await files.scrollIntoViewIfNeeded();
+		const response = await (await fresh).response();
+		expect(response?.status()).toBe(200);
+		expect((await response!.json()).items).toEqual([
+			expect.objectContaining({
+				documentId: docId,
+				entityId: ids.project,
+				document: expect.objectContaining({ name: filename, kind: 'FILE' })
+			})
+		]);
+		const opened = page.waitForEvent('popup');
+		await fileButton.click();
+		const popup = await opened;
+		await expect(popup).toHaveURL(fileUrl);
+		await expect(popup.locator('pre')).toHaveText(contents);
+		expect(downloads).toHaveLength(1);
+		expect(forms).toHaveLength(1);
+		expect(project.writesAfter(0)).toEqual(['POST ' + DOCS_LINKS_ROUTE]);
+	});
+});
+
+test('paging between project calendar tasks stays within the project and returns to its calendar', async ({
+	page,
+	fixture
+}) => {
+	const { ids, names } = fixture,
+		due = dayIso(0);
+	const [first, second, other] = servedTasks(fixture, due);
+	const tasks = [first, second, { ...other, projectId: uuidOf('0000000000bb') }];
+	const projectPath = PROJECTS_PATHNAME(ids.project) + '?tab=tasks';
+	await serveProject(page, ids, names, { tasks });
+	const details = new Map(tasks.map((task) => ['/api/tasks/' + String(task.id), task]));
+	const opened: string[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && details.has(url.pathname),
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const task = details.get(new URL(route.request().url()).pathname)!;
+			const response = await route.fetch();
+			opened.push(String(task.id));
+			return route.fulfill({ response, json: { ...(await response.json()), ...task } });
+		}
+	);
+	await signInAndVisit(page, fixture, projectPath);
+	await settle(page);
+	await page.clock.setFixedTime(new Date(due));
+	await layoutTablist(page).getByRole('tab', { name: C.CALENDAR, exact: true }).click();
+	const calendar = page.getByTestId('project-tasks-calendar');
+	await expect(calendar.getByText(TASK_OPEN, { exact: true })).toBeVisible();
+	await expect(calendar.getByText(TASK_RUNNING, { exact: true })).toBeVisible();
+	await expect(calendar.getByText(TASK_DONE, { exact: true })).toHaveCount(0);
+	await calendar.getByText(TASK_OPEN, { exact: true }).click();
+	const fullPage = page.getByRole('link', { name: 'Open full page', exact: true });
+	const drawer = page.getByRole('dialog').filter({ has: fullPage });
+	const prev = drawer.getByRole('button', { name: 'Previous task (K)', exact: true });
+	const next = drawer.getByRole('button', { name: 'Next task (J)', exact: true });
+	const checkTask = async (task: ServedTask, position: string) => {
+		await expect(drawer.getByText(String(task.title), { exact: true })).toBeVisible();
+		await expect(drawer.getByText(position, { exact: true })).toBeVisible();
+		await expect(drawer.getByRole('link', { name: 'Open full page', exact: true })).toHaveAttribute(
+			'href',
+			'/task/' + String(task.id)
+		);
+		await expect.poll(() => opened).toContain(String(task.id));
+	};
+	await checkTask(first, '2 / 2');
+	await expect(next).toBeDisabled();
+	await prev.click();
+	await checkTask(second, '1 / 2');
+	await expect(prev).toBeDisabled();
+	await next.click();
+	await checkTask(first, '2 / 2');
+	await drawer.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect(drawer).toBeHidden();
+	await expect(page).toHaveURL(APP_ORIGIN + projectPath);
+	await expect(calendar.getByText(TASK_OPEN, { exact: true })).toBeVisible();
+	expect(opened).not.toContain(String(other.id));
+});
+
+test('moving a project start past its target moves the target one calendar month', async ({ page, fixture }) => {
+	const { ids, names } = fixture;
+	const harness = await serveProject(page, ids, names, {});
+	Object.assign(harness.project(), { startDate: '2026-12-01T12:00:00.000Z', endDate: '2026-12-09T12:00:00.000Z' });
+	await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+	await settle(page);
+	await page.clock.setFixedTime(new Date('2026-12-10T12:00:00.000Z'));
+	const [startDate, endDate] = await page.evaluate(() =>
+		[new Date(2026, 11, 10), new Date(2027, 0, 10)].map((date) => date.toISOString())
+	);
+	const dialog = dialogOf(page);
+	const start = dialog.getByRole('button', { name: C.START_DATE, exact: true });
+	const end = dialog.getByRole('button', { name: C.END_DATE, exact: true });
+	await headerEditButton(page).first().click();
+	await expect(start).toHaveText('Dec 1');
+	await expect(end).toHaveText('Dec 9');
+	await start.click();
+	await page.getByRole('button', { name: C.TODAY + ' Dec 10', exact: true }).click();
+	await expect(start).toHaveText('Dec 10');
+	await expect(end).toHaveText('Jan 10, 2027');
+	const path = PROJECT_PATH(ids.project);
+	const endpoint = (url: string) => {
+		const u = new URL(url);
+		return u.origin === MOCK_API_ORIGIN && u.pathname === path;
+	};
+	const saved = page.waitForResponse((resp) => resp.request().method() === 'PUT' && endpoint(resp.url()));
+	await dialog.getByRole('button', { name: C.SAVE_CHANGES, exact: true }).click();
+	const response = await saved;
+	expect(response.status()).toBe(200);
+	const dates = { startDate, endDate, organizationId: ids.organizationA, tenantId: ids.tenantA };
+	expect(response.request().postDataJSON()).toMatchObject(dates);
+	expect(await response.json()).toMatchObject({ ...dates, id: ids.project });
+	await expect(dialog).toHaveCount(0);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && endpoint(req.url())
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	expect(await read!.json()).toMatchObject({ ...dates, id: ids.project });
+	await headerEditButton(page).first().click();
+	await expect(start).toHaveText('Dec 10');
+	await expect(end).toHaveText('Jan 10, 2027');
+	expect(harness.writesAfter(0)).toEqual(['PUT ' + path]);
+});
+
+test('restoring from a project trash returns the task to that project’s task list', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_TRASH_ENABLED: 'true' });
+	const { ids, names } = fixture;
+	const [task, other, otherActive] = servedTasks(fixture);
+	const otherProject = uuidOf('0000000000bb');
+	const activeTasks: ServedTask[] = [{ ...otherActive, projectId: otherProject }];
+	await serveProject(page, ids, names, { tasks: activeTasks });
+	const removed = [
+		{ id: String(task.id), title: String(task.title), projectId: ids.project, deletedAt: dayIso(-1) },
+		{ id: String(other.id), title: String(other.title), projectId: otherProject, deletedAt: dayIso(-2) }
+	];
+	const trashPath = '/api/tasks/trash';
+	const restorePath = '/api/tasks/' + String(task.id) + '/recover';
+	const writes: string[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && [trashPath, restorePath].includes(url.pathname),
+		(route) => {
+			const req = route.request(),
+				url = new URL(req.url());
+			if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (url.pathname === trashPath && req.method() === 'GET') {
+				const projectId = url.searchParams.get('projectId');
+				const rows = removed.filter((row) => !projectId || row.projectId === projectId);
+				const skip = Number(url.searchParams.get('skip') ?? 0),
+					take = Number(url.searchParams.get('take') ?? 50);
+				return route.fulfill({
+					headers: CORS_HEADERS,
+					json: { items: rows.slice(skip, skip + take), total: rows.length }
+				});
+			}
+			if (req.method() === 'PUT' && url.pathname === restorePath) {
+				writes.push(url.pathname);
+				const index = removed.findIndex((row) => row.id === String(task.id));
+				if (index < 0)
+					return route.fulfill({ status: 404, headers: CORS_HEADERS, json: { message: 'No task in trash' } });
+				removed.splice(index, 1);
+				activeTasks.push(task);
+				return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			}
+			return route.fallback();
+		}
+	);
+	await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+	await settle(page);
+	const trashRead = page.waitForRequest((req) => {
+		const url = new URL(req.url());
+		return (
+			req.method() === 'GET' &&
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === trashPath &&
+			url.searchParams.get('projectId') === ids.project &&
+			url.searchParams.get('organizationTeamId') === ids.teamA
+		);
+	});
+	await sectionsTablist(page).getByRole('tab', { name: EN.taskTrash.TAB, exact: true }).click();
+	const list = await trashRead;
+	expect(Object.fromEntries(new URL(list.url()).searchParams)).toEqual({
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		organizationTeamId: ids.teamA,
+		projectId: ids.project,
+		skip: '0',
+		take: '50'
+	});
+	const listed = await list.response();
+	expect(listed?.ok()).toBe(true);
+	expect((await listed!.json()).items).toEqual([expect.objectContaining({ id: task.id, projectId: ids.project })]);
+	const target = page.getByRole('listitem').filter({ has: page.getByText(String(task.title), { exact: true }) });
+	await expect(target).toBeVisible();
+	await expect(page.getByText(String(other.title), { exact: true })).toHaveCount(0);
+	const put = page.waitForResponse(
+		(resp) => resp.request().method() === 'PUT' && resp.url().split('?')[0] === MOCK_API_ORIGIN + restorePath
+	);
+	await target.getByRole('button', { name: 'Restore', exact: true }).click();
+	const restored = await put;
+	expect(restored.status()).toBe(204);
+	expect(Object.fromEntries(new URL(restored.url()).searchParams)).toEqual({
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA
+	});
+	await expect(target).toHaveCount(0);
+	await sectionsTablist(page)
+		.getByRole('tab', { name: /^Tasks\b/ })
+		.click();
+	const activeRow = page.locator(CONTENT).getByText(String(task.title), { exact: true });
+	await expect(activeRow).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + TASKS_ROUTE
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	expect((await read!.json()).items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: task.id, projectId: ids.project }),
+			expect.objectContaining({ id: otherActive.id, projectId: otherProject })
+		])
+	);
+	await expect(page.locator(CONTENT).getByText(String(otherActive.title), { exact: true })).toHaveCount(0);
+	await expect(activeRow).toBeVisible();
+	await expect(page.locator(CONTENT).getByText(String(other.title), { exact: true })).toHaveCount(0);
+	expect(writes).toEqual([restorePath]);
+});
+
+test('a project timeline and the team calendar keep their own layouts after returning', async ({ page, fixture }) => {
+	const { ids, names } = fixture;
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+
+	const [first, second, other] = servedTasks(fixture, dayIso(0));
+	const step = new Date().getDate() > 15 ? -1 : 1;
+	second.dueDate = dayIso(step);
+	const cross = {
+		...other,
+		projectId: uuidOf('0000000000bb'),
+		status: 'open',
+		title: 'Review another project',
+		dueDate: dayIso(2 * step)
+	};
+	await serveProject(page, ids, names, { tasks: [first, second, cross] });
+
+	const teamTasksPath = '/team/tasks';
+	const projectTasksPath = `${PROJECTS_PATHNAME(ids.project)}?tab=tasks`;
+
+	const freshGet = async (path: string) => {
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.method() === 'GET' &&
+						req.frame() === page.mainFrame() &&
+						req.url().split('?')[0] === MOCK_API_ORIGIN + TASKS_ROUTE
+				)
+			);
+		await page.goto(APP_ORIGIN + path, { waitUntil: 'domcontentloaded' });
+		const response = await (await read).response();
+		expect(response?.status()).toBe(200);
+		const { items } = (await response!.json()) as { items: ServedTask[] };
+		expect(items.map((task) => [task.id, task.projectId])).toEqual([
+			[first.id, ids.project],
+			[second.id, ids.project],
+			[other.id, cross.projectId]
+		]);
+	};
+	const taskTab = (name: string) => layoutTablist(page).getByRole('tab', { name, exact: true });
+	const timeline = page.getByTestId('project-tasks-timeline');
+	const bar = (task: ServedTask) => timeline.getByTestId('timeline-bar-' + task.id);
+	const teamCalendar = page.getByTestId('team-tasks-calendar');
+
+	await signInAndVisit(page, fixture, teamTasksPath);
+	await taskTab(C.CALENDAR).click();
+	await expect(teamCalendar).toBeVisible();
+
+	await page.goto(APP_ORIGIN + projectTasksPath, { waitUntil: 'domcontentloaded' });
+	await taskTab('Timeline').click();
+	await expect(timeline).toBeVisible();
+	await expect(bar(first)).toBeVisible();
+	await expect(bar(second)).toBeVisible();
+	await expect(bar(cross)).toHaveCount(0);
+
+	await freshGet(teamTasksPath);
+	await expect(taskTab(C.CALENDAR)).toHaveAttribute('aria-selected', 'true');
+	await expect(teamCalendar).toBeVisible();
+	for (const name of [TASK_OPEN, TASK_RUNNING, cross.title])
+		await expect(teamCalendar.getByText(name, { exact: true })).toBeVisible();
+
+	await freshGet(projectTasksPath);
+	await expect(taskTab('Timeline')).toHaveAttribute('aria-selected', 'true');
+	await expect(timeline).toBeVisible();
+	await expect(bar(first)).toBeVisible();
+	await expect(bar(second)).toBeVisible();
+	await expect(bar(cross)).toHaveCount(0);
+});
+
+test('opening the budget report from a cost project keeps its currency and project selection', async ({
+	page,
+	fixture
+}) => {
+	const { ids, names } = fixture;
+	const selected = {
+		project: { id: ids.project, name: PROJECT_NAME, currency: 'EUR', membersCount: 2 },
+		budgetType: 'cost',
+		budget: 1000,
+		spent: 250,
+		remainingBudget: 750,
+		spentPercentage: 25
+	};
+	const sibling = {
+		project: {
+			id: 'b50f15ba-f8ed-4ac8-99ac-21edede13403',
+			name: 'Design for another client',
+			currency: 'USD',
+			membersCount: 1
+		},
+		budgetType: 'cost',
+		budget: 200,
+		spent: 180,
+		remainingBudget: 20,
+		spentPercentage: 90
+	};
+	const h = await serveProject(page, ids, names, { reportRows: [selected, sibling] });
+	Object.assign(h.project(), { budgetType: 'cost', budget: 1000, currency: 'EUR' });
+	await signInAndVisit(page, fixture, PROJECTS_PATHNAME(ids.project));
+	const figures = stripCells(page);
+	const remaining = fill(BUDGET.LEFT, { amount: '€750.00' });
+	await expect(figures.filter({ hasText: BUDGET.COLUMN_SPENT })).toContainText('€250.00');
+	await expect(figures.filter({ hasText: LIST.COLUMN_BUDGET }).filter({ hasText: '€1,000.00' })).toBeVisible();
+	await expect(figures.filter({ hasText: BUDGET.COLUMN_REMAINING })).toContainText(remaining);
+	const reportPath = '/reports/project-budget?project=' + ids.project;
+	const link = page.getByRole('link', { name: CONSUMPTION.OPEN_REPORT, exact: true });
+	await expect(link).toHaveAttribute('href', reportPath);
+	await link.click();
+	const assertSelection = async () => {
+		await expect(page).toHaveURL(APP_ORIGIN + reportPath);
+		await expect(
+			page.getByRole('button', { name: fill(BUDGET.REMOVE_FILTER, { value: PROJECT_NAME }), exact: true })
+		).toBeVisible();
+		const board = page.getByRole('region', { name: BUDGET.BOARD_LABEL });
+		const card = board.getByRole('listitem').filter({ has: page.locator(`a[href="/projects/${ids.project}"]`) });
+		await expect(card).toContainText(PROJECT_NAME);
+		await expect(card).toContainText(remaining);
+		await expect(board.locator(`a[href="/projects/${sibling.project.id}"]`)).toHaveCount(0);
+	};
+	await assertSelection();
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.method() === 'GET' &&
+					req.frame() === page.mainFrame() &&
+					url.origin + url.pathname === MOCK_API_ORIGIN + REPORT_ROUTE &&
+					url.searchParams.get('tenantId') === ids.tenantA &&
+					url.searchParams.get('organizationId') === ids.organizationA
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await read).response();
+	expect(response?.status()).toBe(200);
+	expect(await response!.json()).toEqual([selected, sibling]);
+	await assertSelection();
+	expect(h.writesAfter(0)).toEqual([]);
 });

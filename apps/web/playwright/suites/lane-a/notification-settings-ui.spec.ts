@@ -1067,6 +1067,122 @@ test.describe('personal notification settings, the whole page', () => {
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
 
+	test('clearing the quiet hours start restores it before a new end is saved', async ({ page, fixture }) => {
+		const ids = fixture.ids;
+		const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+		const digestHour = 17;
+		const server = await serveSettings(page, {
+			row: {
+				id: 'served-existing-row',
+				preferences: {
+					dnd: { start: '23:15', end: '07:00', timeZone: 'UTC' },
+					digestHour
+				}
+			}
+		});
+
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		const from = quietSection(page).getByLabel(C.QUIET_FROM);
+		const to = quietSection(page).getByLabel(C.QUIET_TO);
+		const digest = quietSection(page).locator('[role=combobox]').first();
+		const digestText = await printedHour(page, digestHour);
+
+		await expect(from).toHaveValue(/^(?:23:15|11:15\s*PM)$/i, { timeout: 30_000 });
+		await expect(to).toHaveValue(/^(?:07:00|0?7:00\s*AM)$/i);
+		await expect(digest).toHaveText(digestText);
+
+		const beforeClear = server.calls.length;
+		await from.fill('');
+		await to.click();
+		await expect(from).toHaveValue(/^(?:23:15|11:15\s*PM)$/i);
+		expect(server.writeAfter(ROW_ROUTE, beforeClear)).toBeUndefined();
+
+		const beforeEnd = server.calls.length;
+		await to.fill('8:15 AM');
+		await from.click();
+
+		await expect
+			.poll(() => server.writeAfter(ROW_ROUTE, beforeEnd), {
+				timeout: 20_000,
+				message: 'changing only the end sent a scoped preferences write'
+			})
+			.toBeDefined();
+
+		const write = server.writeAfter(ROW_ROUTE, beforeEnd) as ServedCall;
+		expect(write.body, 'only the end is saved, scoped to the served organization').toEqual({
+			preferences: { dnd: { start: '23:15', end: '08:15', timeZone: 'UTC' }, digestHour },
+			...scope
+		});
+
+		await page.reload();
+		await expect(quietSwitch(page)).toHaveAttribute('aria-checked', 'true', { timeout: 30_000 });
+		await expect(from).toHaveValue(/^(?:23:15|11:15\s*PM)$/i);
+		await expect(to).toHaveValue(/^(?:08:15|0?8:15\s*AM)$/i);
+		await expect(digest).toHaveText(digestText);
+		await expect
+			.poll(() => server.row()?.preferences)
+			.toEqual({
+				dnd: { start: '23:15', end: '08:15', timeZone: 'UTC' },
+				digestHour
+			});
+		expect(server.callsTo(ROW_ROUTE).filter((call) => call.method !== 'GET')).toEqual([
+			{ method: 'PUT', path: ROW_ROUTE + '/served-existing-row', search: '', body: write.body }
+		]);
+	});
+
+	test('turning off quiet hours keeps the daily digest hour after reload', async ({ page, fixture, shield }) => {
+		const ids = fixture.ids;
+		const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+		const digestHour = 17;
+		const server = await serveSettings(page, {
+			row: {
+				id: 'served-existing-row',
+				preferences: {
+					dnd: { start: '23:15', end: '07:00', timeZone: 'UTC' },
+					digestHour
+				}
+			}
+		});
+
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		const from = quietSection(page).getByLabel(C.QUIET_FROM);
+		const to = quietSection(page).getByLabel(C.QUIET_TO);
+		const digest = quietSection(page).locator('[role=combobox]').first();
+		const digestText = await printedHour(page, digestHour);
+
+		await expect(quietSwitch(page)).toBeVisible({ timeout: 30_000 });
+		await expect(quietSwitch(page)).toHaveAttribute('aria-checked', 'true');
+		await expect(from).toBeVisible();
+		await expect(to).toBeVisible();
+		await expect(digest).toHaveText(digestText);
+
+		await quietSwitch(page).click();
+		await expect(quietSwitch(page)).toHaveAttribute('aria-checked', 'false');
+		await expect(from).toHaveCount(0);
+		await expect(to).toHaveCount(0);
+		await expect.poll(() => server.row()?.preferences).toEqual({ dnd: null, digestHour });
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(digest).toBeVisible({ timeout: 30_000 });
+		await expect(digest).toHaveText(digestText);
+		await expect(quietSwitch(page)).toHaveAttribute('aria-checked', 'false');
+		await expect(from).toHaveCount(0);
+		await expect(to).toHaveCount(0);
+
+		expect(server.callsTo(ROW_ROUTE).filter((call) => call.method !== 'GET')).toEqual([
+			{
+				method: 'PUT',
+				path: `${ROW_ROUTE}/served-existing-row`,
+				search: '',
+				body: { preferences: { dnd: null, digestHour }, ...scope }
+			}
+		]);
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	test("7 due dates and meetings: each control's choices and what one change sends", async ({
 		page,
 		fixture,

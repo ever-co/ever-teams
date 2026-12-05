@@ -1,3 +1,4 @@
+import { reloadAndReadTimerStatus } from '../../timer-status';
 import { expect, test, type Page } from '../../fixtures';
 import { MOCK_ORIGIN } from '../../test-servers';
 import { hardVisit, mockStateWhen, receivedTokens, stubNextAuthSession } from '../../helpers';
@@ -112,7 +113,8 @@ const startButton = (page: Page) => page.locator('button[aria-label="Start timer
 const stopButton = (page: Page) => page.locator('button[aria-label="Stop timer"]').first();
 
 /** The writes the browser sent whose path holds `fragment`, oldest first. */
-const browserWritesTo = (writes: BrowserWrite[], fragment: string) => writes.filter((write) => write.path.includes(fragment));
+const browserWritesTo = (writes: BrowserWrite[], fragment: string) =>
+	writes.filter((write) => write.path.includes(fragment));
 
 test.describe('a timer run from start to stop', () => {
 	test('the start the page clicks reaches the mock, which then holds the run', async ({ app, mock }) => {
@@ -122,12 +124,12 @@ test.describe('a timer run from start to stop', () => {
 		// "The mock was told nothing" is only provable on a clean log, which this test's own reset gave it.
 		const before = (await mock.state()) as TimerMockState;
 		expect(before.mutationProof.startedTimer, 'a reset mock must not already hold a started timer').toBe(false);
-		expect(
-			before.scenario.timerRunning,
-			'a reset mock must not already hold a running timer'
-		).toBe(false);
+		expect(before.scenario.timerRunning, 'a reset mock must not already hold a running timer').toBe(false);
 		const startsBefore = await mock.calls(MOCK_START);
-		expect(startsBefore.length, `the mock was asked to start before anything was clicked (${summary(startsBefore)})`).toBe(0);
+		expect(
+			startsBefore.length,
+			`the mock was asked to start before anything was clicked (${summary(startsBefore)})`
+		).toBe(0);
 
 		await expect(startButton(page)).toHaveAttribute('aria-disabled', 'false', { timeout: 20_000 });
 		await startButton(page).click();
@@ -166,9 +168,10 @@ test.describe('a timer run from start to stop', () => {
 		).toBe(MOCK_START);
 
 		const mockStarts = await mock.calls(MOCK_START);
-		expect(mockStarts.length, `the mock recorded the forwarded start (${summary(mockStarts)})`).toBeGreaterThanOrEqual(
-			1
-		);
+		expect(
+			mockStarts.length,
+			`the mock recorded the forwarded start (${summary(mockStarts)})`
+		).toBeGreaterThanOrEqual(1);
 		expect(
 			mockStarts.every((request) => request.method === 'POST' && request.status === 200),
 			`every start the mock recorded is a POST it answered 200 (${summary(mockStarts)})`
@@ -186,6 +189,130 @@ test.describe('a timer run from start to stop', () => {
 		await expect(stopButton(page), 'the page offers the stop of the run the mock now holds').toBeVisible({
 			timeout: 20_000
 		});
+	});
+
+	test('planning the selected task from the timer creates a daily plan before starting work', async ({
+		app,
+		page,
+		fixture
+	}) => {
+		const planPath = '/api/daily-plan';
+		const myPlanPath = planPath + '/me';
+		const id = '64a1a1b3-2b75-4aad-bd6e-ff5ecba5f36b';
+		const writes = recordWrites(page);
+		let previous: Record<string, unknown> | undefined;
+		let created: Record<string, unknown> | undefined;
+		let headers: Record<string, string> = {};
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && [planPath, myPlanPath].includes(url.pathname),
+			async (route) => {
+				const req = route.request(),
+					url = new URL(req.url());
+				if (req.method() === 'GET' && url.pathname === myPlanPath) {
+					const response = await route.fetch();
+					const list = (await response.json()) as { items: Array<Record<string, unknown>> };
+					previous = list.items[0];
+					headers = response.headers();
+					return created
+						? route.fulfill({
+								response,
+								json: { ...list, items: [created, ...list.items], total: list.items.length + 1 }
+							})
+						: route.fulfill({ response });
+				}
+				if (req.method() === 'POST' && url.pathname === planPath && previous) {
+					const body = req.postDataJSON() as Record<string, unknown>;
+					const task = Array.isArray(previous.tasks)
+						? previous.tasks.find((candidate) => candidate.id === body.taskId)
+						: undefined;
+					if (!task) throw new Error('The plan creation did not name a served task');
+					created = { ...previous, ...body, id, tasks: [task] };
+					return route.fulfill({
+						status: 201,
+						headers: {
+							'access-control-allow-origin': headers['access-control-allow-origin'],
+							'access-control-allow-credentials': 'true'
+						},
+						json: created
+					});
+				}
+				return route.fallback();
+			}
+		);
+		await app('/team/tasks', {
+			scenario: { manager: false, hasPlan: true, planDate: '2020-01-01', requirePlanToTrack: true }
+		});
+		await expect.poll(() => previous?.date).toBe('2020-01-01');
+		await expect(startButton(page)).toHaveAttribute('aria-disabled', 'false');
+		await startButton(page).click();
+		const prompt = page.getByRole('dialog', { name: 'Create a plan for today' });
+		await expect(prompt).toBeVisible();
+		expect(browserWritesTo(writes, 'timer/start')).toEqual([]);
+		const day = await page.evaluate(() =>
+			new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+		);
+		const [saved] = await Promise.all([
+			page.waitForResponse(
+				(resp) =>
+					resp.request().method() === 'POST' &&
+					new URL(resp.url()).origin === MOCK_ORIGIN &&
+					new URL(resp.url()).pathname === planPath
+			),
+			prompt.getByRole('button', { name: 'Plan my day', exact: true }).click()
+		]);
+		expect(saved.status()).toBe(201);
+		expect(saved.request().postDataJSON()).toMatchObject({
+			date: day,
+			employeeId: fixture.ids.employee,
+			organizationTeamId: fixture.ids.teamA,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			taskId: fixture.ids.task,
+			status: 'open',
+			workTimePlanned: 1
+		});
+		expect(await saved.json()).toMatchObject({
+			id,
+			workTimePlanned: 1,
+			tasks: [expect.objectContaining({ id: fixture.ids.task, estimate: 3600 })]
+		});
+		const editor = page.getByRole('dialog', { name: "Today's plan" });
+		const plannedTask = editor.getByRole('listitem').filter({ hasText: fixture.names.task });
+		await expect(plannedTask.getByRole('button', { name: 'Start with this task' })).toHaveAttribute(
+			'aria-pressed',
+			'true'
+		);
+		await expect(plannedTask.getByRole('button', { name: 'Estimate: 1h' })).toBeVisible();
+		await expect(editor.getByRole('textbox', { name: 'Planned time' })).toHaveValue('1');
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.method() === 'GET' &&
+						req.frame() === page.mainFrame() &&
+						url.origin === MOCK_ORIGIN &&
+						url.pathname === myPlanPath
+					);
+				})
+			);
+		const [read] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const response = await read.response();
+		expect(response?.ok()).toBe(true);
+		expect((await response!.json()).items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					id,
+					date: day,
+					employeeId: fixture.ids.employee,
+					workTimePlanned: 1,
+					tasks: [expect.objectContaining({ id: fixture.ids.task, title: fixture.names.task })]
+				})
+			])
+		);
+		expect(writes.filter((write) => write.method === 'POST' && write.path === planPath)).toHaveLength(1);
+		expect(browserWritesTo(writes, 'timer/start')).toEqual([]);
 	});
 
 	test('the start names the task the timer bar holds and today’s plan day', async ({ app, mock, fixture }) => {
@@ -209,7 +336,9 @@ test.describe('a timer run from start to stop', () => {
 			.toBe(1);
 		const body = browserWritesTo(writes, 'timer/start')[0].body;
 
-		expect(body.taskId, `the start names the task bar's task (${JSON.stringify(body.taskId)})`).toBe(fixture.ids.task);
+		expect(body.taskId, `the start names the task bar's task (${JSON.stringify(body.taskId)})`).toBe(
+			fixture.ids.task
+		);
 		expect(typeof body.isBillable, `the start says whether the run is billable (${JSON.stringify(body)})`).toBe(
 			'boolean'
 		);
@@ -222,6 +351,244 @@ test.describe('a timer run from start to stop', () => {
 		await mockStateWhen<TimerMockState>((current) => current.mutationProof.startedTimer, { tries: 60 });
 		const mockStarts = await mock.calls(MOCK_START);
 		expect(mockStarts.length, 'the start the browser sent reached the mock').toBeGreaterThanOrEqual(1);
+	});
+
+	test('starts a different recently tracked task from the timer task picker', async ({
+		app,
+		page,
+		fixture,
+		mock
+	}) => {
+		await mock.scenario({ manager: false, timerRunning: false, hasPlan: false, requirePlanToTrack: false });
+		const otherId = 'c0000000-0000-4000-8000-00000000000d';
+		const unavailableId = 'c0000000-0000-4000-8000-00000000000e';
+		const otherTitle = 'Prepare the release notes';
+		const otherFields = { id: otherId, title: otherTitle, number: 2, taskNumber: 'FIA-2' };
+		const writes = recordWrites(page);
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && ['/api/tasks', '/api/tasks/team'].includes(url.pathname),
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const list = await response.json();
+				const selected = list.items.find((task: { id: string }) => task.id === fixture.ids.task);
+				if (!selected) return route.fulfill({ response });
+				const other = { ...selected, ...otherFields };
+				return route.fulfill({
+					response,
+					json: { ...list, items: [...list.items, other], total: list.total + 1 }
+				});
+			}
+		);
+		const now = Date.now();
+		const entry = (index: number, taskId: string, minutesAgo: number) => ({
+			id: `ce000000-0000-4000-8000-00000000000${index}`,
+			taskId,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA,
+			employeeId: fixture.ids.employee,
+			startedAt: new Date(now - minutesAgo * 60_000).toISOString(),
+			stoppedAt: new Date(now - (minutesAgo - 1) * 60_000).toISOString(),
+			duration: 60,
+			logType: 'TRACKED',
+			source: 'TEAMS',
+			isBillable: true,
+			isRunning: false
+		});
+		const logs = [
+			entry(1, fixture.ids.task, 10),
+			entry(2, otherId, 20),
+			entry(3, unavailableId, 2),
+			entry(4, otherId, 5)
+		];
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/timesheet/time-log',
+			async (route) => {
+				const params = new URL(route.request().url()).searchParams;
+				if (
+					route.request().method() !== 'GET' ||
+					params.get('employeeIds[0]') !== fixture.ids.employee ||
+					params.get('organizationId') !== fixture.ids.organizationA ||
+					params.get('tenantId') !== fixture.ids.tenantA
+				)
+					return route.fallback();
+				return route.fulfill({ json: logs });
+			}
+		);
+		// The single-task fixture records the real start and running flag, but always serves its original task ID.
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === MOCK_STATUS,
+			async (route) => {
+				const startedId = browserWritesTo(writes, MOCK_START).at(-1)?.body.taskId;
+				if (route.request().method() !== 'GET' || startedId !== otherId) return route.fallback();
+				const response = await route.fetch();
+				const status = await response.json();
+				return route.fulfill({
+					response,
+					json: {
+						...status,
+						lastLog: { ...status.lastLog, taskId: startedId },
+						lastWorkedTask: { ...status.lastWorkedTask, ...otherFields }
+					}
+				});
+			}
+		);
+		await app('/');
+		const picker = page.getByRole('textbox', { name: 'What are you working on?' });
+		await expect(picker).toHaveValue(fixture.names.task);
+		await picker.click();
+		const recent = page.getByRole('region', { name: 'Recent', exact: true });
+		const actions = recent.getByRole('button');
+		await expect(actions).toHaveCount(2);
+		await expect(actions.nth(0)).toHaveAccessibleName('Start the timer on ' + otherTitle);
+		await expect(actions.nth(1)).toHaveAccessibleName('Start the timer on ' + fixture.names.task);
+		expect(browserWritesTo(writes, MOCK_START)).toHaveLength(0);
+		await recent.getByRole('button', { name: 'Start the timer on ' + otherTitle, exact: true }).click();
+		await expect(stopButton(page)).toBeVisible();
+		await expect(picker).toHaveValue(otherTitle);
+		expect(browserWritesTo(writes, MOCK_START).map((w) => w.body)).toEqual([
+			expect.objectContaining({
+				taskId: otherId,
+				organizationTeamId: fixture.ids.teamA,
+				source: 'TEAMS',
+				logType: 'TRACKED'
+			})
+		]);
+		expect(
+			(await mock.calls(MOCK_START)).filter((call) => call.method === 'POST' && call.status === 200)
+		).toHaveLength(1);
+	});
+
+	test('back to work resumes the paused task when another task is selected', async ({ app, fixture, mock, page }) => {
+		const pausedId = 'b0000000-0000-4000-8000-00000000000a';
+		const pausedTitle = 'Prepare the client review';
+		const breakId = 'c0000000-0000-4000-8000-00000000000b';
+		const startedAt = new Date(Date.now() - 120_000).toISOString();
+		await mock.scenario({ manager: false, timerRunning: false, hasPlan: false, requirePlanToTrack: false });
+		const writes = recordWrites(page);
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && ['/api/tasks', '/api/tasks/team'].includes(url.pathname),
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const list = await response.json();
+				const selected = list.items.find((task: { id: string }) => task.id === fixture.ids.task);
+				const paused = { ...selected, id: pausedId, title: pausedTitle, number: 2 };
+				return route.fulfill({
+					response,
+					json: { ...list, items: [...list.items, paused], total: list.total + 1 }
+				});
+			}
+		);
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === MOCK_STATUS,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const status = await response.json();
+				const start = browserWritesTo(writes, MOCK_START).at(-1);
+				// The start changes the shared mock's running flag. Its single-task status needs
+				// the log's task from that actual request, or the pre-existing break before it.
+				const log = start
+					? {
+							id: 'd0000000-0000-4000-8000-00000000000c',
+							taskId: start.body.taskId,
+							logType: start.body.logType,
+							isRunning: status.running
+						}
+					: { id: breakId, taskId: pausedId, logType: 'BREAK', isRunning: true, startedAt };
+				return route.fulfill({ response, json: { ...status, lastLog: { ...status.lastLog, ...log } } });
+			}
+		);
+
+		await app('/');
+		const timer = page.locator('[data-timer-surface]:visible');
+		await expect(page.getByRole('textbox', { name: 'What are you working on?' })).toHaveValue(fixture.names.task);
+		await timer.getByRole('button', { name: 'Back to work', exact: true }).click();
+		await expect(timer.getByRole('button', { name: 'Stop timer', exact: true })).toBeVisible();
+		const starts = () => browserWritesTo(writes, MOCK_START).map((w) => w.body);
+		expect(starts()).toEqual([
+			expect.objectContaining({
+				taskId: pausedId,
+				organizationTeamId: fixture.ids.teamA,
+				source: 'TEAMS',
+				logType: 'TRACKED'
+			})
+		]);
+		expect(await reloadAndReadTimerStatus(page)).toMatchObject({
+			running: true,
+			lastLog: { taskId: pausedId, logType: 'TRACKED' }
+		});
+		await expect(timer.getByRole('button', { name: 'Stop timer', exact: true })).toBeVisible();
+		await expect(timer.getByRole('button', { name: 'Back to work', exact: true })).toHaveCount(0);
+		expect(starts()).toHaveLength(1);
+		expect(browserWritesTo(writes, MOCK_STOP)).toEqual([]);
+	});
+
+	test('opts out of billing the default project before starting a task without its own project', async ({
+		app,
+		page,
+		fixture,
+		mock
+	}) => {
+		const projects = '/api/organization-projects';
+		const projectPath = projects + '/' + fixture.ids.project;
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && [projects, projectPath].includes(url.pathname),
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const data = await response.json();
+				const json =
+					new URL(route.request().url()).pathname === projects
+						? {
+								...data,
+								items: data.items.map((project: { id: string }) =>
+									project.id === fixture.ids.project ? { ...project, billable: true } : project
+								)
+							}
+						: { ...data, billable: true };
+				return route.fulfill({ response, json });
+			}
+		);
+		await app('/', { scenario: { manager: false, hasPlan: false, requirePlanToTrack: false } });
+		const task = await page.request.get(MOCK_ORIGIN + '/api/tasks/' + fixture.ids.task);
+		expect(task.ok()).toBe(true);
+		const selected = await task.json();
+		expect(selected.id).toBe(fixture.ids.task);
+		expect(selected.projectId ?? null).toBeNull();
+		const team = await page.request.get(MOCK_ORIGIN + '/api/organization-team/' + fixture.ids.teamA);
+		expect(team.ok()).toBe(true);
+		const currentTeam = await team.json();
+		expect(currentTeam.defaultProjectId ?? currentTeam.projects[0]?.id).toBe(fixture.ids.project);
+		await expect(page.getByRole('textbox', { name: 'What are you working on?' })).toHaveValue(fixture.names.task);
+		const timer = page.locator('[data-timer-surface]:visible');
+		const billable = timer.getByRole('button', { name: 'Billable', exact: true });
+		await expect(billable).toHaveAttribute('aria-pressed', 'true');
+		await billable.click();
+		await expect(billable).toHaveAttribute('aria-pressed', 'false');
+		const writes = recordWrites(page);
+		await timer.getByRole('button', { name: 'Start timer', exact: true }).click();
+		const stop = timer.getByRole('button', { name: 'Stop timer', exact: true });
+		await expect(stop).toBeVisible();
+		await expect(billable).toHaveAttribute('aria-disabled', 'true');
+		await expect(billable).toHaveAttribute('aria-pressed', 'false');
+		expect(browserWritesTo(writes, MOCK_START).map((w) => w.body)).toEqual([
+			expect.objectContaining({
+				taskId: fixture.ids.task,
+				projectId: fixture.ids.project,
+				isBillable: false,
+				organizationTeamId: fixture.ids.teamA
+			})
+		]);
+		await stop.click();
+		await expect(timer.getByRole('button', { name: 'Start timer', exact: true })).toHaveAttribute(
+			'aria-disabled',
+			'false'
+		);
+		expect(
+			(await mock.calls(MOCK_START)).filter((call) => call.method === 'POST' && call.status === 200)
+		).toHaveLength(1);
 	});
 
 	test('the stop ends the run the mock holds, and the status is read again after it', async ({ app, mock }) => {
@@ -243,13 +610,11 @@ test.describe('a timer run from start to stop', () => {
 			.toBe(1);
 		const stopWrite = browserWritesTo(writes, 'timer/stop')[0];
 		expect(stopWrite.method, 'the stop leaves as a POST').toBe('POST');
-		// In direct mode the client sends only what it knows: the source of the run it is ending
-		// (core/hooks/timer/use-timer-api.ts stopTimerMutation → timerService.stopTimer({ source }) →
-		// core/services/client/api/timers/timer.service.ts, the `GAUZY_API_BASE_SERVER_URL.value` branch). No tenant,
-		// no team, no task: those are what the app's own `/api/timer/stop` route would add in a proxied deployment.
-		expect(stopWrite.body.source, `the stop names the source of the run it ends (${JSON.stringify(stopWrite.body)})`).toBe(
-			'TEAMS'
-		);
+		// The direct timer service includes the source of the run in its stop request.
+		expect(
+			stopWrite.body.source,
+			`the stop names the source of the run it ends (${JSON.stringify(stopWrite.body)})`
+		).toBe('TEAMS');
 		// A plain stop sends no time at all, so the API ends the run at its own clock rather than at a time the
 		// browser guessed.
 		expect(
@@ -264,7 +629,10 @@ test.describe('a timer run from start to stop', () => {
 		).toBe(false);
 
 		const mockStops = await mock.calls(MOCK_STOP);
-		expect(mockStops.length, `the mock recorded the stop the page sent (${summary(mockStops)})`).toBeGreaterThanOrEqual(1);
+		expect(
+			mockStops.length,
+			`the mock recorded the stop the page sent (${summary(mockStops)})`
+		).toBeGreaterThanOrEqual(1);
 		expect(
 			mockStops.every((request) => request.method === 'POST' && request.status === 200),
 			`every stop the mock recorded is a POST it answered 200 (${summary(mockStops)})`
@@ -275,13 +643,19 @@ test.describe('a timer run from start to stop', () => {
 		// the click started from. The mock's log is in answer order: prove the status read was asked for *after* the
 		// stop landed, not only that both happened.
 		const stopEndMs = Math.max(...mockStops.map((request) => request.endMs));
-		const statusReadsAfter = (await mock.requests()).filter(
-			(request) => request.path === MOCK_STATUS && request.startMs >= stopEndMs
-		);
-		expect(
-			statusReadsAfter.length,
-			`the status was read again after the stop landed (${summary(await mock.calls(MOCK_STATUS))})`
-		).toBeGreaterThanOrEqual(1);
+		await expect
+			.poll(
+				async () =>
+					(await mock.calls(MOCK_STATUS)).some(
+						(request) =>
+							request.method === 'GET' &&
+							request.path === MOCK_STATUS &&
+							request.status === 200 &&
+							request.startMs >= stopEndMs
+					),
+				{ message: 'the mock receives a successful status read after answering the stop' }
+			)
+			.toBe(true);
 
 		await expect(startButton(page), 'the page offers the start again once the run is ended').toBeVisible({
 			timeout: 20_000
@@ -323,7 +697,10 @@ test.describe('a timer run from start to stop', () => {
 		expect(state.scenario.timerRunning, 'the mock still holds the run the new page is loading').toBe(true);
 		expect(state.mutationProof.startedTimer, 'the start the mock witnessed is still there').toBe(true);
 
-		await expect(stopButton(second), 'the new page shows the run the mock holds, not one it kept locally').toBeVisible({
+		await expect(
+			stopButton(second),
+			'the new page shows the run the mock holds, not one it kept locally'
+		).toBeVisible({
 			timeout: 20_000
 		});
 		await expect(startButton(second), 'and it offers no second start').toHaveCount(0);

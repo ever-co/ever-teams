@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { Locator } from '@playwright/test';
 
+import { zipEntriesOf } from '../../../core/lib/utils/workspace-import-zip';
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { browserDiffersFromUtc, mockReset, signInAndVisit } from '../../helpers';
 import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
@@ -1220,6 +1221,113 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 
 	// ------------------------------------------------- 2. served logs, in the list view
 
+	test.describe('phone', () => {
+		test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+		test('filtering rejected time on a phone keeps the full status and member name readable', async ({
+			page,
+			fixture
+		}) => {
+			const week = servedWeek();
+			const state = newStore(fixture, week);
+			const api = await serveTimesheetApi(page, state);
+			const entry = servedLogs(fixture, week).find((log) => log.id === 'teammate-denied');
+			if (!entry) throw new Error('Missing rejected teammate entry');
+			const timeRange = timeRangeOf(new Date(String(entry.startedAt)), new Date(String(entry.stoppedAt)));
+			await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+			await openServedWeek(page, api, week);
+			await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).tap();
+			await expect(logRows(page)).toHaveCount(6);
+			const filter = (label: string) => statusStrip(page).getByRole('button', { name: new RegExp('^' + label) });
+			await filter(T.STATUS.DENIED).tap();
+			await expect(filter(T.STATUS.DENIED)).toHaveAttribute('aria-pressed', 'true');
+			await expect(logRows(page)).toHaveCount(1);
+			const row = logRows(page).filter({
+				has: page.getByRole('link', { name: 'Suite teammate task', exact: true })
+			});
+			await row.scrollIntoViewIfNeeded();
+			const visibleText = (value: string) => row.getByText(value, { exact: true }).and(row.locator(':visible'));
+			await expect(visibleText(copy(T.REJECTION_REASON, { reason: 'Wrong day' }))).toBeVisible();
+			for (const value of [T.STATUS.DENIED, timeRange, fixture.names.teammate]) {
+				const label = visibleText(value);
+				await expect(label).toBeVisible();
+				const available = await label.evaluate((element) => {
+					const range = document.createRange();
+					range.selectNodeContents(element);
+					const text = range.getBoundingClientRect();
+					let left = 0,
+						right = document.documentElement.clientWidth;
+					for (let box: Element | null = element; box; box = box.parentElement) {
+						if (getComputedStyle(box).overflowX === 'visible') continue;
+						const start = box.getBoundingClientRect().left + box.clientLeft;
+						left = Math.max(left, start);
+						right = Math.min(right, start + box.clientWidth);
+					}
+					return {
+						width: text.width,
+						overflowsBy: Math.max(
+							left - text.left,
+							text.right - right,
+							element.scrollWidth - element.clientWidth
+						)
+					};
+				});
+				expect(available.width, value).toBeGreaterThan(0);
+				expect(available.overflowsBy, value + ' is readable without horizontal scrolling').toBeLessThanOrEqual(
+					1
+				);
+			}
+			await filter(T.STATUS.ALL).tap();
+			await expect(filter(T.STATUS.ALL)).toHaveAttribute('aria-pressed', 'true');
+			await expect(logRows(page)).toHaveCount(6);
+			expect(
+				api.calls.filter(
+					(call) =>
+						call.path.startsWith(LOGS_PATH) && ['PUT', 'POST', 'DELETE', 'PATCH'].includes(call.method)
+				)
+			).toEqual([]);
+		});
+
+		test('tapping a timesheet entry on a phone opens that task and returns to the same list', async ({
+			page,
+			fixture
+		}) => {
+			const week = servedWeek();
+			const state = newStore(fixture, week);
+			const api = await serveTimesheetApi(page, state);
+			await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+			await openServedWeek(page, api, week);
+			await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+			await expect(logRows(page)).toHaveCount(6, { timeout: 20_000 });
+			const visibleTaskTitles = logRows(page).locator('a[href*="/task/"]:visible');
+			const originalTitles = await visibleTaskTitles.allTextContents();
+			expect(originalTitles).toContain(fixture.names.task);
+			const taskLink = table(page).getByRole('link', { name: fixture.names.task, exact: true });
+			await expect(taskLink).toBeVisible();
+			await taskLink.tap();
+			const drawer = page.getByRole('dialog');
+			await expect(drawer.getByText(fixture.names.task, { exact: true })).toBeVisible();
+			await expect(drawer.getByRole('link', { name: 'Open full page', exact: true })).toHaveAttribute(
+				'href',
+				'/task/' + fixture.ids.task
+			);
+			await drawer.getByRole('button', { name: 'Close', exact: true }).tap();
+			await expect(drawer).toBeHidden();
+			await expect(logRows(page)).toHaveCount(6);
+			await expect(visibleTaskTitles).toHaveText(originalTitles);
+			await expect(viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true })).toHaveAttribute(
+				'aria-selected',
+				'true'
+			);
+			await expect(taskLink).toBeVisible();
+			expect(
+				api.calls.filter(
+					(call) =>
+						call.path.startsWith(LOGS_PATH) && ['POST', 'PUT', 'DELETE', 'PATCH'].includes(call.method)
+				)
+			).toEqual([]);
+		});
+	});
+
 	test('2 · six served logs in List: each row as printed, the day groups, the status cards, the meta line', async ({
 		page,
 		fixture
@@ -1358,6 +1466,34 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 	});
 
 	// ------------------------------------------------- 3. the same logs in the other four views
+
+	test('opening a tracked day from Month expands that day in the timesheet list', async ({ page, fixture }) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, week);
+		const day = dayKeysOf(week)[2];
+		const label = dayLabelOf(atOn(day, 12), LANE_TIME_ZONE);
+		const tab = (v: string) => viewTabs(page).getByRole('tab', { name: v, exact: true });
+		const dayGroup = page.locator(`#timesheet-day-${day}`);
+		const dayButton = dayGroup.getByRole('button', { name: label, exact: true });
+		const openDay = copy(T.OPEN_DAY, { day: label });
+		await tab(T.VIEWS.LIST).click();
+		await expect(dayButton).toHaveAttribute('aria-expanded', 'true');
+		await expect(dayGroup.getByText('Suite draft task', { exact: true })).toBeVisible();
+		await dayButton.click();
+		await expect(dayButton).toHaveAttribute('aria-expanded', 'false');
+		await expect(dayGroup.getByText('Suite draft task')).toBeHidden();
+		await tab(T.VIEWS.MONTH).click();
+		await page
+			.getByRole('button')
+			.filter({ has: page.getByText(openDay, { exact: true }) })
+			.press('Enter', { timeout: 15_000 });
+		await expect(tab(T.VIEWS.LIST)).toHaveAttribute('aria-selected', 'true');
+		await expect(dayButton).toHaveAttribute('aria-expanded', 'true');
+		await expect(dayGroup.getByText('Suite draft task')).toBeVisible();
+	});
 
 	test('3 · the same six logs in Sheet, Week, Month and Screenshots, and how the chosen view is kept', async ({
 		page,
@@ -2436,6 +2572,110 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		report('saved day row', await cellsOf(savedRow.first()));
 	});
 
+	test('replacing a pending duration keeps the stale proposal out of Add time', async ({ page, fixture }) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		await expect(logRows(page)).toHaveCount(6);
+		const entryDay = zoneTodayKeyOf(LANE_TIME_ZONE);
+		await page.clock.setFixedTime(atOn(entryDay, 17));
+		await addTimeButtons(page).first().click();
+		const dialog = await openDialog(page, C.ADD_TIME_ENTRY);
+		const pickers = dialog.locator('[data-slot=select-trigger][role=combobox]');
+		await pickOption(page, pickers.nth(0), fixture.names.task);
+		await pickOption(page, pickers.nth(1), fixture.names.user);
+		await dialog.locator('[data-slot=accordion-trigger]').first().click();
+		const duration = dialog.getByRole('textbox', { name: MANUAL.DURATION.LABEL, exact: true });
+		const timing = dialog.locator('[data-slot=accordion-content]').getByRole('combobox');
+		const save = dialog.getByRole('button', { name: C.SAVE, exact: true });
+		const dayStart = Date.parse(entryDay + 'T00:00:00.000Z');
+		const dayMs = 24 * 60 * 60 * 1000;
+		const from = new Date(dayStart - dayMs).toISOString();
+		const through = new Date(dayStart + 2 * dayMs - 1).toISOString();
+		const isMemberDay = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === LOGS_PATH &&
+			url.searchParams.get('employeeIds[0]') === fixture.ids.employee &&
+			url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+			url.searchParams.get('tenantId') === fixture.ids.tenantA &&
+			url.searchParams.get('timeZone') === 'UTC' &&
+			url.searchParams.get('startDate') === from &&
+			url.searchParams.get('endDate') === through;
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(isMemberDay, async (route) => {
+			if (route.request().method() === 'GET') await gate;
+			await route.fallback();
+		});
+		const memberRead = () =>
+			page.waitForResponse((res) => res.request().method() === 'GET' && isMemberDay(new URL(res.url())));
+		let firstRead: import('@playwright/test').Response;
+		try {
+			await duration.fill('1:30');
+			const [request] = await Promise.all([
+				page.waitForRequest((req) => req.method() === 'GET' && isMemberDay(new URL(req.url()))),
+				duration.press('Enter')
+			]);
+			await expect(dialog.getByText(MANUAL.DURATION.READING, { exact: true })).toBeVisible();
+			await duration.fill('soon');
+			await duration.press('Enter');
+			await expect(duration).toHaveAttribute('aria-invalid', 'true');
+			release();
+			const response = await request.response();
+			if (!response) throw new Error('The interrupted duration read returned no response');
+			firstRead = response;
+		} finally {
+			release();
+		}
+		expect(firstRead.ok()).toBe(true);
+		expect(await firstRead.json()).toEqual(
+			state.logs.filter(
+				(log) =>
+					log.employeeId === fixture.ids.employee &&
+					String(log.startedAt) >= from &&
+					String(log.startedAt) <= through
+			)
+		);
+		await page.unroute(isMemberDay);
+		await duration.press('Tab');
+		await expect(duration).toHaveValue('soon');
+		await expect(dialog.getByText(T.SHEET.EDIT.INVALID, { exact: true })).toBeVisible();
+		await expect(timing).toHaveText(['00:00:00', '00:00:00']);
+		await expect(save).toBeDisabled();
+		expect(api.writes()).toEqual([]);
+		await duration.fill('30m');
+		const [corrected] = await Promise.all([memberRead(), duration.press('Enter')]);
+		expect(corrected.ok()).toBe(true);
+		await expect(timing).toHaveText(['09:00:00 AM', '09:30:00 AM']);
+		await expect(save).toBeEnabled();
+		await clickDialogButton(page, save, 'save the corrected duration');
+		await expect.poll(() => dialogCount(page, C.ADD_TIME_ENTRY)).toBe(0);
+		expect(api.writes()).toEqual([
+			expect.objectContaining({
+				method: 'POST',
+				path: LOGS_PATH,
+				body: {
+					isBillable: false,
+					description: '',
+					logType: 'MANUAL',
+					source: 'TEAMS',
+					taskId: fixture.ids.task,
+					employeeId: fixture.ids.employee,
+					organizationTeamId: fixture.ids.teamA,
+					startedAt: isoOf(atOn(entryDay, 9)),
+					stoppedAt: isoOf(atOn(entryDay, 9, 30)),
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA
+				}
+			})
+		]);
+	});
+
 	// ------------------------------------------------- 10b who is offered Add time at all
 
 	test('10b · who is offered Add time: an organization role, a member with ALLOW_MANUAL_TIME, a member without it', async ({
@@ -2539,6 +2779,102 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		const cards = await statusCardTexts(page);
 		report('cards after bulk edit', cards);
 		await expect(logRows(page)).toHaveCount(6, { timeout: 20_000 });
+	});
+
+	test('bulk editing continues with the remaining time entry when another session deletes one', async ({
+		page,
+		fixture
+	}) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		const survivingTitle = 'Suite draft task';
+		const removedTitle = fixture.names.task;
+		await rowCheckbox(page, removedTitle).click();
+		await rowCheckbox(page, survivingTitle).click();
+		await selectionBar(page).getByRole('button', { name: C.EDIT, exact: true }).click();
+		const dialog = await openDialog(page, copy(T.BULK_EDIT.TITLE, { count: 2 }));
+		await dialog.getByRole('tab', { name: TIMESHEET_PAGE.BILLABLE.NO, exact: true }).click();
+		await expect(dialog).toContainText(copy(T.BULK_EDIT.WILL_UPDATE, { count: 2 }));
+		const removed = state.logs.find((log) => log.id === 'own-pending')!;
+		const survivor = state.logs.find((log) => log.id === 'own-draft')!;
+		state.logs = state.logs.filter((log) => log.id !== removed.id);
+		const isDayRead = (params: Record<string, string>, entry: ServedLog) =>
+			params['employeeIds[0]'] === fixture.ids.employee &&
+			zoneDayKeyOf(params.startDate, LANE_TIME_ZONE) === servedDayKeyOf(entry) &&
+			zoneDayKeyOf(params.endDate, LANE_TIME_ZONE) === servedDayKeyOf(entry);
+		const removalRead = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				isDayRead(Object.fromEntries(url.searchParams), removed)
+			);
+		});
+		const saved = page.waitForResponse(
+			(response) =>
+				response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + LOGS_PATH + '/own-draft'
+		);
+		const startOfUpdate = api.calls.length;
+		const update = dialog.getByRole('button', { name: copy(T.BULK_EDIT.UPDATE, { count: 2 }), exact: true });
+		await clickDialogButton(page, update.first(), 'bulk update');
+		const checked = await (await removalRead).response();
+		expect(checked?.ok()).toBe(true);
+		expect(await checked!.json()).not.toContainEqual(expect.objectContaining({ id: removed.id }));
+		expect((await saved).ok()).toBe(true);
+		await expect(page.getByText('1 entry updated, 1 not updated', { exact: true })).toBeVisible();
+		await expect(page.getByText('1 entry could not be saved.', { exact: true })).toBeVisible();
+		const [write] = api.writes();
+		expect(write).toMatchObject({ method: 'PUT', path: LOGS_PATH + '/own-draft' });
+		expect(write.body).toEqual({
+			startedAt: survivor.startedAt,
+			stoppedAt: survivor.stoppedAt,
+			employeeId: fixture.ids.employee,
+			isBillable: false,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		expect(
+			api.calls
+				.slice(startOfUpdate, api.calls.indexOf(write))
+				.some((call) => call.method === 'GET' && call.path === LOGS_PATH && isDayRead(call.params, survivor))
+		).toBe(true);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const period = page.getByRole('group', { name: PERIOD.LABEL, exact: true });
+		await period.getByRole('button', { name: C.TODAY, exact: true }).click();
+		await page.getByRole('button', { name: new RegExp('^' + C.THIS_WEEK) }).click();
+		await expect(period.getByRole('button', { name: C.THIS_WEEK, exact: true })).toBeVisible();
+		const reloadedRead = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.frame() === page.mainFrame() &&
+				request.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === week.from &&
+				url.searchParams.get('endDate') === week.to
+			);
+		});
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		const stored = await (await reloadedRead).response();
+		expect(stored?.ok()).toBe(true);
+		const logs = await stored!.json();
+		expect(logs).toContainEqual(expect.objectContaining({ id: survivor.id, isBillable: false }));
+		expect(logs).not.toContainEqual(expect.objectContaining({ id: removed.id }));
+		await expect(rowOf(page, survivingTitle)).toBeVisible();
+		await expect(rowOf(page, removedTitle)).toHaveCount(0);
+		await rowMenuButton(page, survivingTitle).click();
+		await openMenu(page).getByRole('menuitem', { name: T.BILLABLE, exact: true }).click();
+		const options = page.getByRole('menu', { name: T.BILLABLE, exact: true }).getByRole('menuitem');
+		await expect(options).toHaveCount(2);
+		expect(selectedMenuItem(await textsOf(options))).toBe(TIMESHEET_PAGE.BILLABLE.NO);
+		expect(api.writes()).toHaveLength(1);
 	});
 
 	test('15 · canceling a bulk edit keeps the selected entries and clears the billable choice on reopen', async ({
@@ -2866,5 +3202,451 @@ test.describe('lane-b · Reports › the timesheet of a member: what a manager s
 		await expect(logRows(page)).toHaveCount(6, { timeout: 30_000 });
 		report('reads after retry', api.reads(LOGS_PATH).length);
 		await expect(exportButton(page).first()).toBeEnabled();
+	});
+
+	test('bulk changing billing preserves an overlapping entry and updates the other day', async ({
+		page,
+		fixture
+	}) => {
+		const { ids } = fixture;
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const api = await serveTimesheetApi(page, state);
+		const refused = state.logs.find((log) => log.id === 'own-pending')!;
+		const allowed = state.logs.find((log) => log.id === 'own-draft')!;
+		const otherTitle = 'Published handover notes';
+		const start = Date.parse(String(refused.startedAt));
+		const protectedLog = {
+			...refused,
+			id: 'handover-notes',
+			taskId: 'handover-task',
+			task: { id: 'handover-task', title: otherTitle },
+			startedAt: new Date(start + 15 * 60_000).toISOString(),
+			stoppedAt: new Date(start + 30 * 60_000).toISOString(),
+			duration: 900
+		};
+		const expectedStored = (log: ServedLog, isBillable: boolean) => ({
+			id: log.id,
+			taskId: log.taskId,
+			startedAt: log.startedAt,
+			stoppedAt: log.stoppedAt,
+			isBillable
+		});
+		const expectedAfter = [
+			expectedStored(refused, true),
+			expectedStored(protectedLog, true),
+			expectedStored(allowed, false)
+		];
+		const checks: Array<{
+			employee: string | null;
+			organization: string | null;
+			ignored: string[];
+			start: string | null;
+			end: string | null;
+			overlaps: unknown[];
+		}> = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === CONFLICT_PATH,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const url = new URL(route.request().url()),
+					query = url.searchParams;
+				const ignored = queryValuesOf(url.search, 'ignoreId');
+				const from = query.get('startDate'),
+					to = query.get('endDate'),
+					employee = query.get('employeeId');
+				const overlaps = state.logs.filter(
+					(log) =>
+						log.employeeId === employee &&
+						!ignored.includes(String(log.id)) &&
+						Date.parse(String(log.startedAt)) < Date.parse(String(to)) &&
+						Date.parse(String(log.stoppedAt)) > Date.parse(String(from))
+				);
+				checks.push({
+					employee,
+					organization: query.get('organizationId'),
+					ignored,
+					start: from,
+					end: to,
+					overlaps: overlaps.map((log) => log.id)
+				});
+				return route.fulfill({ headers: CORS_HEADERS, json: overlaps });
+			}
+		);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		await rowCheckbox(page, fixture.names.task).click();
+		await rowCheckbox(page, 'Suite draft task').click();
+		await selectionBar(page).getByRole('button', { name: C.EDIT, exact: true }).click();
+		const dialog = await openDialog(page, copy(T.BULK_EDIT.TITLE, { count: 2 }));
+		await dialog.getByRole('tab', { name: TIMESHEET_PAGE.BILLABLE.NO, exact: true }).click();
+		state.logs.push(protectedLog);
+		const update = dialog.getByRole('button', { name: copy(T.BULK_EDIT.UPDATE, { count: 2 }), exact: true });
+		await clickDialogButton(page, update.first(), 'update selected billing');
+		await expect(page.getByText('1 entry updated, 1 not updated', { exact: true })).toBeVisible();
+		await expect(
+			page.getByText('1 entry overlaps other recorded time: saving it would remove that time.', { exact: true })
+		).toBeVisible();
+		expect(checks).toHaveLength(2);
+		for (const [log, overlaps] of [
+			[refused, [protectedLog.id]],
+			[allowed, []]
+		] as const) {
+			expect(checks).toContainEqual({
+				employee: ids.employee,
+				organization: ids.organizationA,
+				ignored: [log.id],
+				start: log.startedAt,
+				end: log.stoppedAt,
+				overlaps
+			});
+		}
+		expect(api.writes()).toEqual([
+			expect.objectContaining({
+				method: 'PUT',
+				path: LOGS_PATH + '/' + allowed.id,
+				body: {
+					startedAt: allowed.startedAt,
+					stoppedAt: allowed.stoppedAt,
+					employeeId: ids.employee,
+					isBillable: false,
+					tenantId: ids.tenantA,
+					organizationId: ids.organizationA
+				}
+			})
+		]);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const period = page.getByRole('group', { name: PERIOD.LABEL, exact: true });
+		await period.getByRole('button', { name: C.TODAY, exact: true }).click();
+		await page.getByRole('button', { name: new RegExp('^' + C.THIS_WEEK) }).click();
+		await expect(period.getByRole('button', { name: C.THIS_WEEK, exact: true })).toBeVisible();
+		const fresh = page.waitForRequest((req) => {
+			const url = new URL(req.url());
+			return (
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === week.from &&
+				url.searchParams.get('endDate') === week.to
+			);
+		});
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		const read = await (await fresh).response();
+		expect(read?.ok()).toBe(true);
+		const logs = await read!.json();
+		for (const record of expectedAfter) expect(logs).toContainEqual(expect.objectContaining(record));
+		await expect(rowOf(page, otherTitle)).toBeVisible();
+		await expect(rowOf(page, fixture.names.task)).toBeVisible();
+		await expect(rowOf(page, 'Suite draft task')).toBeVisible();
+		expect(api.writes()).toHaveLength(1);
+	});
+
+	test('switching members in Screenshots opens the latest tracked day for that member', async ({ page, fixture }) => {
+		const { ids, names } = fixture,
+			week = servedWeek();
+		const state = newStore(fixture, week);
+		// The manager last tracked Wednesday; the teammate last tracked Tuesday.
+		state.logs = state.logs.filter((log) => log.id !== 'teammate-inreview');
+		const api = await serveTimesheetApi(page, state);
+		const log = state.logs.find((log) => log.id === 'teammate-pending')!;
+		const first = state.logs.find((log) => log.id === 'own-pending')!;
+		const monday = String(first.startedAt).slice(0, 10),
+			tuesday = String(log.startedAt).slice(0, 10);
+		const slot = {
+			id: 'review-session',
+			employeeId: ids.teammateEmployee,
+			startedAt: String(log.startedAt),
+			stoppedAt: new Date(Date.parse(String(log.startedAt)) + 600_000).toISOString(),
+			duration: 600,
+			percentage: 72,
+			screenshots: [
+				{
+					id: 'review-shot',
+					thumbUrl: '/favicon.ico',
+					fullUrl: '/favicon.ico',
+					recordedAt: String(log.startedAt)
+				}
+			],
+			timeLogs: []
+		};
+		const slotPath = '/api/timesheet/statistics/time-slots';
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === slotPath,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const query = new URL(route.request().url()).searchParams;
+				const matches =
+					query.get('employeeIds[0]') === slot.employeeId &&
+					query.get('teamIds[0]') === ids.teamA &&
+					slot.startedAt >= String(query.get('startDate')) &&
+					slot.stoppedAt <= String(query.get('endDate'));
+				return route.fulfill({
+					headers: CORS_HEADERS,
+					json: matches ? [{ id: slot.employeeId, startedAt: slot.startedAt, timeSlots: [slot] }] : []
+				});
+			}
+		);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.SCREENSHOTS, exact: true }).click();
+		const rail = page.getByRole('navigation', { name: T.SHEET.MEMBERS_LABEL });
+		const member = (name: string) => rail.getByRole('button').filter({ hasText: name });
+		await expect(member(names.user)).toHaveAttribute('aria-pressed', 'true');
+		const strip = page.getByRole('list', { name: T.diary.DAY_STRIP });
+		const dayButton = (key: string) =>
+			strip.getByRole('button', {
+				name: copy(T.diary.DAY_TRACKED, {
+					day: formatWith({ weekday: 'long', month: 'long', day: 'numeric' }).format(atOn(key, 12))
+				}),
+				exact: true
+			});
+		await dayButton(monday).click();
+		await expect(dayButton(monday)).toHaveAttribute('aria-pressed', 'true');
+		const read = page.waitForRequest((req) => {
+			const url = new URL(req.url());
+			return (
+				req.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === slotPath &&
+				url.searchParams.get('employeeIds[0]') === ids.teammateEmployee
+			);
+		});
+		await member(names.teammate).click();
+		const request = await read;
+		const params = new URL(request.url()).searchParams;
+		expect(queryValuesOf(new URL(request.url()).search, 'employeeIds')).toEqual([ids.teammateEmployee]);
+		expect(queryValuesOf(new URL(request.url()).search, 'teamIds')).toEqual([ids.teamA]);
+		expect(params.get('startDate')).toBe(tuesday + 'T00:00:00.000Z');
+		expect(params.get('endDate')).toBe(tuesday + 'T23:59:59.999Z');
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([{ id: slot.employeeId, startedAt: slot.startedAt, timeSlots: [slot] }]);
+		await expect(member(names.teammate)).toHaveAttribute('aria-pressed', 'true');
+		await expect(dayButton(monday)).toHaveAttribute('aria-pressed', 'false');
+		await expect(dayButton(tuesday)).toHaveAttribute('aria-pressed', 'true');
+		const times = await page.evaluate(
+			({ startedAt, stoppedAt }) => {
+				const clock = new Intl.DateTimeFormat('en', { hour: 'numeric', minute: '2-digit' });
+				return { start: clock.format(new Date(startedAt)), end: clock.format(new Date(stoppedAt)) };
+			},
+			{ startedAt: slot.startedAt, stoppedAt: slot.stoppedAt }
+		);
+		const label = copy(T.diary.SLOT_LABEL, times);
+		await page.getByRole('button', { name: label, exact: true }).click();
+		await expect(page.getByRole('dialog')).toContainText('72%');
+	});
+
+	test('filtering timesheets by client keeps time booked to an archived project', async ({ page, fixture }) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const client = {
+			id: '82dd206d-1cf3-4f2a-9bba-594fb5337048',
+
+			name: 'Harbor Design',
+
+			contactType: 'CLIENT',
+
+			tenantId: fixture.ids.tenantA,
+
+			organizationId: fixture.ids.organizationA
+		};
+
+		const project = {
+			id: '9a84d986-e939-494d-a181-d903aef19e1f',
+
+			name: 'Completed site redesign',
+
+			public: true,
+
+			owner: null,
+
+			code: null,
+
+			organizationId: fixture.ids.organizationA,
+
+			tenantId: fixture.ids.tenantA,
+
+			isArchived: true,
+
+			organizationContactId: client.id,
+
+			organizationContact: client,
+
+			teams: [],
+
+			members: [],
+
+			tags: []
+		};
+		const pending = state.logs.find((log) => log.id === 'own-pending')!;
+		pending.projectId = project.id;
+		pending.project = { id: project.id, name: project.name };
+		const api = await serveTimesheetApi(page, state);
+		const projectsPath = '/api/organization-projects';
+		const archived = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === projectsPath &&
+			url.searchParams.get('where[isArchived]') === 'true';
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/organization-contact/pagination',
+			(route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				return route.fulfill({ status: 200, headers: CORS_HEADERS, json: { items: [client], total: 1 } });
+			}
+		);
+		await page.route(archived, (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: { items: [project], total: 1 } });
+		});
+		const archivedRead = page.waitForRequest(
+			(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && archived(new URL(req.url()))
+		);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: ['ORG_CONTACT_VIEW'] }
+		});
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		await expect(logRows(page)).toHaveCount(6);
+		const kept = rowOf(page, fixture.names.task);
+		const other = rowOf(page, 'Suite afternoon task');
+		await expect(kept).toBeVisible();
+		await expect(other).toBeVisible();
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: EN.clients.TITLE, exact: true }).click();
+		await page.getByRole('menuitemcheckbox', { name: client.name, exact: true }).click();
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
+		const response = await (await archivedRead).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toMatchObject({
+			items: [{ id: project.id, isArchived: true, organizationContactId: client.id }]
+		});
+		await expect(logRows(page)).toHaveCount(1);
+		await expect(kept).toBeVisible();
+		await expect(other).toHaveCount(0);
+		await page.getByRole('button', { name: C.CLEAR_FILTERS, exact: true }).click();
+		await expect(logRows(page)).toHaveCount(6);
+		await expect(other).toBeVisible();
+		expect(api.writes()).toHaveLength(0);
+	});
+
+	test('exporting approved timesheets keeps the full 26 hours in the workbook', async ({ page, fixture }) => {
+		const week = servedWeek();
+		const state = newStore(fixture, week);
+		const approved = state.logs.find((log) => log.id === 'own-approved');
+		const pending = state.logs.find((log) => log.id === 'own-pending');
+		if (!approved || !pending) throw new Error('Expected an approved and pending time entry');
+		const days = dayKeysOf(week);
+		const hours = [7, 6, 8, 5];
+		const titles = ['Prepare the brief', 'Review designs', 'Test the changes', 'Write handover notes'];
+		state.logs = [
+			pending,
+			...hours.map((value, index) => {
+				const id = 'approved-day-' + index;
+				const taskId = 'approved-task-' + index;
+				const started = atOn(days[index], 9);
+				return {
+					...approved,
+					id,
+					taskId,
+					task: { id: taskId, title: titles[index] },
+					startedAt: isoOf(started),
+					stoppedAt: isoOf(new Date(started.getTime() + value * 3_600_000)),
+					duration: value * 3600,
+					timesheetId: 'sheet-' + id,
+					timesheet: { id: 'sheet-' + id, status: 'APPROVED' }
+				};
+			})
+		];
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openServedWeek(page, api, week);
+		await viewTabs(page).getByRole('tab', { name: T.VIEWS.LIST, exact: true }).click();
+		await expect(logRows(page)).toHaveCount(5);
+		const approvedCard = statusStrip(page).getByRole('button', { name: new RegExp('^' + T.STATUS.APPROVED) });
+		await approvedCard.click();
+		await expect(approvedCard).toHaveAttribute('aria-pressed', 'true');
+		await expect(logRows(page)).toHaveCount(4);
+		for (const title of titles) await expect(rowOf(page, title)).toBeVisible();
+		await expect(rowOf(page, fixture.names.task)).toHaveCount(0);
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			openMenu(page).getByRole('menuitem', { name: 'Excel file (.xlsx)', exact: true }).click()
+		]);
+		expect(download.suggestedFilename()).toBe(FILE_PREFIX + '-' + week.fromKey + '-' + week.toKey + '.xlsx');
+		const archive = zipEntriesOf(Uint8Array.from(readFileSync(await download.path())).buffer);
+		if (!archive.entries) throw new Error('Invalid workbook: ' + archive.problem);
+		const xml = (name: string) => {
+			const entry = archive.entries.find((part) => part.name === name);
+			if (!entry) throw new Error('Missing workbook part: ' + name);
+			return new TextDecoder().decode(entry.bytes);
+		};
+		const rows = await page.evaluate(
+			({ sheet, strings, styles, durationHeader, taskHeader }) => {
+				const parse = (source: string) => new DOMParser().parseFromString(source, 'application/xml');
+				const stylesDoc = parse(styles);
+				const formats = Array.from(stylesDoc.querySelectorAll('cellXfs > xf'));
+				const shared = Array.from(parse(strings).querySelectorAll('si'), (item) => item.textContent ?? '');
+				const sheetRows = Array.from(parse(sheet).querySelectorAll('sheetData > row'));
+				const textOf = (cell: Element | undefined) => {
+					if (!cell) return '';
+					const raw = cell.querySelector('v')?.textContent ?? '';
+					return cell.getAttribute('t') === 's'
+						? shared[Number(raw)]
+						: (cell.querySelector('is')?.textContent ?? raw);
+				};
+				const columnsOf = (row: Element) =>
+					new Map(
+						Array.from(row.querySelectorAll('c'), (cell) => [
+							(cell.getAttribute('r') ?? '').replace(/\d+$/, ''),
+							cell
+						])
+					);
+				const headers = columnsOf(sheetRows[0]);
+				const columnOf = (label: string) => {
+					for (const [letter, cell] of headers) if (textOf(cell) === label) return letter;
+					throw new Error('Missing workbook column: ' + label);
+				};
+				const durationColumn = columnOf(durationHeader),
+					taskColumn = columnOf(taskHeader);
+				return sheetRows.slice(1).map((row) => {
+					const cells = columnsOf(row);
+					const duration = cells.get(durationColumn);
+					if (!duration) throw new Error('Missing duration');
+					const style = formats[Number(duration.getAttribute('s') ?? 0)];
+					const formatId = style?.getAttribute('numFmtId');
+					const format = stylesDoc
+						.querySelector('numFmt[numFmtId="' + formatId + '"]')
+						?.getAttribute('formatCode');
+					return {
+						day: textOf(cells.get('A')),
+						task: textOf(cells.get(taskColumn)),
+						duration: Number(textOf(duration)),
+						type: duration.getAttribute('t') ?? 'n',
+						format
+					};
+				});
+			},
+			{
+				sheet: xml('xl/worksheets/sheet1.xml'),
+				strings: xml('xl/sharedStrings.xml'),
+				styles: xml('xl/styles.xml'),
+				durationHeader: T.COLUMNS.DURATION,
+				taskHeader: T.COLUMNS.TASK
+			}
+		);
+		expect(rows.map((row) => [row.day, row.task])).toEqual([
+			...titles.map((title, index) => [days[index], title]),
+			[C.TOTAL, '']
+		]);
+		for (const [index, value] of [...hours, 26].entries()) {
+			expect(rows[index]).toMatchObject({ type: 'n', format: '[h]:mm' });
+			expect(rows[index].duration).toBeCloseTo(value / 24, 10);
+		}
+		expect(api.writes()).toEqual([]);
 	});
 });

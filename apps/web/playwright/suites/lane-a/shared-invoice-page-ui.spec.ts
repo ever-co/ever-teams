@@ -157,13 +157,6 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *
  * ## What this file does not cover, and why
  *
- * - **The two-minute window** in which a returning visitor is shown the thanks and no Pay (`CONFIRMATION_POLL_LIMIT_MS`,
- *   `shared-invoice-page.tsx:30`, `useIsConfirmingPayment` `:192-202`) is not crossed: waiting it out in a browser costs
- *   two minutes per test, and `shared-invoice-page.test.tsx:166-182` pins it with fake timers. Test 11 pins the window's
- *   near side (no Pay while confirming) and its end (the paid notice when the poll answers paid); test 13 pins that a
- *   403 ends the polling.
- * - **The 30 s late-confirmation poll** (`:35`, pinned by `shared-invoice-page.test.tsx:227-247`) is not waited for
- *   either; test 11 pins the 5 s poll instead.
  * - **A real PDF** is never produced: the download answer is a stand-in body, and `downloadBlob` is observed only
  *   through the browser's own download event and its `suggestedFilename()`. The bytes are never read.
  * - **A real payment provider** is not reachable from this lane; the checkout document is this file's stand-in on
@@ -441,7 +434,8 @@ async function serveInvoiceRoutes(page: Page, script: ServeScript) {
 			if (script.payOptionRefusal) return refused(script.payOptionRefusal);
 			return answer(
 				200,
-				script.payOptions?.[linkIdOf] ?? script.payOption ?? { payable: false, amountDue: null, currency: null }
+				script.payOptions?.[url.pathname.split('/')[5]] ??
+					script.payOption ?? { payable: false, amountDue: null, currency: null }
 			);
 		}
 		if (url.pathname === CHECKOUT_PATH && method === 'POST') {
@@ -1133,6 +1127,42 @@ test.describe('lane-a · an invoice opened from its share link: what the page sh
 
 	// ----------------------------------------------------- 8. Download PDF: the read, the name it suggests, a refused one
 
+	test('retrying the invoice PDF after a failed download delivers one invoice file', async ({ page }) => {
+		const script: ServeScript = {
+			invoice: servedInvoice(),
+			payOption: { payable: false, amountDue: null, currency: null },
+			downloadRefusal: { status: 500, message: 'PDF generation unavailable' }
+		};
+		const api = await serveInvoiceRoutes(page, script);
+		const downloads: string[] = [];
+		page.on('download', (download) => downloads.push(download.suggestedFilename()));
+		await openLink(page, linkAddress(INVOICE_ID, LINK_TOKEN));
+		const button = page.locator('main').getByRole('button', { name: DOWNLOAD_LABEL, exact: true });
+		await waitForRead(api, 'GET', OPTION_PATH);
+		const pdfRead = () =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'GET' && new URL(response.url()).pathname === DOWNLOAD_PATH
+			);
+		const [refused] = await Promise.all([pdfRead(), button.click()]);
+		expect(refused.status()).toBe(500);
+		const failure = page.getByText(S.DOWNLOAD_FAILED, { exact: true });
+		await expect(failure).toBeVisible();
+		expect(downloads).toEqual([]);
+		delete script.downloadRefusal;
+		const [ok, download] = await Promise.all([pdfRead(), page.waitForEvent('download'), button.click()]);
+		expect(ok.status()).toBe(200);
+		expect(download.suggestedFilename()).toBe('invoice-4242.pdf');
+		const path = await download.path();
+		if (!path) throw new Error('No downloaded invoice file');
+		expect(readFileSync(path)).toEqual(Buffer.from('%PDF-1.4 stand-in for a PDF'));
+		await expect(failure).toBeHidden();
+		await expect(page.getByRole('heading', { level: 1, name: 'Invoice 4242', exact: true })).toBeVisible();
+		expect(downloads).toEqual(['invoice-4242.pdf']);
+		expect(api.countOf('GET', DOWNLOAD_PATH)).toBe(2);
+		expect(api.countOf('POST', CHECKOUT_PATH)).toBe(0);
+	});
+
 	test('8 · Download PDF reads the PDF once and names the file after the invoice number', async ({ page }) => {
 		const withNumber = await serveInvoiceRoutes(page, {
 			invoice: servedInvoice(),
@@ -1356,6 +1386,50 @@ test.describe('lane-a · an invoice opened from its share link: what the page sh
 
 	// ------------------------------- 12. `?paid=1` with nothing kept: the thanks for a payment, and no request at all
 
+	test('an unpaid invoice returned from checkout accepts a late confirmation', async ({ page }) => {
+		const script: ServeScript = {
+			invoice: servedInvoice(),
+			payOption: { payable: true, amountDue: 1204.5, currency: 'EUR' }
+		};
+		const served = await serveInvoiceRoutes(page, script);
+		const pay = page.getByRole('main').getByRole('button', { name: PAY_1204_50, exact: true });
+		const nextInvoiceRead = () =>
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					url.origin === MOCK_ORIGIN &&
+					url.pathname === READ_PATH &&
+					response.request().method() === 'GET' &&
+					response.status() === 200
+				);
+			});
+		await openLink(page, linkAddress(INVOICE_ID, LINK_TOKEN));
+		await expect(pay).toBeVisible();
+		await serveCheckout(page);
+		await pay.click();
+		await expect(page).toHaveURL(CHECKOUT_URL);
+		expect(served.countOf('POST', CHECKOUT_PATH)).toBe(1);
+		await page.clock.install();
+		const [returnedInvoice] = await Promise.all([nextInvoiceRead(), openLink(page, `${SHARED_PATH}?paid=1`)]);
+		expect(await returnedInvoice.json()).toMatchObject({ id: INVOICE_ID, status: 'SENT' });
+		await expect(paper(page)).toBeVisible();
+		await expect(returnedNotice(page)).toBeVisible();
+		await waitForRead(served, 'GET', OPTION_PATH, 2);
+		await expect(pay).toHaveCount(0);
+
+		const [unpaid] = await Promise.all([nextInvoiceRead(), page.clock.fastForward(121_000)]);
+		expect(await unpaid.json()).toMatchObject({ id: INVOICE_ID, status: 'SENT', amountDue: 1204.5 });
+		await expect(pay).toBeVisible();
+		script.invoice = servedInvoice({ status: 'FULLY_PAID', alreadyPaid: 1204.5, amountDue: 0 });
+		const [paid] = await Promise.all([nextInvoiceRead(), page.clock.fastForward(30_001)]);
+		expect(await paid.json()).toMatchObject({ id: INVOICE_ID, status: 'FULLY_PAID', amountDue: 0 });
+		await expect(paidNotice(page)).toBeVisible();
+		await expect(returnedNotice(page)).toHaveCount(0);
+		await expect(payButton(page)).toHaveCount(0);
+		expect(served.countOf('POST', CHECKOUT_PATH)).toBe(1);
+		await served.uninstall();
+	});
+
 	test('12 · a bare return says the payment is being confirmed and asks the API nothing', async ({ page, mock }) => {
 		const served = await serveInvoiceRoutes(page, {
 			invoice: servedInvoice(),
@@ -1416,6 +1490,70 @@ test.describe('lane-a · an invoice opened from its share link: what the page sh
 	});
 
 	// --------------------- 14. the fragment changed in place: another invoice, a broken link, the good link back
+
+	test('opening another shared invoice keeps its payment option when the first reply arrives late', async ({
+		page
+	}) => {
+		const script: ServeScript = {
+			invoices: {
+				[INVOICE_ID]: servedInvoice({ invoiceNumber: 1111 }),
+				[OTHER_INVOICE_ID]: servedInvoice({ id: OTHER_INVOICE_ID, invoiceNumber: 2222 })
+			},
+			payOptions: {
+				[INVOICE_ID]: { payable: true, amountDue: 1204.5, currency: 'EUR' },
+				[OTHER_INVOICE_ID]: { payable: false, amountDue: 604.2, currency: 'EUR' }
+			}
+		};
+
+		const served = await serveInvoiceRoutes(page, script);
+		const firstHeading = filled(D.HEADING, { number: '1111' });
+		const secondHeading = filled(D.HEADING, { number: '2222' });
+
+		const firstUrl = MOCK_ORIGIN + OPTION_PATH;
+		const secondUrl = MOCK_ORIGIN + OTHER_OPTION_PATH;
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(firstUrl, async (route) => {
+			if (route.request().method() === 'GET') await held;
+			await route.fallback();
+		});
+		const heading = (name: string) => page.getByRole('heading', { level: 1, name, exact: true });
+		const switchLink = (fragment: string) =>
+			page.evaluate((value) => {
+				window.location.hash = value;
+			}, fragment);
+		try {
+			const [request] = await Promise.all([
+				page.waitForRequest((request) => request.method() === 'GET' && request.url() === firstUrl),
+				openLink(page, linkAddress(INVOICE_ID, LINK_TOKEN))
+			]);
+			await expect(heading(firstHeading)).toBeVisible();
+			const [second] = await Promise.all([
+				page.waitForResponse(
+					(response) => response.request().method() === 'GET' && response.url() === secondUrl
+				),
+				switchLink(fragmentOf(OTHER_INVOICE_ID, OTHER_TOKEN))
+			]);
+			expect(second.status()).toBe(200);
+			expect(await second.json()).toMatchObject({ payable: false });
+			await expect(heading(secondHeading)).toBeVisible();
+			await expect(payButton(page)).toHaveCount(0);
+			release();
+			const first = await request.response();
+			expect(first?.status()).toBe(200);
+			expect(await first?.json()).toMatchObject({ payable: true, amountDue: 1204.5 });
+			await expect(heading(secondHeading)).toBeVisible();
+			await expect(payButton(page)).toHaveCount(0);
+			await switchLink(fragmentOf(INVOICE_ID, LINK_TOKEN));
+			await expect(heading(firstHeading)).toBeVisible();
+			await expect(payButton(page)).toBeVisible();
+			expect(served.calls.filter((call) => call.method === 'POST')).toEqual([]);
+		} finally {
+			release();
+		}
+	});
 
 	test('14 · a fragment changed in place opens the invoice it now names, with its own reads', async ({ page }) => {
 		const served = await serveInvoiceRoutes(page, {

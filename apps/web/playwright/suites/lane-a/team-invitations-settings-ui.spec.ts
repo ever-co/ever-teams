@@ -1230,6 +1230,99 @@ test.describe('lane-a · Settings › Team › Members: invitations, requests to
 		expect(consoleFindings(shield), 'two answered requests logged nothing').toEqual([]);
 	});
 
+	test('retrying a join request accepts only the chosen applicant', async ({ page, app, fixture, shield }) => {
+		const adaId = servedId(fixture.ids, 'member', 1);
+		const script: Script = {
+			invitations: [],
+			requests: [
+				servedRequest(fixture.ids, 1, 'ada@example.test', { fullName: 'Ada Requester' }),
+				servedRequest(fixture.ids, 2, 'ben@example.test', {
+					fullName: 'Ben Requester',
+					createdAt: dayIso(-2),
+					updatedAt: dayIso(-2)
+				})
+			],
+			answerRefusal: 400
+		};
+		const harness = await serveInvitations(page, fixture.ids, script);
+		const servedStatus = (name: string) => harness.requests().find((request) => request?.fullName === name)?.status;
+
+		await app(PAGE_PATH);
+		await expect(requestRows(page)).toHaveCount(2);
+
+		await section(page, 'requests')
+			.getByRole('button', { name: phrase('settings.members.ACCEPT_REQUEST', { name: 'Ada Requester' }) })
+			.click();
+
+		await expect
+			.poll(
+				() =>
+					harness.calls.some(
+						(call) => call.method === 'PUT' && call.path === `${JOIN_ROUTE}/${adaId}/ACCEPTED`
+					),
+				{ timeout: 20_000 }
+			)
+			.toBe(true);
+
+		const refusal = appToasts(page).filter({ hasText: phrase('toasts.teams.REQUEST_NOT_ACCEPTED') });
+		await expect(refusal, 'the refusal is named').toHaveCount(1);
+		await expect(refusal).toContainText(phrase('toasts.REASONS.INVALID'));
+
+		await expect
+			.poll(() => [servedStatus('Ada Requester'), servedStatus('Ben Requester')], { timeout: 20_000 })
+			.toEqual(['REQUESTED', 'REQUESTED']);
+
+		for (const name of ['Ada Requester', 'Ben Requester']) {
+			await expect(rowNamed(requestRows(page), name).getByRole('button')).toHaveCount(2);
+		}
+
+		delete script.answerRefusal;
+
+		await section(page, 'requests')
+			.getByRole('button', { name: phrase('settings.members.ACCEPT_REQUEST', { name: 'Ada Requester' }) })
+			.click();
+
+		await expect
+			.poll(
+				() =>
+					harness.calls.filter(
+						(call) => call.method === 'PUT' && call.path === `${JOIN_ROUTE}/${adaId}/ACCEPTED`
+					).length,
+				{ timeout: 20_000 }
+			)
+			.toBe(2);
+
+		await expect(rowNamed(requestRows(page), 'Ada Requester')).toContainText(
+			phrase('settings.members.REQUEST_ACCEPTED')
+		);
+		const reads = harness.readsOf(JOIN_ROUTE);
+		await page.reload();
+		await expect.poll(() => harness.readsOf(JOIN_ROUTE)).toBeGreaterThan(reads);
+		await expect(requestRows(page)).toHaveCount(2);
+
+		const adaRow = rowNamed(requestRows(page), 'Ada Requester');
+		await expect(adaRow).toContainText(phrase('settings.members.REQUEST_ACCEPTED'));
+		await expect(adaRow.getByRole('button'), 'an accepted request offers nothing else').toHaveCount(0);
+
+		const benRow = rowNamed(requestRows(page), 'Ben Requester');
+		await expect(
+			benRow.getByRole('button', { name: phrase('settings.members.ACCEPT_REQUEST', { name: 'Ben Requester' }) })
+		).toHaveCount(1);
+		await expect(
+			benRow.getByRole('button', { name: phrase('settings.members.REJECT_REQUEST', { name: 'Ben Requester' }) })
+		).toHaveCount(1);
+
+		await expect
+			.poll(() => [servedStatus('Ada Requester'), servedStatus('Ben Requester')], { timeout: 20_000 })
+			.toEqual(['ACCEPTED', 'REQUESTED']);
+
+		const joinAnswers = harness.calls.filter((call) => call.method === 'PUT' && call.path.startsWith(JOIN_ROUTE));
+
+		expect(joinAnswers.map((call) => call.path)).toEqual(Array(2).fill(`${JOIN_ROUTE}/${adaId}/ACCEPTED`));
+		expect(joinAnswers.map((call) => call.status)).toEqual([400, 200]);
+		expect(consoleFindings(shield, armedExcuses(harness)), 'only the armed PUT refusal was logged').toEqual([]);
+	});
+
 	test('15 · a refused answer leaves the request open', async ({ page, app, fixture, shield }) => {
 		const adaId = servedId(fixture.ids, 'member', 1);
 		const harness = await serveInvitations(page, fixture.ids, {
@@ -1396,6 +1489,48 @@ test.describe('lane-a · Settings › Team › Members: invitations, requests to
 		await expect(sectionCount(page, 'invitations')).toHaveText('1');
 
 		expect(consoleFindings(shield), 'one clean send logged nothing').toEqual([]);
+	});
+
+	test('correcting the last invitation address with Backspace sends only the intended invitations', async ({
+		page,
+		app,
+		fixture
+	}) => {
+		const first = 'editor@example.test';
+		const removed = 'second.address@example.test';
+		const corrected = 'second.editor@example.test';
+		const harness = await serveInvitations(page, fixture.ids, { invitations: [], requests: [] });
+		await app(PAGE_PATH);
+		const send = await openInviteDialog(page);
+		await typeAddresses(page, [first, removed]);
+		const chips = chipsList(page).locator('li');
+		await expect(chips).toHaveText([first, removed]);
+		const input = emailsField(page);
+		await expect(input).toHaveValue('');
+		await input.press('Backspace');
+		await expect(chips).toHaveText([first]);
+		await typeAddresses(page, [corrected]);
+		await expect(chips).toHaveText([first, corrected]);
+		expect(harness.writesOf(EMAILS_ROUTE)).toHaveLength(0);
+		await send.click();
+		await expect(dialogOf(page)).toHaveCount(0);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const rows = invitationRows(page);
+		await expect(rows).toHaveCount(2);
+		for (const email of [first, corrected]) {
+			await expect(rows.filter({ has: page.getByText(email, { exact: true }) })).toBeVisible();
+		}
+		await expect(rowNamed(rows, removed)).toHaveCount(0);
+		const writes = harness.writesOf(EMAILS_ROUTE);
+		expect(writes).toHaveLength(1);
+		const body = JSON.parse(String(writes[0].body));
+		expect(body.emailIds).toEqual([first, corrected]);
+		expect(body).toMatchObject({
+			teamIds: [fixture.ids.teamA],
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		expect(harness.writesOf(RESEND_ROUTE)).toHaveLength(0);
 	});
 
 	test('18 · several addresses at once: what the dialog says, and exactly what leaves', async ({

@@ -94,8 +94,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   from the store, never typed a second time.
  * - Permissions are asked for through `scenario.extraPermissions` (`playwright/helpers.ts:69-82`): `ORG_CONTACT_VIEW` (the
  *   read), `ORG_CONTACT_EDIT` (the pencils and the form), `ORG_CONTACT_DELETE` (the archive row) — the keys
- *   `core/lib/utils/clients.ts:7-11` checks. No invoice permission is asked for anywhere, so the invoices / schedule
- *   sections are never mounted (`suites/lane-c/clients-access-ui.spec.ts:44-57` measured the same).
+ *   `core/lib/utils/clients.ts:7-11` checks. The client invoice history case grants INVOICES_VIEW. The other cases omit invoice permissions and the associated sections (`suites/lane-c/clients-access-ui.spec.ts:44-57` measured the same).
  *
  * ## What the runs measured, in the order the assertions now read it
  *
@@ -637,6 +636,68 @@ function consoleFindings(shield: Shield, armed: ArmedRefusal[] = []): string[] {
 
 /* ---------------------------------------------------------------------------------------- the list's search box */
 
+test.describe('Client project counts on a phone', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+	test('tapping a client card project count shows just that client’s projects', async ({ page, fixture }) => {
+		const alpha = SEED[0];
+		const beta = SEED[1];
+		const projectIds = [fixture.ids.project, '897a42c4-766d-452b-b94f-010720a6c494'];
+		const projectNames = ['Consulting review', 'Logistics delivery'];
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/organization-projects',
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				const body = (await response.json()) as { items: Record<string, unknown>[] };
+				const base = body.items.find((item) => item.id === fixture.ids.project);
+				if (!base) throw new Error('Missing fixture project');
+				const items = [alpha, beta].map((client, index) => ({
+					...base,
+					id: projectIds[index],
+					status: 'open',
+					billing: null,
+					billingFlat: false,
+					budget: 0,
+					budgetType: 'hours',
+					projectUrl: null,
+					isArchived: false,
+					isActive: true,
+					name: projectNames[index],
+					organizationContactId: client.id,
+					organizationContact: { id: client.id, name: client.name }
+				}));
+				return route.fulfill({ response, json: { ...body, items, total: items.length } });
+			}
+		);
+		const store = await openClients(page, fixture, {
+			permissions: [P_VIEW, P_EDIT],
+			store: { ids: [alpha.id, beta.id] }
+		});
+		const cards = page.getByRole('tablist', { name: 'View' }).getByRole('tab', { name: 'Cards', exact: true });
+		await cards.tap();
+		const cardFor = (name: string) => page.getByRole('listitem').filter({ has: rowLink(page, name) });
+		const countFor = (name: string) => cardFor(name).getByRole('link', { name: '1 project', exact: true });
+		await expect(countFor(beta.name)).toHaveAttribute('href', '/projects?clients=' + beta.id);
+		const alphaCount = countFor(alpha.name);
+		await expect(alphaCount).toHaveAttribute('href', '/projects?clients=' + alpha.id);
+		await alphaCount.tap();
+		await expect(page).toHaveURL(
+			(url) => url.pathname === '/projects' && url.searchParams.get('clients') === alpha.id
+		);
+		const main = page.getByRole('main');
+		const visibleProject = main.locator(`a[href="/projects/${projectIds[0]}"]`);
+		await expect(visibleProject).toBeVisible();
+		await expect(visibleProject).toContainText(projectNames[0]);
+		await expect(visibleProject).toContainText(alpha.name);
+		await expect(main.locator('a[href="/projects/' + projectIds[1] + '"]')).toHaveCount(0);
+		await page.goBack();
+		await expect(page).toHaveURL((url) => url.pathname === '/clients');
+		await expect(cards).toHaveAttribute('aria-selected', 'true');
+		await expect(alphaCount).toBeVisible();
+		expect(store.calls.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))).toEqual([]);
+	});
+});
+
 test.describe('lane-c · the clients list search box (clients-toolbar.tsx, use-clients-list-state.ts:21, clients.ts:88-97)', () => {
 	test('C1 · a term narrows the list and asks the server nothing', async ({ page, fixture, shield }) => {
 		const ids = SEED.map((client) => client.id);
@@ -786,6 +847,98 @@ test.describe('lane-c · the clients list search box (clients-toolbar.tsx, use-c
 /* -------------------------------------------------------------------------- the record sheet's Previous / Next */
 
 test.describe('lane-c · the record sheet steps the list as it is shown (use-client-peek.ts, client-sheet.tsx, record-sheet.tsx)', () => {
+	test('filtering an open client record finds its older overdue invoice', async ({ page, fixture }) => {
+		const client = seedOf('cs-beta');
+		const other = seedOf('cs-alpha');
+		const entry = (id: string, invoiceNumber: number, paid: boolean, contact = client) => ({
+			id,
+			invoiceNumber,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			status: paid ? 'FULLY_PAID' : 'SENT',
+			invoiceDate: paid ? '2021-02-01' : '2021-01-01',
+			dueDate: '2021-03-01',
+			updatedAt: '2021-03-01T10:00:00Z',
+			toContactId: contact.id,
+			toContact: { id: contact.id, name: contact.name, primaryEmail: contact.primaryEmail },
+			currency: 'USD',
+			totalValue: 125,
+			amountDue: paid ? 0 : 125,
+			alreadyPaid: paid ? 125 : 0,
+			isEstimate: false,
+			isArchived: false,
+			invoiceItems: []
+		});
+		const paid = Array.from({ length: 5 }, (_, i) => entry('paid-' + i, 4105 - i, true));
+		const target = entry('prior-statement', 4015, false);
+		const control = entry('another-statement', 4016, false, other);
+		const invoices = [...paid, target, control];
+		const list = '/api/invoices/pagination';
+		const detail = '/api/invoices/' + target.id;
+		const reads: string[] = [];
+		const writes: string[] = [];
+		page.on('request', (req) => {
+			const url = new URL(req.url());
+			if (
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname.startsWith('/api/invoices') &&
+				['PUT', 'POST', 'PATCH', 'DELETE'].includes(req.method())
+			)
+				writes.push(req.method() + ' ' + url.pathname);
+		});
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [list, detail].includes(url.pathname),
+			async (route) => {
+				const req = route.request(),
+					url = new URL(req.url());
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() !== 'GET') return route.fallback();
+				if (url.pathname === detail) return route.fulfill({ headers: CORS_HEADERS, json: target });
+				const clientId = url.searchParams.get('where[toContactId]');
+				const rows = clientId ? invoices.filter((invoice) => invoice.toContactId === clientId) : invoices;
+				if (clientId) reads.push(clientId);
+				return route.fulfill({ headers: CORS_HEADERS, json: { items: rows, total: rows.length } });
+			}
+		);
+		await openClients(page, fixture, {
+			permissions: [P_VIEW, 'INVOICES_VIEW'],
+			store: { ids: [client.id, other.id] }
+		});
+		await rowLink(page, client.name).click();
+		await sheetOf(page, client.id).getByRole('link', { name: TEXT.openFullPage, exact: true }).click();
+		await expect(page).toHaveURL(new RegExp(pageHrefOf(client.id) + '$'));
+		const tabs = page.getByRole('tablist', { name: 'Invoices to show' });
+		await expect(tabs).toBeVisible();
+		const links = page.locator('li a[href^="/invoices/"]');
+		await expect
+			.poll(() => links.evaluateAll((rows) => rows.map((row) => row.getAttribute('href'))))
+			.toEqual(paid.map((invoice) => '/invoices/' + invoice.id));
+		const chosen = page.locator('a[href="/invoices/' + target.id + '"]');
+		await expect(chosen).toHaveCount(0);
+		const overdue = tabs.getByRole('tab', { name: /Overdue/ });
+		await overdue.click();
+		await expect(overdue).toHaveAttribute('aria-selected', 'true');
+		await expect(links).toHaveCount(1);
+		await expect(chosen).toContainText('4015');
+		await expect(page.locator('a[href="/invoices/' + control.id + '"]')).toHaveCount(0);
+		const [result] = await Promise.all([
+			page.waitForResponse((resp) => {
+				const url = new URL(resp.url());
+				return url.origin === MOCK_API_ORIGIN && url.pathname === detail && resp.request().method() === 'GET';
+			}),
+			chosen.click()
+		]);
+		expect(result.ok()).toBe(true);
+		expect(await result.json()).toMatchObject({ id: target.id, toContactId: client.id, invoiceNumber: 4015 });
+		await expect(page.getByRole('heading', { name: 'Invoice 4015', level: 1 })).toBeVisible();
+		await expect(page.getByRole('link', { name: client.name, exact: true }).first()).toHaveAttribute(
+			'href',
+			pageHrefOf(client.id)
+		);
+		expect(reads).toContain(client.id);
+		expect(writes).toEqual([]);
+	});
+
 	test('N1 · forward and back step the served order and send nothing', async ({ page, fixture, shield }) => {
 		const ids = SEED.map((client) => client.id);
 		const store = await openClients(page, fixture, { permissions: [P_VIEW, P_EDIT], store: { ids } });
@@ -1165,6 +1318,112 @@ test.describe('lane-c · the client payment terms, the number /clients does hold
 		expect(consoleFindings(shield), 'nothing was refused in this arm').toEqual([]);
 	});
 
+	test('correcting payment terms after a refused save persists only the revised term', async ({ page, fixture }) => {
+		const seed = seedOf('cs-cedar');
+		const servedTerms = seed.paymentTermsDays as number;
+		const firstTerms = 61;
+		const finalTerms = 30;
+		const putPath = `${WRITE_PATH}/${seed.id}`;
+		const putUrl = `${MOCK_API_ORIGIN}${putPath}`;
+
+		const store = await openClients(page, fixture, {
+			permissions: [P_VIEW, P_EDIT],
+			store: { ids: ['cs-cedar', 'cs-alpha'] }
+		});
+
+		await expect(rowLink(page, seed.name), 'the client list settles before routing PUTs').toBeVisible({
+			timeout: 40_000
+		});
+
+		const otherClient = seedOf('cs-alpha');
+		const otherTermsBefore = otherClient.paymentTermsDays;
+
+		let firstPutSeen = false;
+		let firstPutBody: Record<string, unknown> | null = null;
+
+		await page.route(putUrl, async (route) => {
+			const request = route.request();
+
+			if (request.method() !== 'PUT' || firstPutSeen) {
+				await route.fallback();
+				return;
+			}
+
+			firstPutSeen = true;
+			firstPutBody = request.postDataJSON() as Record<string, unknown>;
+
+			await route.fulfill({
+				status: 400,
+				contentType: 'application/json',
+				headers: CORS_HEADERS,
+				body: JSON.stringify({ error: TEXT.reasonInvalid })
+			});
+		});
+
+		await openSheet(page, seed.id);
+		await openTermsForm(page, seed.id);
+
+		expect(servedTerms, 'Cedar is served with 45 payment-terms days').toBe(45);
+		await expect(daysField(page), 'the form prefills the served terms').toHaveValue(String(servedTerms));
+
+		await daysField(page).fill(String(firstTerms));
+		await saveButton(page).click({ timeout: 15_000 });
+
+		await expect
+			.poll(() => firstPutBody, {
+				message: 'the refused PUT body is collected before the 400 is returned',
+				timeout: 30_000
+			})
+			.not.toBeNull();
+		expect(firstPutBody).toMatchObject({ paymentTermsDays: firstTerms });
+
+		await expect(alerts(page).first(), 'the footer reports the refused save').toHaveText(TEXT.saveFailed);
+		await expect(daysField(page), 'the form keeps the rejected value').toHaveValue(String(firstTerms));
+		await expect(saveButton(page), 'the save is offered again after the refusal').toBeEnabled();
+
+		await daysField(page).fill(String(finalTerms));
+		const [accepted] = await Promise.all([
+			page.waitForResponse((response) => response.request().method() === 'PUT' && response.url() === putUrl),
+			saveButton(page).click()
+		]);
+		expect(accepted.status()).toBe(200);
+		expect(accepted.request().postDataJSON()).toMatchObject({ paymentTermsDays: finalTerms });
+		await expect(editForm(page), 'a successful save closes the terms form').toHaveCount(0, {
+			timeout: 30_000
+		});
+
+		await expect(sheetOf(page, seed.id)).toContainText(TEXT.termsNetDays(finalTerms));
+		const listRequest = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.method() === 'GET' &&
+						request.frame() === page.mainFrame() &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === READ_PATH
+					);
+				})
+			);
+		const [request] = await Promise.all([listRequest, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const list = await request.response();
+		if (!list) throw new Error('The reloaded client list did not answer');
+		expect(list.status()).toBe(200);
+		expect(store.countOf('PUT', putPath)).toBe(1);
+		expect((await list.json()).items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: seed.id, paymentTermsDays: finalTerms }),
+				expect.objectContaining({ id: otherClient.id, paymentTermsDays: otherTermsBefore })
+			])
+		);
+
+		await openSheet(page, seed.id);
+		await expect(sheetOf(page, seed.id), 'the reopened sheet shows the persisted revised terms').toContainText(
+			TEXT.termsNetDays(finalTerms)
+		);
+	});
+
 	test('R2 · a refused save, 400 then 500: the words, the kept form, the unchanged value', async ({
 		page,
 		fixture,
@@ -1338,6 +1597,45 @@ test.describe('lane-c · the client payment terms, the number /clients does hold
 		expect(consoleFindings(shield), 'the held save answered fine').toEqual([]);
 	});
 
+	test('changing one client’s payment terms keeps the other client’s terms when stepping between them', async ({
+		page,
+		fixture
+	}) => {
+		const inherited = seedOf('cs-beta');
+		const neighbor = seedOf('cs-cedar');
+		const days = 42;
+		const store = await openClients(page, fixture, {
+			permissions: [P_VIEW, P_EDIT],
+			store: { ids: [inherited.id, neighbor.id] }
+		});
+		await openSheet(page, inherited.id);
+		await expect(sheetOf(page, inherited.id)).toContainText(pluralOf('clients.terms.WORKSPACE_DAYS', { days: 30 }));
+		await openTermsForm(page, inherited.id);
+		await expect(termsChoice(page, key('clients.terms.WORKSPACE'))).toHaveAttribute('aria-selected', 'true');
+		await termsChoice(page, TEXT.termsCustom).click();
+		await daysField(page).fill(String(days));
+		await saveButton(page).click();
+		await expect(editForm(page)).toHaveCount(0, { timeout: 30_000 });
+		await expect(sheetOf(page, inherited.id)).toContainText(TEXT.termsNetDays(days));
+
+		await sheetButton(page, inherited.id, TEXT.next).click();
+		await expect(sheetOf(page, neighbor.id).getByRole('heading').first()).toHaveText(neighbor.name);
+		await expect(sheetOf(page, neighbor.id)).toContainText(TEXT.termsNetDays(neighbor.paymentTermsDays as number));
+		await sheetButton(page, neighbor.id, TEXT.previous).click();
+		await expect(sheetOf(page, inherited.id).getByRole('heading').first()).toHaveText(inherited.name);
+		await expect(sheetOf(page, inherited.id)).toContainText(TEXT.termsNetDays(days));
+
+		const path = `${WRITE_PATH}/${inherited.id}`;
+		expect(store.calls.filter((call) => call.method !== 'GET').map((call) => [call.method, call.path])).toEqual([
+			['PUT', path]
+		]);
+		expect(store.bodyOf('PUT', path)).toMatchObject({
+			paymentTermsDays: days,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+	});
+
 	test('R5 · restoring workspace payment terms removes the client override after reload', async ({
 		page,
 		fixture
@@ -1383,4 +1681,167 @@ test.describe('lane-c · the client payment terms, the number /clients does hold
 			['PUT', putPath]
 		]);
 	});
+});
+
+test('expanded client notes can be edited collapsed and read again after reload', async ({ page, fixture }) => {
+	const id = 'cs-cedar',
+		store = await serveClientsStore(page, { ids: [id] }, fixture);
+	const original = [
+		'Delivery checklist',
+		'Confirm the brief',
+		'Review the layouts',
+		'Check the copy',
+		'Prepare the files',
+		'Share the preview',
+		'Collect feedback',
+		'Await approval'
+	].join('\n');
+	const revised = original.replace('Await approval', 'Approved for delivery');
+	store.clients()[0].notes = original;
+	await signInAndVisit(page, fixture, CLIENTS_PATH, { scenario: { extraPermissions: [P_VIEW, P_EDIT] } });
+	await openSheet(page, id);
+	const sheet = sheetOf(page, id),
+		note = sheet.locator('p').filter({ hasText: 'Delivery checklist' });
+	const clipped = () => note.evaluate((element) => element.scrollHeight > element.clientHeight + 1);
+	const more = sheetButton(page, id, key('clients.notes.READ_MORE')),
+		less = sheetButton(page, id, key('clients.notes.SHOW_LESS'));
+	await expect(more).toHaveAttribute('aria-expanded', 'false');
+	await expect.poll(clipped).toBe(true);
+	await more.click();
+	await expect(less).toHaveAttribute('aria-expanded', 'true');
+	await expect.poll(clipped).toBe(false);
+	await sheetButton(page, id, key('clients.facts.EDIT_NOTES')).click();
+	const input = editForm(page).locator('textarea');
+	await expect(input).toHaveValue(original);
+	await input.fill(revised);
+	const putPath = WRITE_PATH + '/' + id;
+	const saved = page.waitForResponse(
+		(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + putPath
+	);
+	await saveButton(page).click();
+	const response = await saved;
+	expect(response.status()).toBe(200);
+	expect(response.request().postDataJSON()).toMatchObject({ notes: revised });
+	expect(await response.json()).toMatchObject({ id, notes: revised });
+	await expect(editForm(page)).toBeHidden();
+	await expect(note).toContainText('Approved for delivery');
+	await expect(less).toHaveAttribute('aria-expanded', 'true');
+	await less.click();
+	await expect(more).toHaveAttribute('aria-expanded', 'false');
+	await expect.poll(clipped).toBe(true);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(request) =>
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					new URL(request.url()).origin === MOCK_API_ORIGIN &&
+					new URL(request.url()).pathname === READ_PATH
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const list = await (await fresh).response();
+	expect(list?.status()).toBe(200);
+	expect((await list!.json()).items).toEqual([expect.objectContaining({ id, notes: revised })]);
+	await openSheet(page, id);
+	await more.click();
+	await expect.poll(() => note.textContent()).toBe(revised);
+	await expect.poll(clipped).toBe(false);
+	expect(store.countOf('PUT', putPath)).toBe(1);
+});
+
+test('opening another client record switches the outstanding balance in each currency', async ({ page, fixture }) => {
+	const alpha = seedOf('cs-alpha');
+	const beta = seedOf('cs-beta');
+	const list = '/api/invoices/pagination';
+	const invoice = (
+		id: string,
+		contact: typeof alpha,
+		currency: 'USD' | 'EUR',
+		status: 'PARTIALLY_PAID' | 'SENT' | 'FULLY_PAID',
+		total: number,
+		alreadyPaid: number,
+		amountDue: number
+	) => ({
+		id,
+		invoiceNumber: Number(id.split('-').at(-1)),
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		status,
+		invoiceDate: '2021-01-01',
+		dueDate: '2021-03-01',
+		updatedAt: '2021-03-01T10:00:00Z',
+		toContactId: contact.id,
+		toContact: { id: contact.id, name: contact.name, primaryEmail: contact.primaryEmail },
+		currency,
+		totalValue: total,
+		amountDue,
+		alreadyPaid,
+		isEstimate: false,
+		isArchived: false,
+		invoiceItems: []
+	});
+
+	const betaUsd = invoice('beta-usd-250', beta, 'USD', 'PARTIALLY_PAID', 250, 100, 150);
+	const betaEur = invoice('beta-eur-70', beta, 'EUR', 'SENT', 70, 0, 70);
+	const alphaEur = invoice('alpha-eur-900', alpha, 'EUR', 'FULLY_PAID', 900, 900, 0);
+
+	const invoices = [betaUsd, betaEur, alphaEur];
+	const listUrl = MOCK_API_ORIGIN + list;
+	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname.startsWith('/api/invoices') &&
+			['PUT', 'POST', 'PATCH', 'DELETE'].includes(request.method())
+		) {
+			writes.push(request.method() + ' ' + url.pathname);
+		}
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === listUrl,
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() !== 'GET') return route.fallback();
+			const id = new URL(request.url()).searchParams.get('where[toContactId]');
+			const items = id ? invoices.filter((invoice) => invoice.toContactId === id) : invoices;
+			return route.fulfill({ headers: CORS_HEADERS, json: { items, total: items.length } });
+		}
+	);
+	const readClient = (id: string) =>
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				url.origin + url.pathname === listUrl &&
+				url.searchParams.get('where[toContactId]') === id
+			);
+		});
+	await openClients(page, fixture, { permissions: [P_VIEW, 'INVOICES_VIEW'], store: { ids: [alpha.id, beta.id] } });
+	const [betaRead] = await Promise.all([readClient(beta.id), openSheet(page, beta.id)]);
+	expect(betaRead.status()).toBe(200);
+	expect((await betaRead.json()).items).toEqual([betaUsd, betaEur]);
+	const metric = (client: typeof beta, label: string) =>
+		sheetOf(page, client.id)
+			.getByRole('list', { name: 'Billing of ' + client.name, exact: true })
+			.getByRole('listitem')
+			.filter({ has: page.getByText(label, { exact: true }) });
+	const owed = metric(beta, 'Owed');
+	const billed = metric(beta, 'Billed');
+	await expect(owed.getByText('$150.00', { exact: true })).toBeVisible();
+	await expect(owed.getByText('Also €70.00', { exact: true })).toBeVisible();
+	await expect(billed.getByText('$250.00', { exact: true })).toBeVisible();
+	await expect(billed.getByText('Also €70.00', { exact: true })).toBeVisible();
+
+	const [alphaRead] = await Promise.all([readClient(alpha.id), sheetButton(page, beta.id, TEXT.previous).click()]);
+	expect(alphaRead.status()).toBe(200);
+	expect((await alphaRead.json()).items).toEqual([alphaEur]);
+	await expect(metric(alpha, 'Owed').getByText('None', { exact: true })).toBeVisible();
+	const paid = metric(alpha, 'Billed');
+	await expect(paid.getByText('€900.00', { exact: true })).toBeVisible();
+	await expect(paid.getByText('1 invoice', { exact: true })).toBeVisible();
+	expect(writes).toEqual([]);
 });

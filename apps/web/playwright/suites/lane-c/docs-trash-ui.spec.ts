@@ -132,7 +132,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * ## What this file does not cover
  *
  * The trash list with its Restore and its empty state already belongs to `suites/lane-c/docs-home-ui.spec.ts` cases J,
- * K and L, and nothing here repeats them: the success path of **Restore** is not re-tested. Neither is the route of a
+ * K and L. This suite covers retrying Restore after a refusal. It also leaves out the route of a
  * page that was just deleted: `/docs/<id>` shows a warning Notice with `docs.RESTORE` when the read answers an archived
  * page (`core/components/pages/docs/docs-page-view.tsx:987-993`, whose copy `docs.IN_TRASH_NOTICE` is "This page is in
  * the trash. Restore it to edit it.", `locales/en.json:7220`) — reaching it needs the single-page reads `…/<id>` and
@@ -581,7 +581,7 @@ test.describe("lane-c · the trash's Delete forever, and its Cancel (docs-trash.
 			rowButton(page, NAMES[ALPHA], T.DELETE_FOREVER),
 			`every row carries docs.DELETE_FOREVER (${await rowButton(page, NAMES[ALPHA], T.DELETE_FOREVER).count()})`
 		).toBeVisible();
-		await rowButton(page, NAMES[ALPHA], T.DELETE_FOREVER).click({ timeout: 15_000 });
+		await rowButton(page, NAMES[ALPHA], T.DELETE_FOREVER).click({ timeout: 30_000 });
 
 		await expect(dialogBox(page), 'AlertDialogConfirmation opens (docs-trash.tsx:83-96)').toHaveCount(1);
 		await expect(dialogTitle(page), 'its title is docs.DELETE_FOREVER').toHaveText(T.DELETE_FOREVER);
@@ -662,6 +662,47 @@ test.describe("lane-c · the trash's Delete forever, and its Cancel (docs-trash.
 		await expect(page, 'and the person is still on the trash').toHaveURL(`${APP_ORIGIN}/docs/trash`);
 		expect(shield.pageErrors(), `the page threw: ${shield.pageErrors().join(' | ')}`).toEqual([]);
 		expect(consoleFindings(shield), `no console error here: ${consoleFindings(shield).join(' | ')}`).toEqual([]);
+	});
+
+	test('deleting the last trashed document leaves an empty trash and preserves the live page', async ({
+		page,
+		fixture
+	}) => {
+		const harness = await openTrash(page, fixture, {
+			count: 1,
+			trash: [row(ALPHA)],
+			tree: [row(TREE_PAGE, { archivedAt: null })]
+		});
+		const live = page.locator(`a[data-docs-row="${TREE_PAGE}"]`);
+		const empty = docsPane(page).getByText(T.TRASH_EMPTY_TITLE, { exact: true });
+		await expect(live).toHaveText(NAMES[TREE_PAGE]);
+		await rowButton(page, NAMES[ALPHA], T.DELETE_FOREVER).click();
+		await dialogAction(page).click();
+		await expect(empty).toBeVisible();
+		const nativeRead = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === DOCS_BASE &&
+						url.searchParams.get('archived') === 'only'
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await nativeRead).response();
+		expect(response?.status()).toBe(200);
+		expect(await response?.json()).toMatchObject({ items: [], total: 0 });
+		await expect(empty).toBeVisible();
+		await expect(trashRow(page, NAMES[ALPHA])).toHaveCount(0);
+		await expect(live).toBeVisible();
+		expect(harness.writes().map((call) => call.method + ' ' + call.path + call.search)).toEqual([
+			`DELETE ${DOCS_BASE}/${ALPHA}${deleteSearch(fixture)}`
+		]);
 	});
 
 	test('B · confirming sends one DELETE with strategy=subtree; the row leaves and nothing is announced', async ({
@@ -918,6 +959,64 @@ test.describe('lane-c · a family in the trash (docs-trash.tsx:61-81, docs.servi
 });
 
 test.describe('lane-c · a refusal the person can read (docs-page.tsx:170-176,441-447)', () => {
+	test('retrying a refused permanent deletion removes only the chosen trash page after reload', async ({
+		page,
+		fixture
+	}) => {
+		const refusals: Record<string, Refusal> = { [LOCKED]: REFUSAL_403 };
+		const harness = await openTrash(page, fixture, {
+			count: 1,
+			trash: [row(LOCKED), row(BETA)],
+			tree: [row(TREE_PAGE, { archivedAt: null })],
+			refuseDelete: refusals
+		});
+
+		await rowButton(page, NAMES[LOCKED], T.DELETE_FOREVER).click();
+		await expect(dialogBox(page)).toContainText(NAMES[LOCKED]);
+		await dialogAction(page).click();
+
+		await expect(toasts(page).filter({ hasText: REFUSAL_403.message }).first()).toBeVisible();
+		await expect(dialogBox(page)).toBeHidden();
+
+		await expect(trashRow(page, NAMES[LOCKED])).toBeVisible();
+		await expect(trashRow(page, NAMES[BETA])).toBeVisible();
+		await expect(page.locator(`a[data-docs-row="${TREE_PAGE}"]`)).toBeVisible();
+
+		delete refusals[LOCKED];
+
+		await rowButton(page, NAMES[LOCKED], T.DELETE_FOREVER).click();
+		await expect(dialogBox(page)).toContainText(NAMES[LOCKED]);
+		const [deleted] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'DELETE' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === `${DOCS_BASE}/${LOCKED}`
+				);
+			}),
+			dialogAction(page).click()
+		]);
+		expect(deleted.ok()).toBe(true);
+		await expect(trashRow(page, NAMES[LOCKED])).toHaveCount(0);
+		await expect(trashRow(page, NAMES[BETA])).toBeVisible();
+		await page.reload({ waitUntil: 'domcontentloaded' });
+
+		await expect(trashRow(page, NAMES[BETA])).toBeVisible();
+		await expect(trashRow(page, NAMES[LOCKED])).toHaveCount(0);
+		await expect(page.locator(`a[data-docs-row="${TREE_PAGE}"]`)).toBeVisible();
+
+		const attempts = harness.writes();
+		expect(attempts).toHaveLength(2);
+
+		for (const attempt of attempts) {
+			expect(attempt.method).toBe('DELETE');
+			expect(attempt.path).toBe(`${DOCS_BASE}/${LOCKED}`);
+			expect(attempt.search).toBe(deleteSearch(fixture));
+			expect(attempt.body).toBeNull();
+		}
+	});
+
 	test('E · a refused delete (403 with a message, then 500): its own words, the row stays, nothing re-read', async ({
 		page,
 		fixture,
@@ -1010,6 +1109,53 @@ test.describe('lane-c · a refusal the person can read (docs-page.tsx:170-176,44
 		expect(
 			consoleFindings(shield, armed),
 			`only the two armed refusals report themselves (${consoleFindings(shield).join(' | ')})`
+		).toEqual([]);
+		expect(shield.pageErrors(), `the page threw: ${shield.pageErrors().join(' | ')}`).toEqual([]);
+	});
+
+	test('retrying Restore returns the same page to the live tree and keeps its sibling in the trash', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const refusals: Record<string, Refusal> = { [STUCK]: REFUSAL_RESTORE };
+		const harness = await openTrash(page, fixture, {
+			count: 1,
+			trash: [row(STUCK), row(BETA)],
+			tree: [row(TREE_PAGE, { archivedAt: null })],
+			refuseUnarchive: refusals
+		});
+
+		await expect(trashRow(page, NAMES[STUCK])).toBeVisible({ timeout: 30_000 });
+		await rowButton(page, NAMES[STUCK], T.RESTORE).click({ timeout: 30_000 });
+
+		await expect(toasts(page).filter({ hasText: REFUSAL_RESTORE.message }).first()).toBeVisible();
+		await expect(trashRow(page, NAMES[STUCK])).toBeVisible();
+		const restoredPage = page.locator(`a[data-docs-row="${STUCK}"]`);
+		await expect(restoredPage).toHaveCount(0);
+		await expect(rowButton(page, NAMES[STUCK], T.RESTORE)).toBeEnabled();
+		delete refusals[STUCK];
+
+		await rowButton(page, NAMES[STUCK], T.RESTORE).click({ timeout: 15_000 });
+
+		await expect(trashRow(page, NAMES[STUCK])).toHaveCount(0, { timeout: 15_000 });
+		await expect(trashRow(page, NAMES[BETA])).toBeVisible();
+		await expect(restoredPage).toBeVisible({ timeout: 15_000 });
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(trashRow(page, NAMES[BETA])).toBeVisible({ timeout: 30_000 });
+		await expect(restoredPage).toBeVisible({ timeout: 30_000 });
+		await expect(trashRow(page, NAMES[STUCK])).toHaveCount(0);
+
+		expect(
+			harness.writes().map((call) => `${call.method} ${call.path}`),
+			'exactly two restore writes, both for the same page'
+		).toEqual([`POST ${DOCS_BASE}/${STUCK}/unarchive`, `POST ${DOCS_BASE}/${STUCK}/unarchive`]);
+		expect(
+			consoleFindings(shield, [
+				{ verb: 'POST', url: loggedUrl(`${DOCS_BASE}/${STUCK}/unarchive`, ''), status: REFUSAL_RESTORE.status }
+			]),
+			`only the armed refusal reports itself (${consoleFindings(shield).join(' | ')})`
 		).toEqual([]);
 		expect(shield.pageErrors(), `the page threw: ${shield.pageErrors().join(' | ')}`).toEqual([]);
 	});

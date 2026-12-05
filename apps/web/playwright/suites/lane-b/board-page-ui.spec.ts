@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { BrowserContext, Locator, Page } from '@playwright/test';
@@ -324,6 +324,28 @@ const TOOL_TITLES = [
 	'Eraser — E or 0'
 ];
 
+async function paintRectangle(page: Page, corner = { x: 350, y: 300 }, size = { width: 180, height: 120 }) {
+	// The tool: the toolbar button, because the shortcut in its title does not reach Excalidraw from this page
+	// (`probe-board-run-4.log` R1: pressing `r` left the active tool on `Selection — V or 1`).
+	await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Rectangle"]').click({ timeout: 15_000 });
+	expect(await activeToolTitle(page), 'the rectangle button did not become the active tool').toBe(
+		'Rectangle — R or 2'
+	);
+
+	const canvasBox = await page.locator('.excalidraw__canvas.static').boundingBox();
+	if (!canvasBox) throw new Error('the static canvas has no box to draw on');
+	// The default size and corner match the original drawing probe.
+	const start = { x: Math.round(canvasBox.x + corner.x), y: Math.round(canvasBox.y + corner.y) };
+	const end = { x: start.x + size.width, y: start.y + size.height };
+	await page.mouse.move(start.x, start.y);
+	await page.mouse.down();
+	await page.mouse.move(end.x, end.y, { steps: 12 });
+	await page.mouse.up();
+
+	await expect.poll(async () => (await canvasPaint(page)).dark, { timeout: 20_000 }).toBeGreaterThan(0);
+	return canvasPaint(page);
+}
+
 test.describe('lane-b · the whiteboard page in the browser', () => {
 	test('the page as it opens: a blank Excalidraw, its own keys absent, and only this lane called', async ({
 		app,
@@ -479,6 +501,97 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		expect(consoleFindings(shield), 'the toolbar walk produced a console error').toEqual([]);
 	});
 
+	test('moving a drawn rectangle by keyboard returns it to its original position', async ({ app, context }) => {
+		await guardHosts(context);
+		const page = await app('/board');
+		const first = await paintRectangle(page);
+		if (!first.darkBox) throw new Error('The first rectangle was not painted');
+		const firstBottom = first.darkBox.maxY;
+		await paintRectangle(page, { x: 295, y: 480 });
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxY ?? -1).toBeGreaterThan(firstBottom);
+		const original = await canvasPaint(page);
+		const before = original.darkBox;
+		if (!before || !original.pageBox) throw new Error('Both rectangles must be visible');
+		// Select the upper rectangle on its top edge. The lower rectangle anchors the left side of the drawing.
+		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await page.mouse.click(original.pageBox.x + 440, original.pageBox.y + 300);
+		await page.keyboard.press('Shift+ArrowRight');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxX ?? -1).toBeGreaterThan(before.maxX);
+		expect((await canvasPaint(page)).darkBox).toMatchObject({
+			minX: before.minX,
+			minY: before.minY,
+			maxY: before.maxY
+		});
+		await page.keyboard.press('Shift+ArrowLeft');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(before);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(original.dark);
+	});
+
+	test('deleting one selected drawing leaves the other rectangle and Undo restores both', async ({
+		app,
+		context
+	}) => {
+		await guardHosts(context);
+		const page = await app('/board');
+
+		const first = await paintRectangle(page);
+		const firstBox = first.darkBox;
+		if (!firstBox) throw new Error('The first rectangle was not painted');
+
+		await paintRectangle(page, { x: 295, y: 480 });
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxY ?? -1).toBeGreaterThan(firstBox.maxY);
+
+		const original = await canvasPaint(page);
+		const originalBox = original.darkBox;
+		if (!originalBox || !original.pageBox) throw new Error('Both rectangles must be visible');
+
+		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await page.mouse.click(original.pageBox.x + 350, original.pageBox.y + 480);
+		await page.keyboard.press('Delete');
+
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(firstBox);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(first.dark);
+
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(originalBox);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(original.dark);
+	});
+
+	test('drawing after an undo keeps the new rectangle when Redo is pressed', async ({ app, context }) => {
+		await guardHosts(context);
+		const page = await app('/board');
+		const first = await paintRectangle(page);
+		expect(first.dark).toBeGreaterThan(0);
+		if (!first.darkBox) throw new Error('First rectangle was not painted');
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toBeNull();
+		const next = await paintRectangle(page, { x: 295, y: 480 });
+		if (!next.darkBox) throw new Error('Second rectangle was not painted');
+		expect(next.darkBox.minY).toBeGreaterThan(first.darkBox.maxY);
+		await page.keyboard.press('Control+Shift+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(next.darkBox);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(next.dark);
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(0);
+		await page.keyboard.press('Control+Shift+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(next.darkBox);
+	});
+
+	test('undo removes a drawn rectangle and redo restores its painted bounds', async ({ app, context }) => {
+		await guardHosts(context);
+		const page = await app('/board');
+		const canvas = page.locator('.excalidraw__canvas.static');
+		await expect(canvas).toBeVisible();
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(0);
+		const painted = await paintRectangle(page);
+		expect(painted.darkBox).not.toBeNull();
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toBeNull();
+		await page.keyboard.press('Control+Shift+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(painted.darkBox);
+		await expect.poll(async () => (await canvasPaint(page)).dark).toBe(painted.dark);
+	});
+
 	test('a rectangle drawn with the mouse is painted, and never written to board-elements [MEASURED, NOT INTENDED]', async ({
 		app,
 		context,
@@ -487,25 +600,7 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		const traffic = await guardHosts(context);
 		const page = await app('/board');
 
-		// The tool: the toolbar button, because the shortcut in its title does not reach Excalidraw from this page
-		// (`probe-board-run-4.log` R1: pressing `r` left the active tool on `Selection — V or 1`).
-		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Rectangle"]').click({ timeout: 15_000 });
-		expect(await activeToolTitle(page), 'the rectangle button did not become the active tool').toBe(
-			'Rectangle — R or 2'
-		);
-
-		const canvasBox = await page.locator('.excalidraw__canvas.static').boundingBox();
-		if (!canvasBox) throw new Error('the static canvas has no box to draw on');
-		// A 180x120 drag, at the same spot the probes used. Real pointer input through CDP, never a synthetic event.
-		const start = { x: Math.round(canvasBox.x + 350), y: Math.round(canvasBox.y + 300) };
-		const end = { x: start.x + 180, y: start.y + 120 };
-		await page.mouse.move(start.x, start.y);
-		await page.mouse.down();
-		await page.mouse.move(end.x, end.y, { steps: 12 });
-		await page.mouse.up();
-
-		await expect.poll(async () => (await canvasPaint(page)).dark, { timeout: 20_000 }).toBeGreaterThan(0);
-		const painted = await canvasPaint(page);
+		const painted = await paintRectangle(page);
 		report('drag canvas-space rect', { left: 350, top: 300, right: 530, bottom: 420, width: 180, height: 120 });
 		report('painted rectangle', painted);
 
@@ -870,5 +965,223 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 			`being sent to sign in left a session in the jar: ${await describeCookies(context)}`
 		).toEqual([]);
 		expectAllowedHosts(traffic, 'the signed-out board visit');
+	});
+
+	test('copying a whiteboard drawing as a PNG preserves the painted rectangle', async ({ app, context }) => {
+		await guardHosts(context);
+		const page = await app('/board');
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await page.evaluate(() => navigator.clipboard.writeText('Whiteboard export pending'));
+		await paintRectangle(page);
+		await page.getByTestId('main-menu-trigger').click();
+		await page.getByText('Export image...', { exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		await expect(dialog.getByRole('heading', { name: 'Export image', exact: true }).first()).toBeVisible();
+		await dialog.getByText('1×', { exact: true }).click();
+		await dialog.getByRole('button', { name: 'Copy PNG to clipboard', exact: true }).click();
+		await expect
+			.poll(() =>
+				page.evaluate(async () =>
+					(await navigator.clipboard.read()).some((item) => item.types.includes('image/png'))
+				)
+			)
+			.toBe(true);
+		const shape = await page.evaluate(async () => {
+			const item = (await navigator.clipboard.read()).find((entry) => entry.types.includes('image/png'));
+			if (!item) throw new Error('Missing copied PNG');
+			const blob = await item.getType('image/png');
+			const bitmap = await createImageBitmap(blob);
+			const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+			const ctx = canvas.getContext('2d');
+			if (!ctx) throw new Error('Missing image context');
+			ctx.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+			const dark = (x: number, y: number) => {
+				const i = (width * y + x) * 4;
+				return data[i + 3] > 128 && data[i] < 70 && data[i + 1] < 70 && data[i + 2] < 70;
+			};
+			const middleX = Math.floor(width / 2);
+			const middleY = Math.floor(height / 2);
+			const across = Array.from({ length: width }, (_, x) => x).filter((x) => dark(x, middleY));
+			const down = Array.from({ length: height }, (_, y) => y).filter((y) => dark(middleX, y));
+			return {
+				mime: blob.type,
+				spanX: Math.max(...across) - Math.min(...across) + 1,
+				spanY: Math.max(...down) - Math.min(...down) + 1,
+				centerDark: dark(middleX, middleY)
+			};
+		});
+		expect(shape.mime).toBe('image/png');
+		expect(Math.abs(shape.spanX - 180)).toBeLessThanOrEqual(5);
+		expect(Math.abs(shape.spanY - 120)).toBeLessThanOrEqual(5);
+		expect(shape.centerDark).toBe(false);
+	});
+
+	test('dropping a saved whiteboard scene opens its drawing for editing', async ({ app, context }, testInfo) => {
+		const traffic = await guardHosts(context);
+		const page = await app('/board');
+		const canvas = page.locator('.excalidraw__canvas.interactive');
+		await expect(canvas).toBeVisible();
+		expect((await canvasPaint(page)).darkBox).toBeNull();
+		const rectangle = {
+			id: 'review-box',
+			type: 'rectangle',
+			x: 120,
+			y: 140,
+			width: 160,
+			height: 90,
+			angle: 0,
+			strokeColor: '#1e1e1e',
+			backgroundColor: 'transparent',
+			fillStyle: 'solid',
+			strokeStyle: 'solid',
+			strokeWidth: 2,
+			roughness: 0,
+			opacity: 100,
+			groupIds: [],
+			frameId: null,
+			roundness: null,
+			seed: 7,
+			version: 1,
+			versionNonce: 9,
+			isDeleted: false,
+			boundElements: null,
+			updated: 1,
+			link: null,
+			locked: false
+		};
+		const scene = testInfo.outputPath('review.excalidraw');
+		writeFileSync(
+			scene,
+			JSON.stringify({
+				type: 'excalidraw',
+				version: 2,
+				source: 'local',
+				elements: [rectangle],
+				appState: { viewBackgroundColor: '#ffffff' },
+				files: {}
+			})
+		);
+		const box = await canvas.boundingBox();
+		if (!box) throw new Error('The board canvas is not visible');
+		const client = await context.newCDPSession(page);
+		try {
+			for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+				await client.send('Input.dispatchDragEvent', {
+					type,
+					x: box.x + box.width / 2,
+					y: box.y + box.height / 2,
+					data: { items: [], files: [scene], dragOperationsMask: 1 }
+				});
+			}
+		} finally {
+			await client.detach();
+		}
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).not.toBeNull();
+		const paint = await canvasPaint(page);
+		if (!paint.darkBox || !paint.pageBox) throw new Error('The imported scene has no painted bounds');
+		const shape = paint.darkBox;
+		expect(Math.abs(shape.width - rectangle.width)).toBeLessThanOrEqual(6);
+		expect(Math.abs(shape.height - rectangle.height)).toBeLessThanOrEqual(6);
+		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await page.mouse.click(paint.pageBox.x + shape.minX + shape.width / 2, paint.pageBox.y + shape.minY + 1);
+		await page.keyboard.press('Delete');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toBeNull();
+		await page.keyboard.press('Control+z');
+		await expect.poll(async () => (await canvasPaint(page)).darkBox).toEqual(shape);
+		expectAllowedHosts(traffic, 'opening a drawing from disk');
+	});
+
+	test('copying a selected whiteboard shape into another tab keeps it editable', async ({ app, context }) => {
+		const traffic = await guardHosts(context);
+		const source = await app('/board');
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await source.evaluate(() => navigator.clipboard.writeText('Whiteboard copy pending'));
+		const upper = await paintRectangle(source);
+		if (!upper.darkBox || !upper.pageBox) throw new Error('The upper rectangle was not painted');
+		const upperBounds = upper.darkBox;
+		await paintRectangle(source, { x: 295, y: 480 }, { width: 95, height: 65 });
+		await expect
+			.poll(async () => (await canvasPaint(source)).darkBox?.maxY ?? -1)
+			.toBeGreaterThan(upperBounds.maxY);
+		const originalBounds = (await canvasPaint(source)).darkBox;
+		await source.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await source.mouse.click(upper.pageBox.x + 440, upper.pageBox.y + 300);
+		await source.keyboard.press('Control+c');
+		const readText = () => source.evaluate(() => navigator.clipboard.readText());
+		await expect.poll(readText).toContain('excalidraw/clipboard');
+		const copied = JSON.parse(await readText());
+		expect(copied.type).toBe('excalidraw/clipboard');
+		expect(copied.elements).toEqual([expect.objectContaining({ type: 'rectangle', width: 180, height: 120 })]);
+
+		const reader = await context.newPage();
+		await stubNextAuthSession(reader);
+		await reader.goto(APP_ORIGIN + '/board', { waitUntil: 'domcontentloaded' });
+		const canvas = reader.locator('.excalidraw__canvas.interactive');
+		await expect(canvas).toBeVisible();
+		expect((await canvasPaint(reader)).darkBox).toBeNull();
+		await canvas.click({ position: { x: 420, y: 335 } });
+		await reader.keyboard.press('Control+v');
+		await expect.poll(async () => (await canvasPaint(reader)).darkBox).not.toBeNull();
+		const pasted = (await canvasPaint(reader)).darkBox;
+		if (!pasted) throw new Error('The destination board has no painted shape');
+		expect(Math.abs(pasted.width - upperBounds.width)).toBeLessThanOrEqual(3);
+		expect(Math.abs(pasted.height - upperBounds.height)).toBeLessThanOrEqual(3);
+		await reader.keyboard.press('Delete');
+		await expect.poll(async () => (await canvasPaint(reader)).darkBox).toBeNull();
+		expect((await canvasPaint(source)).darkBox).toEqual(originalBounds);
+		expectAllowedHosts(traffic, 'copying a drawing between board tabs');
+	});
+
+	test('duplicating a whiteboard rectangle leaves the original in place when the copy is moved and deleted', async ({
+		app,
+		context
+	}) => {
+		const traffic = await guardHosts(context);
+		const page = await app('/board');
+
+		const initial = await paintRectangle(page);
+		const pageBox = initial.pageBox;
+		const initialBox = initial.darkBox;
+		const initialDark = initial.dark;
+		if (!pageBox || !initialBox) throw new Error('rectangle absent');
+
+		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await page.mouse.click(pageBox.x + 440, pageBox.y + 300);
+
+		await page.keyboard.press('Control+d');
+
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxX ?? -1).toBeGreaterThan(initialBox.maxX);
+		const duplicateBox = (await canvasPaint(page)).darkBox;
+		if (!duplicateBox) throw new Error('The duplicated rectangle was not painted');
+		expect(duplicateBox.minX).toBe(initialBox.minX);
+		expect(duplicateBox.minY).toBe(initialBox.minY);
+
+		await page.keyboard.press('Shift+ArrowRight');
+
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxX ?? -1).toBeGreaterThan(duplicateBox.maxX);
+		expect((await canvasPaint(page)).darkBox).toMatchObject({
+			minX: initialBox.minX,
+			minY: initialBox.minY,
+			maxY: duplicateBox.maxY
+		});
+
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await page.evaluate(() => navigator.clipboard.writeText('Whiteboard duplicate pending'));
+		await page.keyboard.press('Control+c');
+		const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+		await expect.poll(clipboard).toContain('excalidraw/clipboard');
+		const copied = JSON.parse(await clipboard());
+		expect(copied.elements).toEqual([expect.objectContaining({ type: 'rectangle', width: 180, height: 120 })]);
+		await page.keyboard.press('Delete');
+
+		await expect
+			.poll(async () => {
+				const final = await canvasPaint(page);
+				return { darkBox: final.darkBox, dark: final.dark };
+			})
+			.toStrictEqual({ darkBox: initialBox, dark: initialDark });
+		expectAllowedHosts(traffic, 'duplicating and editing a drawing');
 	});
 });

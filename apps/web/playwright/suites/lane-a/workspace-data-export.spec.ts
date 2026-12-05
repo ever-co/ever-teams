@@ -443,6 +443,32 @@ test.describe('lane-a · the workspace data export: who is offered it and what r
 
 	// ------------------------------------------------- 3. success: a real archive this spec wrote
 
+	test('retrying a damaged workspace export downloads one complete archive', async ({ page, fixture }) => {
+		const archive = oneStoredFileZip();
+		const requests = recordExportRequests(page);
+		const downloads = recordDownloads(page);
+		await stubExportAnswer(page, archive.subarray(0, Math.floor(archive.length / 2)));
+		await signInAndVisit(page, fixture, SETTINGS_WORKSPACE_PATH, { scenario: OWNER_AND_PERMISSION });
+		await expect(exportButton(page)).toBeVisible();
+		const exportDay = new Date('2027-02-15T12:00:00Z');
+		await page.clock.setFixedTime(exportDay);
+		await exportButton(page).click();
+		await expect(text(page, EXPORT_FAILED)).toBeVisible();
+		expect(downloads).toEqual([]);
+		const expectedUrl = MOCK_API_ORIGIN + EXPORT_PATH + '?organizationId=' + fixture.ids.organizationA;
+		expect(requests).toEqual([expectedUrl]);
+		await stubExportAnswer(page, archive);
+		const [download] = await Promise.all([page.waitForEvent('download'), retryButtons(page).click()]);
+		const stream = await download.createReadStream();
+		if (!stream) throw new Error('The downloaded archive could not be read');
+		const chunks: Buffer[] = [];
+		for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+		expect(Buffer.concat(chunks)).toEqual(archive);
+		await expect(text(page, EXPORT_DONE)).toBeVisible();
+		expect(downloads.map((file) => file.fileName)).toEqual([expectedExportFileName(exportDay)]);
+		expect(requests).toEqual([expectedUrl, expectedUrl]);
+	});
+
 	test('3 · a whole archive: one download under the workspace-and-day name, and the success toast', async ({
 		page,
 		fixture,
@@ -717,6 +743,76 @@ test.describe('lane-a · the workspace data export: who is offered it and what r
 			ariaBusy: await exportButton(page).getAttribute('aria-busy'),
 			consoleErrors: shield.consoleErrors()
 		});
+	});
+
+	test('the owner can leave workspace settings and return while the same export is running', async ({
+		page,
+		fixture,
+		mock,
+		shield
+	}) => {
+		const archive = oneStoredFileZip();
+		let release: () => void = () => undefined;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === EXPORT_PATH,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				await route.fetch();
+				await held;
+				return route.fulfill({
+					status: 200,
+					headers: { ...CORS_HEADERS, 'content-type': 'application/zip' },
+					body: archive
+				});
+			}
+		);
+		const requests = recordExportRequests(page);
+		const downloads = recordDownloads(page);
+		await signInAndVisit(page, fixture, SETTINGS_WORKSPACE_PATH, { scenario: OWNER_AND_PERMISSION });
+		const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+		const nav = page.getByRole('navigation', { name: 'Settings', exact: true });
+		try {
+			await exportButton(page).click();
+			await expect(exportButton(page)).toHaveText(EXPORTING);
+			await expect.poll(async () => (await mock.calls(EXPORT_PATH)).length).toBe(1);
+
+			await nav.locator('a[href$="/settings/personal/preferences"]').click();
+			await expect(page).toHaveURL(/\/settings\/personal\/preferences\/?$/);
+			await expect(exportButton(page)).toHaveCount(0);
+			await expect(page.getByRole('button', { name: 'Time zone', exact: true })).toBeVisible();
+			expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+			await nav.locator('a[href$="/settings/workspace"]').click();
+			await expect(page).toHaveURL(/\/settings\/workspace\/?$/);
+			await expect(exportButton(page)).toHaveText(EXPORTING);
+			await expect(exportButton(page)).toBeDisabled();
+			await expect(exportButton(page)).toHaveAttribute('aria-busy', 'true');
+			expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+			expect(requests).toHaveLength(1);
+			expect(downloads).toHaveLength(0);
+
+			const downloadEvent = page.waitForEvent('download');
+			release();
+			const download = await downloadEvent;
+			const stream = await download.createReadStream();
+			if (!stream) throw new Error('The downloaded workspace archive could not be opened');
+			const chunks: Buffer[] = [];
+			for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+			expect(Buffer.concat(chunks)).toEqual(archive);
+			await expect(text(page, EXPORT_DONE)).toBeVisible();
+			await expect(exportButton(page)).toHaveText(EXPORT_ACTION);
+			await expect(exportButton(page)).toBeEnabled();
+			expect(downloads.map((file) => file.fileName)).toEqual([expectedExportFileName(new Date())]);
+			expect(await exportCallShapes(await mock.calls(EXPORT_PATH))).toEqual([
+				['GET', EXPORT_PATH, `organizationId=${fixture.ids.organizationA}`, 200]
+			]);
+			expect(requests).toHaveLength(1);
+			expect(shield.pageErrors()).toEqual([]);
+		} finally {
+			release();
+		}
 	});
 
 	// ------------------------------------------------- 7. the delete-organization dialog

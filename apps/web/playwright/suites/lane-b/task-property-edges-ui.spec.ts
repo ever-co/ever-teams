@@ -1101,6 +1101,52 @@ test('the same refusal on sizes and on issue types, each with its own title', as
 	}
 });
 
+test('changing a priority hue with the keyboard', async ({ page, fixture }) => {
+	const rows = listFixture(fixture, 'priority');
+	const api = await serveAndOpen(page, fixture, 'priority', rows);
+	const high = rows[1];
+	const neighbor = rows[0];
+	await openEditorOf(page, high.id, 'priority');
+	const before = await hexFieldOf(page, 'priority').inputValue();
+	await customColorOf(page, 'priority').click({ timeout: 15_000 });
+	await expect(page.locator('.react-colorful')).toHaveCount(1, { timeout: 20_000 });
+	const hue = page.getByRole('slider', { name: 'Hue' });
+	const neighborGlyph = await rowIconOf(page, neighbor.id).getAttribute('style');
+	await hue.press('ArrowRight');
+	await expect(hexFieldOf(page, 'priority')).not.toHaveValue(before, { timeout: 15_000 });
+	const after = await hexFieldOf(page, 'priority').inputValue();
+	expect(after).toMatch(/^#[0-9A-Fa-f]{6}$/);
+	await page.keyboard.press('Escape');
+	await expect(page.locator('.react-colorful')).toHaveCount(0, { timeout: 15_000 });
+	await expect(editorOf(page, 'priority')).toHaveCount(1);
+	await saveButtonOf(page, 'priority').click({ timeout: 15_000 });
+	await expect.poll(() => api.writesOf('PUT').length, { timeout: 30_000 }).toBe(1);
+	const put = api.writesOf('PUT')[0];
+	expect(put.path).toBe(`/api/task-priorities/${high.id}`);
+	expect(put.body).toEqual({
+		name: high.name,
+		color: after,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+	await expect
+		.poll(async () => rowIconOf(page, high.id).getAttribute('style'), { timeout: 30_000 })
+		.toContain(glyphStyle(after));
+	const highGlyph = await rowIconOf(page, high.id).getAttribute('style');
+	const beforeReload = api.calls.length;
+	await page.reload();
+	await expect.poll(() => api.calls.slice(beforeReload).some((call) => call.method === 'GET')).toBe(true);
+	await expect
+		.poll(async () => (await rowIconOf(page, high.id).getAttribute('style')) ?? '', { timeout: 30_000 })
+		.toBe(highGlyph);
+	await expect
+		.poll(async () => rowIconOf(page, neighbor.id).getAttribute('style'), { timeout: 30_000 })
+		.toBe(neighborGlyph);
+	await openEditorOf(page, high.id, 'priority');
+	await expect(hexFieldOf(page, 'priority')).toHaveValue(after);
+	expect(api.writesOf('PUT')).toHaveLength(1);
+});
+
 test('the custom colour: the entry, its picker, a hex accepted, and the save that carries it', async ({
 	page,
 	fixture,
@@ -1301,4 +1347,64 @@ test('a held write: the row and the editor while the call is unanswered, then an
 
 	report('console', consoleFindings(shield));
 	expect(consoleFindings(shield)).toEqual([]);
+});
+
+test('choosing a priority icon by its search keyword keeps the glyph after reload', async ({ page, fixture }) => {
+	const rows = listFixture(fixture, 'priority');
+	const [sibling, target] = rows;
+	const api = await serveAndOpen(page, fixture, 'priority', rows);
+	await openEditorOf(page, target.id, 'priority');
+	const editor = editorOf(page, 'priority');
+	await editor.getByRole('button', { name: 'Choose an icon', exact: true }).click();
+	await page.getByRole('searchbox', { name: 'Search icons', exact: true }).fill('defect');
+	const bug = page.getByRole('button', { name: 'bug', exact: true });
+	await expect(bug).toHaveAttribute('aria-pressed', 'false');
+	await bug.click();
+	const chosen = editor.getByRole('button', { name: 'Icon: bug. Change it', exact: true });
+	await expect(chosen).toBeVisible();
+	const [updated] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'PUT' &&
+				resp.url() === MOCK_API_ORIGIN + '/api/task-priorities/' + target.id
+		),
+		saveButtonOf(page, 'priority').click()
+	]);
+	const look = { name: target.name, color: target.color, icon: 'hugeicons:bug' };
+	expect(updated.request().postDataJSON()).toEqual({
+		...look,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+	expect(updated.status()).toBe(200);
+	expect(await updated.json()).toMatchObject({ id: target.id, ...look });
+	await expect(editor).toHaveCount(0);
+	const [read] = await Promise.all([
+		page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === BOOTSTRAP_ROUTE &&
+						url.searchParams.get('organizationTeamId') === fixture.ids.teamA
+					);
+				})
+			),
+		page.reload()
+	]);
+	const fresh = await read.response();
+	expect(fresh?.status()).toBe(200);
+	const { items } = (await fresh!.json()).taskPriorities;
+	expect(items).toContainEqual(expect.objectContaining({ id: target.id, ...look }));
+	expect(items).toContainEqual(sibling);
+	await openEditorOf(page, target.id, 'priority');
+	await expect(chosen).toBeVisible();
+	await chosen.click();
+	await expect(bug).toHaveAttribute('aria-pressed', 'true');
+	expect(api.writes()).toHaveLength(1);
 });

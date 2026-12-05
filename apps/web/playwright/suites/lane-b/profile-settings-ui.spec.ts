@@ -1,4 +1,4 @@
-// cspell:ignore maxlength profilesettings WRONGCOD
+// cspell:ignore maxlength profilesettings WRONGCOD filechooser
 /**
  * Settings › Personal › Profile (`/settings/personal`) on lane-b: what the page shows, and what every control on it
  * actually asks the API for — including every way it can be refused.
@@ -682,6 +682,12 @@ const serve = async (page: Page, fixture: BootstrapFixture, options: ServeOption
 			return answer(201, { notified: outcome.notified ?? 2 });
 		}
 		if (path === `/api/employee/${employeeId}` && method === 'PUT') {
+			if (Object.hasOwn(body, 'billRateValue')) {
+				store.user = {
+					...store.user,
+					employee: { ...(store.user.employee as Record<string, unknown>), billRateValue: body.billRateValue }
+				};
+			}
 			// `rateSaveAnswerSchema` is `{repricedTimeLogs?}` (`rates.schema.ts`).
 			return answer(200, { repricedTimeLogs: 3 });
 		}
@@ -1024,6 +1030,110 @@ test('the first name: saved, left unchanged, refused empty, refused 400, refused
 	]);
 	// And the saved value from the accepted half of this test is still what the page shows after all that.
 	expect(String(harness.user().firstName)).toBe('Refactored');
+});
+
+test.describe('phone settings index first-name change', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+	test('a member can change a profile name through the phone settings index', async ({ app, fixture }) => {
+		const page = await app('/settings');
+		const harness = await serve(page, fixture, {});
+		await page.reload({ waitUntil: 'domcontentloaded' });
+
+		const savedFirstName = 'Mobile Saved';
+
+		const accountNav = page.getByRole('navigation', { name: message('settings.groups.account'), exact: true });
+		const profileLink = accountNav.locator('a[href="/settings/personal"]');
+
+		await expect(accountNav).toBeVisible();
+		await expect(profileLink).toHaveAttribute('href', '/settings/personal', { timeout: 15_000 });
+
+		await profileLink.tap({ timeout: 15_000 });
+
+		const editFirstName = page.getByRole('button', {
+			name: editFieldLabel('settings.profile.FIRST_NAME'),
+			exact: true
+		});
+		const firstName = page.getByLabel(message('settings.profile.FIRST_NAME'), { exact: true });
+
+		await expect(editFirstName).toBeVisible({ timeout: 20_000 });
+		await editFirstName.tap({ timeout: 15_000 });
+		await expect(firstName).toBeVisible();
+
+		await firstName.fill(savedFirstName);
+		await page.getByRole('button', { name: message('common.SAVE'), exact: true }).tap({ timeout: 15_000 });
+
+		const userId = String(harness.user().id);
+		const userPath = `/api/user/${userId}`;
+
+		await expect.poll(() => harness.writes().length, { timeout: 20_000 }).toBe(1);
+		expect(harness.writes()).toEqual([`PUT ${userPath}`]);
+		expect(harness.bodyOf('PUT', userPath)).toMatchObject({
+			id: userId,
+			firstName: savedFirstName
+		});
+
+		await expect(editFirstName).toBeVisible({ timeout: 20_000 });
+
+		await page.goBack();
+		await expect(accountNav).toBeVisible({ timeout: 20_000 });
+		await expect(profileLink).toHaveAttribute('href', '/settings/personal');
+
+		await profileLink.tap({ timeout: 15_000 });
+
+		const general = section(page, 'general');
+		await expect(general.getByText(savedFirstName, { exact: true })).toBeVisible({ timeout: 20_000 });
+
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const freshRead = page.waitForRequest(
+			(request) =>
+				reloaded &&
+				request.frame() === page.mainFrame() &&
+				request.method() === 'GET' &&
+				request.url().split('?')[0] === MOCK_ORIGIN + '/api/user/me'
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const answer = await (await freshRead).response();
+		expect(answer?.status()).toBe(200);
+		expect(await answer?.json()).toMatchObject({ id: userId, firstName: savedFirstName });
+
+		await expect(general.getByText(savedFirstName, { exact: true })).toBeVisible({ timeout: 20_000 });
+		expect(harness.writes()).toEqual([`PUT ${userPath}`]);
+	});
+});
+
+test('clearing an optional last name persists after reload and keeps the first name', async ({
+	app,
+	fixture,
+	shield
+}) => {
+	const user = { ...(await mockUser()), firstName: 'Alex', lastName: 'Rivera' };
+	const page = await app(PAGE_PATH);
+	const harness = await serve(page, fixture, { user });
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	const editLastName = page.getByRole('button', { name: editFieldLabel('settings.profile.LAST_NAME'), exact: true });
+	const lastName = page.getByLabel(message('settings.profile.LAST_NAME'), { exact: true });
+	await editLastName.click();
+	await expect(lastName).toHaveValue(user.lastName);
+	await lastName.fill('');
+	await page.getByRole('button', { name: message('common.SAVE'), exact: true }).click();
+	await expect(editLastName).toBeVisible();
+
+	const userId = String(harness.user().id);
+	const path = `/api/user/${userId}`;
+	await expect.poll(() => harness.writes()).toEqual([`PUT ${path}`]);
+	expect(harness.bodyOf('PUT', path)).toMatchObject({ id: userId, lastName: '' });
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(section(page, 'general').getByText(user.firstName, { exact: true })).toBeVisible();
+	await editLastName.click();
+	await expect(lastName).toHaveValue('');
+	expect(harness.writes()).toEqual([`PUT ${path}`]);
+	expectOnlyArmedErrors(shield.consoleErrors(), []);
 });
 
 /**
@@ -1519,6 +1629,85 @@ test('the rate a person may only ask about: the request form, the body it sends,
 /**
  * 11. A rate change request the server cannot take, and one it takes with no admin to notify.
  */
+test('correcting a refused rate request keeps the reason and sends the revised amount', async ({
+	app,
+	fixture,
+	shield
+}) => {
+	const page = await app(PAGE_PATH);
+	const reason = 'More hours this quarter';
+
+	const options: ServeOptions = {
+		rateChangeAnswer: {
+			status: 404,
+			message: 'no rate change requests here'
+		}
+	};
+
+	const harness = await serve(page, fixture, options);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	await page
+		.getByRole('button', { name: message('rates.REQUEST_CHANGE_ACTION'), exact: true })
+		.click({ timeout: 15_000 });
+
+	const form = page.getByRole('form', { name: message('rates.REQUEST_CHANGE') });
+	await expect(form).toBeVisible();
+
+	const rateChangePostCalls = () =>
+		harness.calls.filter((call) => call.method === 'POST' && call.path === '/api/employee/rate-change-request');
+
+	await form.getByLabel(message('rates.REQUESTED_RATE'), { exact: true }).fill('55');
+	await form.getByLabel(message('rates.REQUEST_REASON'), { exact: true }).fill(reason);
+	await form.getByRole('button', { name: message('rates.REQUEST_SEND'), exact: true }).click({ timeout: 15_000 });
+
+	await expect.poll(async () => rateChangePostCalls().length, { timeout: 25_000 }).toBe(1);
+	await expect(alertsIn(page, 'rate')).toHaveText(message('rates.REQUEST_UNAVAILABLE'));
+
+	const expected = {
+		billRateCurrency: 'USD',
+		billRateValue: 55,
+		reason,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	};
+	expect(harness.bodyOf('POST', '/api/employee/rate-change-request')).toEqual(expected);
+
+	await form.getByLabel(message('rates.REQUESTED_RATE'), { exact: true }).fill('');
+	await form.getByRole('button', { name: message('rates.REQUEST_SEND'), exact: true }).click({ timeout: 15_000 });
+
+	await expect(alertsIn(page, 'rate')).toHaveText(message('rates.REQUESTED_RATE_REQUIRED'));
+	expect(rateChangePostCalls()).toHaveLength(1);
+
+	await expect(form.getByLabel(message('rates.REQUEST_REASON'), { exact: true })).toHaveValue(reason);
+
+	options.rateChangeAnswer = {
+		status: 201,
+		notified: 2
+	};
+
+	await form.getByLabel(message('rates.REQUESTED_RATE'), { exact: true }).fill('58');
+	await form.getByRole('button', { name: message('rates.REQUEST_SEND'), exact: true }).click({ timeout: 15_000 });
+
+	await expect.poll(async () => rateChangePostCalls().length, { timeout: 25_000 }).toBe(2);
+
+	await expect(section(page, 'rate').locator('[role="status"]')).toContainText(message('rates.REQUEST_SENT'));
+	await expect(
+		section(page, 'rate').getByRole('button', { name: message('common.CLOSE'), exact: true })
+	).toBeVisible();
+
+	expect(harness.lastBodyOf('POST', '/api/employee/rate-change-request')).toEqual({ ...expected, billRateValue: 58 });
+	expect(harness.writes()).toEqual([
+		'POST /api/employee/rate-change-request',
+		'POST /api/employee/rate-change-request'
+	]);
+
+	expectOnlyArmedErrors(shield.consoleErrors(), [
+		armedHttpError('POST', 'employee/rate-change-request', 404),
+		armedMutationFailure('no rate change requests here')
+	]);
+});
+
 test('a rate change request refused: no route on this server, and no admin to notify', async ({
 	fixture,
 	app,
@@ -1562,6 +1751,71 @@ test('a rate change request refused: no route on this server, and no admin to no
 /**
  * 12. A role that may change its own rate: what the read view shows, and the PUT the editor sends.
  */
+test('saving an explicit zero billing rate marks it unset and keeps the pay rate and weekly limit', async ({
+	app,
+	fixture
+}) => {
+	const user = await mockUser();
+	const served = {
+		...user,
+		employee: {
+			...(user.employee as Record<string, unknown>),
+			id: fixture.ids.employee,
+			billRateValue: 40,
+			billRateCurrency: 'USD',
+			reWeeklyLimit: 38
+		}
+	};
+	const page = await app(PAGE_PATH, { scenario: { extraPermissions: ['CHANGE_OWN_RATES'] } });
+	const api = await serve(page, fixture, {
+		user: served,
+		employeePayRate: { payRateValue: 20, payRateCurrency: 'USD' }
+	});
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const edit = section(page, 'rate').getByRole('button', { name: message('rates.EDIT_RATE'), exact: true });
+	const bill = page.getByLabel(message('rates.BILLING_RATE'), { exact: true });
+	await edit.click();
+	await expect(bill).toHaveValue('40');
+	await bill.fill('0');
+	const save = page.getByRole('button', { name: message('common.SAVE'), exact: true });
+	const [updated] = await Promise.all([
+		page.waitForResponse(
+			(r) => r.request().method() === 'PUT' && r.url() === MOCK_ORIGIN + '/api/employee/' + fixture.ids.employee
+		),
+		save.click()
+	]);
+	expect(updated.ok()).toBe(true);
+	expect(updated.request().postDataJSON()).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		billRateValue: 0
+	});
+	await expect(bill).toBeHidden();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					new URL(req.url()).origin + new URL(req.url()).pathname === MOCK_ORIGIN + '/api/user/me'
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await fresh).response();
+	expect(response?.ok()).toBe(true);
+	expect(await response?.json()).toMatchObject({
+		id: fixture.ids.user,
+		employee: { id: fixture.ids.employee, billRateValue: 0, billRateCurrency: 'USD', reWeeklyLimit: 38 }
+	});
+	await expect(section(page, 'rate').getByText(message('rates.NOT_SET'), { exact: true })).toBeVisible();
+	await edit.click();
+	await expect(bill).toHaveValue('');
+	await expect(page.getByLabel(message('rates.PAY_RATE'), { exact: true })).toHaveValue('20');
+	await expect(page.getByLabel(message('rates.WEEKLY_LIMIT'), { exact: true })).toHaveValue('38');
+	expect(api.writes()).toEqual(['PUT /api/employee/' + fixture.ids.employee]);
+});
+
 test('a role that may change its own rate: the editor it is offered and the PUT its save sends', async ({
 	app,
 	fixture,
@@ -2273,5 +2527,239 @@ test('deleting the account and its data: the preview, its planHash, a 409 that c
 		armedHttpError('GET', 'account-deletion/me', 500),
 		armedMutationFailure('the plan changed since this was loaded'),
 		JWT_DECODE_FAILURE
+	]);
+});
+
+test('requesting a rate in another currency keeps the employee’s current billing rate', async ({ app, fixture }) => {
+	const user = await mockUser();
+	const employee = {
+		...(user.employee as Record<string, unknown>),
+		id: fixture.ids.employee,
+		billRateValue: 40,
+		billRateCurrency: 'USD'
+	};
+	const page = await app(PAGE_PATH, { scenario: { manager: false } });
+	const api = await serve(page, fixture, { user: { ...user, employee } });
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const rates = section(page, 'rate');
+	const currentRate = fill('rates.PER_HOUR', { amount: await amountText(page, 'USD', 40) });
+	await expect(rates.getByText(currentRate, { exact: true })).toBeVisible();
+	await rates.getByRole('button', { name: message('rates.REQUEST_CHANGE_ACTION'), exact: true }).click();
+	const form = rates.getByRole('form', { name: message('rates.REQUEST_CHANGE') });
+	const currency = form.getByLabel(message('rates.CURRENCY'), { exact: true });
+	await expect(currency).toHaveValue('USD');
+	await form.getByLabel(message('rates.REQUESTED_RATE'), { exact: true }).fill('55');
+	await currency.selectOption('EUR');
+	await form.getByLabel(message('rates.REQUEST_REASON'), { exact: true }).fill('  More hours this quarter  ');
+	const [response] = await Promise.all([
+		page.waitForResponse(
+			(r) => r.url() === MOCK_ORIGIN + '/api/employee/rate-change-request' && r.request().method() === 'POST'
+		),
+		form.getByRole('button', { name: message('rates.REQUEST_SEND'), exact: true }).click()
+	]);
+	expect(response.status()).toBe(201);
+	expect(response.request().postDataJSON()).toEqual({
+		billRateCurrency: 'EUR',
+		billRateValue: 55,
+		reason: 'More hours this quarter',
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	});
+	await expect(rates.getByRole('status')).toContainText(message('rates.REQUEST_SENT'));
+	await rates.getByRole('button', { name: message('common.CLOSE'), exact: true }).click();
+	await expect(rates.getByText(currentRate, { exact: true })).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					new URL(req.url()).origin + new URL(req.url()).pathname === MOCK_ORIGIN + '/api/user/me'
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	expect(await read?.json()).toMatchObject({
+		id: fixture.ids.user,
+		employee: { id: fixture.ids.employee, billRateCurrency: 'USD', billRateValue: 40 }
+	});
+	await expect(rates.getByText(currentRate, { exact: true })).toBeVisible();
+	expect(api.writes()).toEqual(['POST /api/employee/rate-change-request']);
+});
+
+test('retrying the same profile photo after its account update was refused saves the second upload', async ({
+	app,
+	fixture
+}) => {
+	const page = await app(PAGE_PATH);
+	const me = await mockUser();
+	const accountPath = '/api/user/' + me.id;
+	const uploadPath = '/api/image-assets/upload/' + AVATAR_FOLDER;
+	const firstAsset = {
+		id: '2f4dcc97-2222-4bbb-8ccc-000000000301',
+		name: 'profile-photo.png',
+		url: '/api/image-assets/profile-photo.png'
+	};
+	const secondAsset = { ...firstAsset, id: '2f4dcc97-2222-4bbb-8ccc-000000000302' };
+	let refuse = true;
+	const options: ServeOptions = {
+		user: { ...me, imageId: null, imageUrl: null },
+		imageAsset: firstAsset,
+		arm: (method, path) =>
+			method === 'PUT' && path === accountPath && refuse
+				? { status: 500, message: 'Profile update temporarily unavailable' }
+				: null
+	};
+	const harness = await serve(page, fixture, options);
+	const reloadUser = async () => {
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(request) =>
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						request.url().split('?')[0] === MOCK_API_ORIGIN + '/api/user/me'
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.status()).toBe(200);
+		return response!.json();
+	};
+	expect(await reloadUser()).toMatchObject({ id: me.id, imageId: null });
+	const general = section(page, 'general');
+	const upload = general.getByRole('button', { name: message('settings.profile.PHOTO_UPLOAD'), exact: true });
+	const hint = await photoHint(page);
+	const file = firstPng();
+	const pickPhoto = async () => {
+		const [chooser] = await Promise.all([page.waitForEvent('filechooser'), upload.click()]);
+		const [asset, account] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + uploadPath
+			),
+			page.waitForResponse(
+				(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + accountPath
+			),
+			chooser.setFiles(file)
+		]);
+		expect(asset.status()).toBe(201);
+		const uploaded = await asset.json();
+		expect(account.request().postDataJSON()).toEqual({
+			id: me.id,
+			imageId: uploaded.id,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		return { uploaded, account };
+	};
+	const first = await pickPhoto();
+	expect(first.uploaded.id).toBe(firstAsset.id);
+	expect(first.account.status()).toBe(500);
+	await expect(hint).toHaveText(
+		fill('settings.profile.PHOTO_UPLOAD_FAILED', { reason: message('toasts.REASONS.SERVER') })
+	);
+	await expect(upload).toBeEnabled();
+	expect(harness.user()).toMatchObject({ id: me.id, imageId: null });
+	await expect(page.locator('#general input[type="file"]')).toHaveValue('');
+
+	refuse = false;
+	options.imageAsset = secondAsset;
+	const second = await pickPhoto();
+	expect(second.uploaded.id).toBe(secondAsset.id);
+	expect(second.account.status()).toBe(200);
+	expect(await second.account.json()).toMatchObject({ id: me.id, imageId: secondAsset.id });
+	await expect(hint).toHaveText(
+		fill('settings.profile.PHOTO_HINT', { max: '5' }) + ' ' + message('settings.profile.PHOTO_SAVED')
+	);
+	expect(await reloadUser()).toMatchObject({ id: me.id, imageId: secondAsset.id });
+	await expect(
+		general.getByRole('button', { name: message('settings.profile.PHOTO_REPLACE'), exact: true })
+	).toBeVisible();
+	await expect(
+		general.getByRole('button', { name: message('settings.profile.PHOTO_REMOVE'), exact: true })
+	).toBeVisible();
+	expect(harness.writes()).toEqual([
+		'POST ' + uploadPath,
+		'PUT ' + accountPath,
+		'POST ' + uploadPath,
+		'PUT ' + accountPath
+	]);
+});
+
+test('signing out the other devices after an older session refuses individual sign-out keeps this device', async ({
+	app,
+	fixture
+}) => {
+	const page = await app(PAGE_PATH);
+	const seed = sessionsSeed();
+	const older = seed.find((session) => !session.current)!;
+	const here = seed.find((session) => session.current)!;
+	const path = '/api/auth/sessions';
+	const single = path + '/' + older.id;
+	const all = path + '/sign-out-others';
+	const refusal = { status: 409, message: 'This session predates individual sign-out.', code: 'SESSION_UNNAMED' };
+	const harness = await serve(page, fixture, {
+		sessions: seed,
+		arm: (method, url) => (method === 'DELETE' && url === single ? refusal : null)
+	});
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const sessions = section(page, 'sessions');
+	const oldButton = sessions.getByRole('button', { name: await sessionRowLabel(page, older), exact: true });
+	const [refused] = await Promise.all([
+		page.waitForResponse((resp) => resp.url() === MOCK_API_ORIGIN + single && resp.request().method() === 'DELETE'),
+		oldButton.click()
+	]);
+	expect(refused.status()).toBe(409);
+	expect(await refused.json()).toMatchObject({ code: refusal.code });
+	await expect(
+		page.locator('[data-sonner-toast]').filter({ hasText: message('settings.sessions.SIGN_OUT_UNNAMED') })
+	).toBeVisible();
+	await expect(oldButton).toBeVisible();
+	await sessions.getByRole('button', { name: message('settings.sessions.SIGN_OUT_OTHERS'), exact: true }).click();
+	const prompt = dialog(page);
+	const proof = 'ProbePass1!';
+	await prompt.getByLabel(message('settings.sessions.PASSWORD_LABEL'), { exact: true }).fill(proof);
+	const [revoked] = await Promise.all([
+		page.waitForResponse((resp) => resp.url() === MOCK_API_ORIGIN + all && resp.request().method() === 'POST'),
+		prompt
+			.getByRole('button', { name: countText('settings.sessions.SIGN_OUT_OTHERS_CONFIRM', 2), exact: true })
+			.click()
+	]);
+	expect(revoked.request().postDataJSON()).toEqual({
+		password: proof,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+	expect(revoked.status()).toBe(200);
+	expect(await revoked.json()).toEqual({ signedOut: 2 });
+	await expect(sessions).toContainText(message('settings.sessions.ONLY_THIS_DEVICE'));
+	const [read] = await Promise.all([
+		page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url().split('?')[0] === MOCK_API_ORIGIN + path
+				)
+			),
+		page.reload({ waitUntil: 'domcontentloaded' })
+	]);
+	const fresh = await read.response();
+	expect(fresh?.status()).toBe(200);
+	expect(await fresh!.json()).toEqual([here]);
+	await expect(sessions).toContainText(message('settings.sessions.ONLY_THIS_DEVICE'));
+	await expect(oldButton).toHaveCount(0);
+	expect(
+		harness.calls
+			.filter((call) => call.method === 'DELETE' || call.path === all)
+			.map((call) => [call.method, call.path])
+	).toEqual([
+		['DELETE', single],
+		['POST', all]
 	]);
 });

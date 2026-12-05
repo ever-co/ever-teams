@@ -123,10 +123,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   a half-written save the mock cannot imitate faithfully); the two-write fallback `isSaveAtOnceMissing`
  *   (`use-invoice-mutations.ts:547-557`), whose body pair is already pinned by
  *   `use-invoice-mutations.test.tsx:1543-1584`; "Take the time again"; the shared-link and schedule surfaces; and
- *   everything `invoice-access-ui.spec.ts` pins about who gets in. `invoices.send.NOT_MARKED`,
- *   `invoices.delete.CHANGED_MEANWHILE` and `invoices.replace.NOT_REBUILDABLE` are armed-but-unused copy: the first
- *   needs the e-mail to succeed while the status write fails (this file arms refusals per route, so it would arm both),
- *   the other two are guarded before the request is sent.
+ *   everything `invoice-access-ui.spec.ts` pins about who gets in. The replacement flow guards
+ *   `invoices.replace.NOT_REBUILDABLE` before the request is sent.
  */
 
 const MOCK_API_ORIGIN = new URL(MOCK_ORIGIN).origin;
@@ -982,6 +980,63 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 
 	// ------------------------------------------------------------------- 6 · marking an invoice paid, then back to unpaid
 
+	test('resending a paid invoice to a corrected address preserves its paid balance', async ({ page, fixture }) => {
+		const invoice = servedInvoice({ status: 'FULLY_PAID', alreadyPaid: TOTAL, amountDue: 0 });
+		const store = await serveInvoices(page, { invoice });
+		const correctedEmail = 'billing-copy@example.test';
+		const emailPath = '/invoices/email/' + encodeURIComponent(correctedEmail);
+		await signInAndVisit(page, fixture, INVOICES_PATH + '/' + INVOICE_ID, { scenario: FULL_SET });
+		await expect(standingBadge(page)).toHaveText(T.status.FULLY_PAID);
+		await openMenu(page);
+		await menuItem(page, T.actions.SEND_AGAIN).click();
+		const dialog = openDialog(page);
+		await expect(dialog.getByRole('listitem')).toHaveText([T.send.ATTACHED]);
+		const recipient = fieldInput(page, T.send.RECIPIENT);
+		await expect(recipient).toHaveValue(CLIENT_EMAIL);
+		await recipient.fill(correctedEmail);
+		const beforeConfirm = store.calls.length;
+		await dialog.getByRole('button', { name: T.send.CONFIRM, exact: true }).click();
+		await expect(dialog).toHaveCount(0);
+		await expect(
+			page
+				.getByText(filled(T.send.SENT, { number: String(SERVED_NUMBER), email: correctedEmail }), {
+					exact: true
+				})
+				.first()
+		).toBeVisible();
+		const sinceConfirm = store.calls.slice(beforeConfirm);
+		expect(sinceConfirm[0]).toMatchObject({ method: 'GET', path: DETAIL_READ_PATH });
+		expect(store.shapeBefore('PUT', emailPath)).toBe('GET ' + DETAIL_READ_PATH);
+		const expected = [
+			{
+				method: 'PUT',
+				path: emailPath,
+				query: '',
+				body: {
+					params: {
+						invoiceNumber: SERVED_NUMBER,
+						invoiceId: INVOICE_ID,
+						isEstimate: false,
+						organizationId: ORG_ID,
+						tenantId: TENANT_ID
+					},
+					tenantId: TENANT_ID,
+					organizationId: ORG_ID
+				}
+			}
+		];
+		expect(store.writesOf()).toEqual(expected);
+		await page.reload();
+		await expect(standingBadge(page)).toHaveText(T.status.FULLY_PAID);
+		await expect.poll(() => totalsPairs(page)).toEqual(paperPairs(TOTAL, 0));
+		expect(store.stored()).toMatchObject({
+			status: 'FULLY_PAID',
+			alreadyPaid: TOTAL,
+			amountDue: 0
+		});
+		expect(store.writesOf()).toEqual(expected);
+	});
+
 	test('6 · Mark as paid then Mark as unpaid: each action body under the version the guard read returned, and the standing after each', async ({
 		page,
 		fixture,
@@ -1343,6 +1398,73 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 
 	// --------------------------------------------------------------------------------- 13 · a read that fails, and Try again
 
+	test('retrying the sender lookup opens the invoice with its organization name and issue day', async ({
+		page,
+		fixture
+	}) => {
+		const orgUrl = MOCK_API_ORIGIN + '/api/organization/' + fixture.ids.organizationA;
+		const invoiceUrl = MOCK_API_ORIGIN + '/api/invoices/' + INVOICE_ID;
+		const issued = '2027-01-15T18:30:00.000Z';
+		let refuseOrganization = true;
+		await page.route(
+			(url) => url.origin + url.pathname === orgUrl,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				if (refuseOrganization)
+					return route.fulfill({
+						status: 503,
+						headers: CORS_HEADERS,
+						json: { message: 'Sender lookup unavailable' }
+					});
+				const response = await route.fetch();
+				const organization = await response.json();
+				return route.fulfill({
+					response,
+					json: { ...organization, name: 'Harbor Studio', timeZone: 'Asia/Tokyo' }
+				});
+			}
+		);
+		const store = await serveInvoices(page, { invoice: servedInvoice({ invoiceDate: issued }) });
+		const getResponse = (url: string) =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'GET' &&
+					response.request().frame() === page.mainFrame() &&
+					response.url().split('?')[0] === url
+			);
+		const [detail, refused] = await Promise.all([
+			getResponse(invoiceUrl),
+			getResponse(orgUrl),
+			signInAndVisit(page, fixture, `${INVOICES_PATH}/${INVOICE_ID}`, { scenario: FULL_SET, requireShell: false })
+		]);
+		expect(detail.ok()).toBe(true);
+		expect(await detail.json()).toMatchObject({ id: INVOICE_ID, invoiceDate: issued });
+		expect(refused.status()).toBe(503);
+		await expect(page.getByText(T.detail.ERROR_TITLE, { exact: true }).first()).toBeVisible();
+		const heading = page.getByRole('heading', {
+			name: filled(T.detail.HEADING, { number: String(SERVED_NUMBER) }),
+			exact: true
+		});
+		await expect(heading).toHaveCount(0);
+		await expect(page.getByText(LINE_ONE, { exact: true })).toHaveCount(0);
+		refuseOrganization = false;
+		const [retried] = await Promise.all([
+			getResponse(orgUrl),
+			primaryButton(page, EN.pages.unauthorized.TRY_AGAIN).click()
+		]);
+		expect(retried.ok()).toBe(true);
+		expect(await retried.json()).toMatchObject({
+			id: fixture.ids.organizationA,
+			name: 'Harbor Studio',
+			timeZone: 'Asia/Tokyo'
+		});
+		await expect(heading).toBeVisible();
+		await expect(contentRegion(page).getByText('Harbor Studio', { exact: true }).first()).toBeVisible();
+		await expect(contentRegion(page).getByText(LINE_ONE, { exact: true })).toBeVisible();
+		await expect.poll(() => totalsPairs(page)).toContain(`${NEW.details.ISSUE_DATE} = ${dayText('2027-01-16')}`);
+		expect(store.writesOf()).toEqual([]);
+	});
+
 	test('13 · a 500 read: the load-error state, and Try again reading the invoice again', async ({
 		page,
 		fixture,
@@ -1550,6 +1672,50 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 
 	// ------------------------------------------------------------------------------ 17 · editing a line and the note, then saving
 
+	test('removing one invoice line preserves the other and recalculates the total', async ({ page, fixture }) => {
+		const store = await serveInvoices(page, { invoice: servedInvoice({ status: 'DRAFT' }) });
+		await signInAndVisit(page, fixture, `${INVOICES_PATH}/${INVOICE_ID}/edit`, { scenario: FULL_SET });
+
+		const remove = primaryButton(page, filled(NEW.REMOVE_LINE, { name: LINE_TWO }));
+		await expect(remove).toBeVisible({ timeout: 30_000 });
+		await remove.click({ timeout: 15_000 });
+
+		await expect(remove).toHaveCount(0);
+		await expect(fieldInput(page, filled(NEW.DESCRIPTION_OF, { name: LINE_ONE }))).toHaveValue(LINE_ONE, {
+			timeout: 30_000
+		});
+
+		await primaryButton(page, T.edit.SAVE).first().click();
+		const dialog = openDialog(page);
+		await expect(dialog).toBeVisible();
+		await dialog.getByRole('button', { name: T.edit.SAVE, exact: true }).click();
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href, { timeout: 30_000 });
+
+		const writes = store.writesOf();
+		expect(writes.map((write) => [write.method, write.path])).toEqual([['PUT', WITH_ITEMS_PATH]]);
+		expect(writes[0].body).toMatchObject({
+			expectedUpdatedAt: SERVED_UPDATED_AT,
+			status: 'DRAFT',
+			totalValue: SINGLE_TOTAL,
+			invoiceItems: [
+				{ description: LINE_ONE, price: LINE_ONE_RATE, quantity: LINE_ONE_HOURS, totalValue: SINGLE_SUBTOTAL }
+			]
+		});
+		const detailPath = `${INVOICES_PATH}/${INVOICE_ID}`;
+		const readsBefore = store.only('GET', DETAIL_READ_PATH).length;
+		await page.goto(new URL(detailPath, APP_ORIGIN).href, { waitUntil: 'domcontentloaded' });
+		await expect
+			.poll(() => store.only('GET', DETAIL_READ_PATH).length, { timeout: 30_000 })
+			.toBeGreaterThan(readsBefore);
+
+		const paper = contentRegion(page);
+		const cells = paper.getByRole('cell');
+		await expect(cells.getByText(LINE_ONE, { exact: true })).toBeVisible();
+		await expect(cells.getByText(LINE_TWO, { exact: true })).toHaveCount(0);
+
+		await expect.poll(() => totalsPairs(page)).toContain(`${NEW.TOTAL} = ${money(SINGLE_TOTAL)}`);
+	});
+
 	test('17 · rewriting a description and the note: the confirm dialog, the PUT …/with-items body, and the list after', async ({
 		page,
 		fixture,
@@ -1571,11 +1737,13 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		await expect(dialog).toContainText(T.edit.confirm.NOTE);
 		const dialogBeforeSave = await dialogText(page);
 
-		await primaryButton(page, T.edit.SAVE).last().click({ timeout: 15_000 });
-		await expect(page).toHaveURL(new RegExp(`${INVOICES_PATH}$`), { timeout: 30_000 });
-		await expect(page.getByText(filled(NEW.SAVED, { number: String(SERVED_NUMBER) })).first()).toBeVisible({
-			timeout: 25_000
-		});
+		await Promise.all([
+			expect(page.getByText(filled(NEW.SAVED, { number: String(SERVED_NUMBER) })).first()).toBeVisible({
+				timeout: 25_000
+			}),
+			expect(page).toHaveURL(new RegExp(`${INVOICES_PATH}$`), { timeout: 30_000 }),
+			primaryButton(page, T.edit.SAVE).last().click({ timeout: 15_000 })
+		]);
 
 		const writes = store.writesOf();
 		const body = (writes[0]?.body ?? {}) as Record<string, unknown>;
@@ -1769,6 +1937,38 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		expect(consoleFindings(shield), 'the locked screen logged an app error').toEqual([]);
 	});
 
+	test('canceling a draft invoice save keeps the note editable until reload', async ({ page, fixture, shield }) => {
+		const store = await serveInvoices(page, { invoice: servedInvoice({ status: 'DRAFT' }) });
+		const editPath = `${INVOICES_PATH}/${INVOICE_ID}/edit`;
+
+		await signInAndVisit(page, fixture, editPath, { scenario: FULL_SET });
+
+		const noteField = fieldInput(page, NEW.terms.NOTE);
+		await expect(noteField).toHaveValue(SERVED_NOTE, { timeout: 30_000 });
+		await noteField.fill(EDITED_NOTE);
+
+		await primaryButton(page, T.edit.SAVE).first().click({ timeout: 15_000 });
+		const dialog = openDialog(page);
+		await expect(dialog).toBeVisible({ timeout: 15_000 });
+		await expect(dialog).toContainText(filled(T.edit.confirm.TITLE, { number: String(SERVED_NUMBER) }), {
+			timeout: 15_000
+		});
+		await expect(dialog).toContainText(T.edit.confirm.NOTE, { timeout: 15_000 });
+
+		await dialog.getByRole('button', { name: EN.common.CANCEL, exact: true }).click({ timeout: 15_000 });
+		await expect(openDialog(page)).toHaveCount(0, { timeout: 15_000 });
+		await expect(noteField).toHaveValue(EDITED_NOTE, { timeout: 15_000 });
+		const revisedNote = `${EDITED_NOTE} Please review the hours.`;
+		await noteField.fill(revisedNote);
+		await expect(noteField).toHaveValue(revisedNote);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(fieldInput(page, NEW.terms.NOTE)).toHaveValue(SERVED_NOTE, { timeout: 30_000 });
+
+		expect(store.writesOf()).toEqual([]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
 	test('20 · reopening an edited invoice shows the saved line and note on its detail page', async ({
 		page,
 		fixture,
@@ -1805,5 +2005,363 @@ test.describe('lane-c · one invoice page and its edit screen, for a person with
 		await expect(paper.getByText(SERVED_NOTE, { exact: true })).toHaveCount(0);
 		expect(store.writesOf().map((call) => `${call.method} ${call.path}`)).toEqual([`PUT ${WITH_ITEMS_PATH}`]);
 		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('sending a draft explains an accepted email whose status change was refused', async ({ page, fixture }) => {
+		const store = await serveInvoices(page, {
+			invoice: servedInvoice({ status: 'DRAFT' }),
+			actionRefusal: { status: 503, message: 'Status temporarily unavailable' }
+		});
+		await signInAndVisit(page, fixture, INVOICES_PATH + '/' + INVOICE_ID, { scenario: FULL_SET });
+		await primaryButton(page, T.actions.SEND).click();
+		const dialog = openDialog(page);
+		await expect(fieldInput(page, T.send.RECIPIENT)).toHaveValue(CLIENT_EMAIL);
+		const emailPath = '/invoices/email/' + encodeURIComponent(CLIENT_EMAIL);
+		const put = (path: string) =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + '/api' + path
+			);
+		const [email, mark] = await Promise.all([
+			put(emailPath),
+			put(ACTION_PATH),
+			primaryButton(page, T.send.CONFIRM).click()
+		]);
+		expect(email.status()).toBe(202);
+		expect(email.request().postDataJSON()).toMatchObject({
+			params: { invoiceId: INVOICE_ID, invoiceNumber: SERVED_NUMBER, tenantId: TENANT_ID, organizationId: ORG_ID }
+		});
+		expect(mark.status()).toBe(503);
+		expect(mark.request().postDataJSON()).toEqual({
+			status: 'SENT',
+			organizationId: ORG_ID,
+			tenantId: TENANT_ID,
+			expectedUpdatedAt: SERVED_UPDATED_AT
+		});
+		await expect(dialog).toBeHidden();
+		const notice = page.locator('[data-sonner-toast]').filter({ hasText: T.send.NOT_MARKED });
+		await expect(notice).toContainText(filled(T.send.SENT, { number: String(SERVED_NUMBER), email: CLIENT_EMAIL }));
+		await expect(notice.getByText(T.send.NOT_MARKED, { exact: true })).toBeVisible();
+		await expect(standingBadge(page)).toHaveText(T.status.DRAFT);
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin + url.pathname === MOCK_API_ORIGIN + '/api' + DETAIL_READ_PATH
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const refreshed = await (await read).response();
+		expect(refreshed?.status()).toBe(200);
+		expect(await refreshed!.json()).toMatchObject({ id: INVOICE_ID, status: 'DRAFT' });
+		await expect(standingBadge(page)).toHaveText(T.status.DRAFT);
+		await expect(primaryButton(page, T.actions.SEND)).toBeVisible();
+		expect(store.writesOf().map((call) => [call.method, call.path])).toEqual([
+			['PUT', emailPath],
+			['PUT', ACTION_PATH]
+		]);
+	});
+
+	test('an invoice with a tax-exempt line keeps its total when opened for editing', async ({ page, fixture }) => {
+		const store = await serveInvoices(page, {
+			invoice: servedInvoice({
+				tax: 10,
+				discountValue: 0,
+				totalValue: 210,
+				invoiceItems: servedInvoice().invoiceItems.map((item, index) => ({
+					...item,
+					quantity: 1,
+					price: 100,
+					totalValue: 100,
+					applyTax: index === 0
+				}))
+			})
+		});
+		const detailPath = INVOICES_PATH + '/' + INVOICE_ID;
+		await signInAndVisit(page, fixture, detailPath, { scenario: FULL_SET });
+		const expectedRows = [
+			NEW.adjustments.SUBTOTAL + ' = ' + money(200),
+			filled(T.detail.TAX_PERCENT, { percent: percentText(10) }) + ' = ' + percentText(10),
+			NEW.TOTAL + ' = ' + money(210)
+		];
+		const checkPaper = async () => {
+			await expect(contentRegion(page).getByText(LINE_ONE, { exact: true })).toBeVisible();
+			await expect(contentRegion(page).getByText(LINE_TWO, { exact: true })).toBeVisible();
+			await expect.poll(async () => (await totalsPairs(page)).slice(-3)).toEqual(expectedRows);
+		};
+		await checkPaper();
+		await openMenu(page);
+		await menuItem(page, EN.common.EDIT).click();
+		await expect(
+			page.getByText(filled(T.edit.NOT_FROM_TIME_TITLE, { number: String(SERVED_NUMBER) }), { exact: true })
+		).toBeVisible();
+		await expect(page.getByText(T.edit.NOT_FROM_TIME_MESSAGE, { exact: true })).toBeVisible();
+		await expect(primaryButton(page, T.edit.SAVE)).toHaveCount(0);
+		let committed = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) committed = true;
+		});
+		const fresh = page.waitForRequest(
+			(req) =>
+				committed &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				new URL(req.url()).pathname === '/api' + DETAIL_READ_PATH
+		);
+		await page.goto(new URL(detailPath, page.url()).href, { waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.ok()).toBe(true);
+		expect(await response!.json()).toMatchObject({
+			id: INVOICE_ID,
+			status: 'DRAFT',
+			tax: 10,
+			totalValue: 210,
+			invoiceItems: [
+				{ description: LINE_ONE, applyTax: true },
+				{ description: LINE_TWO, applyTax: false }
+			]
+		});
+		await checkPaper();
+		expect(store.writesOf()).toEqual([]);
+	});
+
+	test('confirming deletion after another member sent the draft keeps the sent invoice', async ({
+		page,
+		fixture
+	}) => {
+		const store = await serveInvoices(page, { invoice: servedInvoice({ status: 'DRAFT' }) });
+		await signInAndVisit(page, fixture, INVOICES_PATH + '/' + INVOICE_ID, { scenario: FULL_SET });
+		await expect(standingBadge(page)).toHaveText(T.status.DRAFT);
+		await openMenu(page);
+		await menuItem(page, T.actions.DELETE).click();
+		const dialog = openDialog(page);
+		await expect(dialog).toContainText(filled(T.delete.TITLE, { number: String(SERVED_NUMBER) }));
+		// Another member sends this invoice while the first member is reading the confirmation.
+		const current = store.stored();
+		if (!current) throw new Error('The opened invoice is missing from the fixture');
+		const sentAt = new Date(Date.parse(current.updatedAt) + 60_000).toISOString();
+		current.status = 'SENT';
+		current.updatedAt = sentAt;
+		const sent = { id: INVOICE_ID, status: 'SENT', updatedAt: sentAt, totalValue: TOTAL };
+		const url = MOCK_API_ORIGIN + '/api' + DETAIL_READ_PATH;
+		const notice = page
+			.locator('[data-sonner-toast]')
+			.getByText(filled(T.delete.CHANGED_MEANWHILE, { number: String(SERVED_NUMBER) }), { exact: true });
+		const [guard] = await Promise.all([
+			page.waitForRequest((req) => req.method() === 'GET' && req.url() === url),
+			expect(notice).toBeVisible(),
+			dialog.getByRole('button', { name: T.delete.CONFIRM, exact: true }).click()
+		]);
+		const response = await guard.response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toMatchObject(sent);
+		await expect(dialog).toBeHidden();
+		await expect(standingBadge(page)).toHaveText(T.status.SENT);
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url().split('?')[0] === url &&
+						new URL(req.url()).searchParams.has('data')
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const reloaded = await (await fresh).response();
+		expect(reloaded?.status()).toBe(200);
+		expect(await reloaded!.json()).toMatchObject(sent);
+		await expect(standingBadge(page)).toHaveText(T.status.SENT);
+		await openMenu(page);
+		await expect(menuItem(page, T.actions.DELETE)).toHaveCount(0);
+		expect(store.writesOf()).toEqual([]);
+	});
+
+	test('saving an invoice after a conflict keeps the other editor’s updated line', async ({ page, fixture }) => {
+		const script: ServeScript = {
+			invoice: servedInvoice({ status: 'DRAFT' }),
+			withItemsRefusal: { status: 409, message: 'INVOICE_CHANGED: the invoice changed since it was read.' }
+		};
+		const store = await serveInvoices(page, script);
+		const detail = INVOICES_PATH + '/' + INVOICE_ID;
+		const invoiceUrl = MOCK_API_ORIGIN + '/api' + DETAIL_READ_PATH;
+		const writeUrl = MOCK_API_ORIGIN + '/api' + WITH_ITEMS_PATH;
+		const detailRead = () =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() && req.method() === 'GET' && req.url().split('?')[0] === invoiceUrl
+			);
+		const saved = () =>
+			page.waitForResponse((resp) => resp.request().method() === 'PUT' && resp.url() === writeUrl);
+		const remoteLine = 'Reconciled delivery work';
+		const finalNote = 'Please use the revised delivery reference';
+		const newerAt = new Date(Date.parse(SERVED_UPDATED_AT) + 60_000).toISOString();
+		await signInAndVisit(page, fixture, detail + '/edit', { scenario: FULL_SET });
+		const note = fieldInput(page, NEW.terms.NOTE);
+		await expect(note).toHaveValue(SERVED_NOTE);
+		await note.fill('First draft before reconciliation');
+		const dialog = openDialog(page);
+		const submit = async () => {
+			await primaryButton(page, T.edit.SAVE).first().click();
+			const [response] = await Promise.all([
+				saved(),
+				dialog.getByRole('button', { name: T.edit.SAVE, exact: true }).click()
+			]);
+			return response;
+		};
+		const refused = await submit();
+		expect(refused.status()).toBe(409);
+		expect(refused.request().postDataJSON()).toMatchObject({
+			expectedUpdatedAt: SERVED_UPDATED_AT,
+			terms: termsOf('First draft before reconciliation')
+		});
+		await expect(dialog).toContainText(T.edit.confirm.CHANGED_MEANWHILE);
+		const changed = store.stored();
+		if (!changed) throw new Error('The saved draft is missing');
+		changed.invoiceItems[0].description = remoteLine;
+		changed.updatedAt = newerAt;
+		script.withItemsRefusal = undefined;
+		const readAfterClose = detailRead();
+		await dialog.getByRole('button', { name: EN.common.CANCEL, exact: true }).click();
+		const refreshed = await (await readAfterClose).response();
+		expect(refreshed?.status()).toBe(200);
+		expect(await refreshed!.json()).toMatchObject({
+			id: INVOICE_ID,
+			updatedAt: newerAt,
+			terms: termsOf(SERVED_NOTE),
+			invoiceItems: [{ description: remoteLine }, { description: LINE_TWO }]
+		});
+		await expect(fieldInput(page, filled(NEW.DESCRIPTION_OF, { name: remoteLine }))).toHaveValue(remoteLine);
+		await expect(note).toHaveValue(SERVED_NOTE);
+		await note.fill(finalNote);
+		const savedLines = [
+			{ description: LINE_TWO, price: LINE_TWO_RATE, quantity: LINE_TWO_HOURS },
+			{ description: remoteLine, price: LINE_ONE_RATE, quantity: LINE_ONE_HOURS }
+		];
+		const accepted = await submit();
+		expect(accepted.status()).toBe(200);
+		expect(accepted.request().postDataJSON()).toMatchObject({
+			expectedUpdatedAt: newerAt,
+			terms: termsOf(finalNote),
+			invoiceItems: savedLines
+		});
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href);
+		const newDocument = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()).then(detailRead);
+		await page.goto(new URL(detail, APP_ORIGIN).href, { waitUntil: 'domcontentloaded' });
+		const persisted = await (await newDocument).response();
+		expect(persisted?.status()).toBe(200);
+		expect(await persisted!.json()).toMatchObject({
+			id: INVOICE_ID,
+			terms: termsOf(finalNote),
+			invoiceItems: savedLines
+		});
+		const paper = contentRegion(page);
+		await expect(paper.getByText(finalNote, { exact: true })).toBeVisible();
+		for (const title of [remoteLine, LINE_TWO])
+			await expect(paper.getByRole('cell').getByText(title, { exact: true })).toBeVisible();
+		expect(store.writesOf().map((call) => [call.method, call.path])).toEqual([
+			['PUT', WITH_ITEMS_PATH],
+			['PUT', WITH_ITEMS_PATH]
+		]);
+	});
+
+	test('saving changes to a sent invoice preserves the corrected note when resending is refused', async ({
+		page,
+		fixture
+	}) => {
+		const source = servedInvoice({ status: 'SENT' });
+		const store = await serveInvoices(page, {
+			invoice: source,
+			emailRefusal: { status: 503, message: 'Delivery unavailable' }
+		});
+		const detailPath = INVOICES_PATH + '/' + INVOICE_ID;
+		const emailPath = '/invoices/email/' + encodeURIComponent(CLIENT_EMAIL);
+		const note = 'Please use the revised purchase order.';
+		await signInAndVisit(page, fixture, detailPath, { scenario: FULL_SET });
+		await expect(contentRegion(page).getByText(SERVED_NOTE, { exact: true })).toBeVisible();
+		await openMenu(page);
+		await menuItem(page, EN.common.EDIT).click();
+		await fieldInput(page, NEW.terms.NOTE).fill(note);
+		await primaryButton(page, T.edit.SAVE).first().click();
+		const confirm = openDialog(page);
+		const saveResponse = page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'PUT' &&
+				resp.url() === MOCK_API_ORIGIN + '/api' + WITH_ITEMS_PATH
+		);
+		const afterSave = saveResponse.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'PUT' &&
+					req.url() === MOCK_API_ORIGIN + '/api' + emailPath
+			)
+		);
+		const [saved, resend] = await Promise.all([
+			saveResponse,
+			afterSave,
+			expect(
+				page
+					.locator('[data-sonner-toast]')
+					.getByText(filled(T.edit.SAVED_NOT_SENT, { number: SERVED_NUMBER }), { exact: true })
+			).toBeVisible(),
+			confirm.getByRole('button', { name: T.edit.confirm.SAVE_AND_SEND_AGAIN, exact: true }).click()
+		]);
+		const refused = await resend.response();
+		const expected = { id: INVOICE_ID, terms: termsOf(note), status: 'SENT' };
+		expect(saved.request().postDataJSON()).toMatchObject({
+			terms: termsOf(note),
+			status: 'SENT',
+			organizationId: ORG_ID,
+			tenantId: TENANT_ID
+		});
+		expect(saved.status()).toBe(200);
+		expect(await saved.json()).toMatchObject(expected);
+		expect(resend.postDataJSON()).toEqual({
+			params: {
+				invoiceNumber: SERVED_NUMBER,
+				invoiceId: INVOICE_ID,
+				isEstimate: false,
+				organizationId: ORG_ID,
+				tenantId: TENANT_ID
+			},
+			tenantId: TENANT_ID,
+			organizationId: ORG_ID
+		});
+		expect(refused?.status()).toBe(503);
+		await expect(page).toHaveURL(new URL(INVOICES_PATH, APP_ORIGIN).href);
+
+		const [read] = await Promise.all([
+			page
+				.waitForEvent(
+					'framenavigated',
+					(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname === detailPath
+				)
+				.then(() =>
+					page.waitForRequest(
+						(req) =>
+							req.frame() === page.mainFrame() &&
+							req.method() === 'GET' &&
+							req.url().split('?')[0] === MOCK_API_ORIGIN + '/api' + DETAIL_READ_PATH
+					)
+				),
+			page.goto(new URL(detailPath, APP_ORIGIN).href, { waitUntil: 'domcontentloaded' })
+		]);
+		const fresh = await read.response();
+		expect(fresh?.status()).toBe(200);
+		expect(await fresh!.json()).toMatchObject(expected);
+		await expect(standingBadge(page)).toHaveText(T.status.SENT);
+		await expect(contentRegion(page).getByText(note, { exact: true })).toBeVisible();
+		expect(store.writesOf().map((call) => [call.method, call.path])).toEqual([
+			['PUT', WITH_ITEMS_PATH],
+			['PUT', emailPath]
+		]);
 	});
 });

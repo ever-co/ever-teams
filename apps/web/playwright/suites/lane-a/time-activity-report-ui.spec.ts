@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { parseCsv } from '../../../core/lib/utils/csv-parse';
 import { expect, test, type BootstrapFixture, type Page, type Shield } from '../../fixtures';
 import { APP_ORIGIN, devOverlayErrors, signInAndVisit } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
@@ -2233,6 +2234,44 @@ test.describe('lane-a · Reports › Time and activity: what the page shows and 
 
 	/* ----------------------------------------- 13. labels: the grouping and its notice -------------------------------- */
 
+	test('exporting overlapping labels counts the entry once', async ({ page, fixture }) => {
+		await openReport(page, fixture, {
+			script: (c) => ({ ...servedScript(c, fixture), daily: servedLabels(c, fixture) }),
+			path: `${PAGE_PATH}?groupBy=label`
+		});
+
+		await expect(overlapNotice(page)).toContainText(EN.timer.labels.OVERLAP_MESSAGE);
+		await expect(table(page, LABEL_TITLE)).toContainText('Label ta-a');
+		await expect(table(page, LABEL_TITLE)).toContainText('Label ta-b');
+
+		await exportButton(page).click();
+		const item = page.getByRole('menuitem', { name: TA.export.CSV, exact: true });
+		await expect(item).toHaveCount(1);
+
+		const waiting = page.waitForEvent('download', { timeout: 45_000 });
+		await item.click();
+		const download = await waiting;
+		const path = await download.path();
+		if (!path) throw new Error('the CSV download left no file to read');
+
+		const csv = readFileSync(path, 'utf8');
+		expect(csv).toContain('"Label ta-a, Label ta-b"');
+		const { records, unclosedQuoteRecord } = parseCsv(csv);
+		expect(unclosedQuoteRecord).toBeNull();
+		const [headers, ...entries] = records;
+		expect(headers).toEqual(CSV_HEADER.split(','));
+		expect(entries).toHaveLength(6);
+		for (const row of entries) expect(row).toHaveLength(headers.length);
+		const labeled = entries.filter((row) => row[5] !== '').map((row) => [row[1], row[3], row[5]]);
+		expect(labeled).toHaveLength(2);
+		expect(labeled).toEqual(
+			expect.arrayContaining([
+				[fixture.names.user, 'Task ta-one', 'Label ta-a, Label ta-b'],
+				[fixture.names.teammate, 'Task ta-one', 'Label ta-a']
+			])
+		);
+	});
+
 	test('13 · the Label grouping: rows per label, and the overlap notice when one entry carries two labels', async ({
 		page,
 		fixture,
@@ -2292,6 +2331,121 @@ test.describe('lane-a · Reports › Time and activity: what the page shows and 
 		expect(rows.at(-1)?.join(' ')).toContain(totalsPill('timer.labels.COUNT', 1));
 	});
 
+	test('setting a workspace billing rate from the report prices its unrated hour', async ({
+		page,
+		fixture,
+		mock
+	}) => {
+		const orgPath = '/api/organization/' + fixture.ids.organizationA;
+		let rate: number | null = null;
+		let organization: Record<string, unknown> = {};
+		const writes: Array<Record<string, unknown>> = [];
+		await mock.scenario({
+			roleName: 'SUPER_ADMIN',
+			extraPermissions: ['ALL_ORG_EDIT', 'CHANGE_SELECTED_EMPLOYEE']
+		});
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === orgPath,
+			async (route) => {
+				const req = route.request();
+				if (req.method() === 'GET') {
+					const response = await route.fetch();
+					organization = { ...(await response.json()), currency: 'USD', defaultBillRateValue: rate };
+					return route.fulfill({ response, json: organization });
+				}
+				if (req.method() === 'PUT') {
+					const body = req.postDataJSON() as { defaultBillRateValue: number };
+					writes.push(body);
+					rate = body.defaultBillRateValue;
+					return route.fulfill({
+						status: 200,
+						headers: CORS_HEADERS,
+						json: { ...organization, defaultBillRateValue: rate }
+					});
+				}
+				return route.fallback();
+			}
+		);
+		await openReport(page, fixture, {
+			script: (clock) => {
+				const script = servedScript(clock, fixture);
+				const billableDaily = servedBillable(clock, fixture);
+				const task = billableDaily[0].logs[0].employeeLogs[0].tasks[0];
+				delete task.billRateValue;
+				delete task.billRateCurrency;
+				return { ...script, billableDaily, rates: { billRateValue: null, currency: 'USD', members: [] } };
+			}
+		});
+		const settings = page.getByRole('link', { name: 'Set a default rate', exact: true });
+		await expect(settings).toBeVisible();
+		await expect(
+			page.getByText('1h 0m of billable time has no rate and is left out of the billable amount.', {
+				exact: true
+			})
+		).toBeVisible();
+		await expect(bandValue(page, 0)).toHaveText('5h 15m');
+		await settings.click();
+		await expect(page).toHaveURL(/\/settings\/workspace#formats$/);
+		await page.getByRole('button', { name: 'Default billing rate', exact: true }).click();
+		await page.locator('input[inputmode="decimal"]').fill('60.50');
+		const [saved] = await Promise.all([
+			page.waitForResponse((resp) => {
+				const url = new URL(resp.url());
+				return resp.request().method() === 'PUT' && url.origin === MOCK_API_ORIGIN && url.pathname === orgPath;
+			}),
+			page.getByRole('button', { name: 'Save', exact: true }).click()
+		]);
+		expect(saved.ok()).toBe(true);
+		expect(saved.request().postDataJSON()).toMatchObject({ currency: 'USD', defaultBillRateValue: 60.5 });
+		await expect(page.getByRole('button', { name: /^Default billing rate:/ })).toBeVisible();
+		await page.goBack();
+		await expect(bandValue(page, 3)).toHaveText('$60.50' + billableNote('1h 0m'));
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				Promise.all([
+					page.waitForRequest((req) => {
+						const url = new URL(req.url());
+						return (
+							req.method() === 'GET' &&
+							req.frame() === page.mainFrame() &&
+							url.origin === MOCK_API_ORIGIN &&
+							url.pathname === orgPath
+						);
+					}),
+					page.waitForRequest((req) => {
+						const url = new URL(req.url());
+						return (
+							req.method() === 'GET' &&
+							req.frame() === page.mainFrame() &&
+							url.origin === MOCK_API_ORIGIN &&
+							url.pathname === DAILY_PATH &&
+							url.searchParams.get('withClientRates') === 'true' &&
+							url.searchParams.get('billableOnly') === 'true'
+						);
+					})
+				])
+			);
+		const [[read, logs]] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const bills = await logs.response();
+		expect(bills?.ok()).toBe(true);
+		const days = (await bills!.json()) as ServedDaily[];
+		expect(
+			days.flatMap((day) => day.logs.flatMap((item) => item.employeeLogs.flatMap((employee) => employee.tasks)))
+		).toEqual([{ task: { id: 'ta-task-one', title: 'Task ta-one' }, duration: 3600, description: '' }]);
+		const response = await read.response();
+		expect(response?.ok()).toBe(true);
+		expect(await response!.json()).toMatchObject({
+			id: fixture.ids.organizationA,
+			currency: 'USD',
+			defaultBillRateValue: 60.5
+		});
+		await expect(bandValue(page, 3)).toHaveText('$60.50' + billableNote('1h 0m'));
+		await expect(bandValue(page, 0)).toHaveText('5h 15m');
+		await expect(settings).toHaveCount(0);
+		expect(writes).toHaveLength(1);
+	});
+
 	test('14 · retrying Activity restores the percentage and keeps the date rows collapsed', async ({
 		page,
 		fixture,
@@ -2327,5 +2481,73 @@ test.describe('lane-a · Reports › Time and activity: what the page shows and 
 		await expect(rowHeaders).toHaveCount(3);
 		await expect(rowHeaders).toContainText([EN.common.YESTERDAY, EN.common.TODAY, EN.common.TOTAL]);
 		expect(consoleFindings(shield, [armedRead(COUNTS_LOG_PATH, 500), FAILED_RESOURCE])).toEqual([]);
+	});
+
+	test('exporting tracked time after billable amounts fail keeps the entries and omits the unavailable amounts', async ({
+		page,
+		fixture
+	}) => {
+		const clock = await browserClock(page);
+		serveReport(page, servedScript(clock, fixture));
+		const isBillableRead = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === DAILY_PATH &&
+			url.searchParams.get('withClientRates') === 'true' &&
+			url.searchParams.get('billableOnly') === 'true';
+		await page.route(isBillableRead, (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({
+				status: 503,
+				headers: { ...CORS_HEADERS, 'content-type': 'application/json' },
+				json: { statusCode: 503, message: 'Amounts unavailable' }
+			});
+		});
+		const [billable, ordinary] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'GET' && isBillableRead(new URL(response.url()))
+			),
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === DAILY_PATH &&
+					!url.searchParams.has('billableOnly')
+				);
+			}),
+			openReport(page, fixture)
+		]);
+		expect(billable.status()).toBe(503);
+		expect(ordinary.status()).toBe(200);
+		await expect(bandFigure(page, 3)).toHaveAttribute('title', TA.figures.UNAVAILABLE);
+		await expect(bandValue(page, 0)).toHaveText('5h 15m');
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: TA.export.CSV, exact: true }).click()
+		]);
+		const path = await download.path();
+		if (!path) throw new Error('The time report CSV was not downloaded');
+		const { records, unclosedQuoteRecord } = parseCsv(readFileSync(path, 'utf8'));
+		expect(unclosedQuoteRecord).toBeNull();
+		const [headers, ...entries] = records;
+		const unavailableColumns = [TA.export.BILLABLE_HOURS, TA.columns.BILLABLE, TA.export.BILLABLE_CURRENCY];
+		expect(headers).toEqual(CSV_HEADER.split(',').filter((header) => !unavailableColumns.includes(header)));
+		for (const row of entries) expect(row).toHaveLength(headers.length);
+		const columns = [EN.common.DATE, EN.common.MEMBER, TA.export.TASK, TA.export.TRACKED_HOURS].map((header) =>
+			headers.indexOf(header)
+		);
+		const user = fixture.names.user;
+		const teammate = fixture.names.teammate;
+		expect(entries.map((row) => columns.map((index) => row[index])).sort()).toEqual(
+			[
+				[clock.yesterdayKey, user, 'Task ta-one', '1'],
+				[clock.yesterdayKey, user, 'Task ta-two', '0.5'],
+				[clock.yesterdayKey, user, 'Task ta-three', '1'],
+				[clock.yesterdayKey, teammate, 'Task ta-one', '0.5'],
+				[clock.todayKey, user, 'Task ta-one', '2'],
+				[clock.todayKey, teammate, 'Task ta-four', '0.25']
+			].sort()
+		);
 	});
 });

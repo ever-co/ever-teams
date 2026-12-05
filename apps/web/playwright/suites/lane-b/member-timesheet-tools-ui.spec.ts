@@ -352,8 +352,7 @@ import { APP_ORIGIN, LANE_TIME_ZONE, MOCK_ORIGIN } from '../../test-servers';
  * - **`timeEntryActions.duplicate.OVERLAPS` / `CHECK_FAILED`** (the Duplicate dialog's own `checkBeforeSave` refusal and
  *   its `refusalOfOverlap` wording) were not armed: test 9 refuses the **transport** (400, then 500), not the overlap
  *   guard. `state.conflicts` exists in the store for exactly that and stays unused here.
- * - **`SHEET.COPY.NO_OPEN_CELL`, `SHEET.COPY.NOTHING`, `SHEET.COPY.READ_FAILED`** and the group row's `Delete`
- *   confirmation (`SIMILAR.REJECT_COUNT`, the page's delete dialog for a whole group) were not armed or clicked.
+ * - **`SHEET.COPY.NO_OPEN_CELL`, `SHEET.COPY.NOTHING`, `SHEET.COPY.READ_FAILED`** were not exercised.
  * - The `SheetEditNotice` wording for a sheet locked by a filter or by `manualTimeOff`
  *   (`timesheets-sheet-tools.tsx:233-247`) is unreachable on this lane: the mock never turns `allowManualTime` off
  *   (`mock-gauzy-server.mjs:95`), and the accepted spec records the same (its finding 12).
@@ -1897,7 +1896,267 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		await expect(rowByTotal(page, 3_600)).toHaveCount(1);
 	});
 
+	test('removing a second time period saves only the first entry', async ({ page, fixture }) => {
+		const api = await serveTimesheetApi(page, newStore(fixture, servedWeeks()));
+		await dialogFooterViewport(page);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee));
+		await openListView(page);
+		await page.clock.setFixedTime(atOn(zoneTodayKeyOf(LANE_TIME_ZONE), 17));
+
+		await addTimeButtons(page).first().click();
+		const dialog = await openAddTimeDialog(page);
+		const pickers = dialog.locator('[data-slot=select-trigger][role=combobox]');
+		await pickOption(page, pickers.nth(0), fixture.names.task);
+		await pickOption(page, pickers.nth(1), fixture.names.user);
+
+		const periods = dialog.locator('[data-slot=accordion-trigger]');
+		const durations = dialog.getByPlaceholder(ADD_TIME_DURATION_PLACEHOLDER, { exact: true });
+		await periods.first().click();
+		await durations.first().fill('1:15');
+		await durations.first().press('Enter');
+		await expect(durations.first()).toHaveValue(durationOf(4_500));
+		await dialog.getByRole('button', { name: C.ADD_ANOTHER_PERIOD, exact: true }).click();
+		await expect(periods).toHaveCount(2);
+		await periods.nth(1).click();
+		await expect(durations).toHaveCount(2);
+		await durations.nth(1).fill('0:30');
+		await durations.nth(1).press('Enter');
+		await expect(durations.nth(1)).toHaveValue(durationOf(1_800));
+
+		await periods.nth(1).getByText(C.REMOVE_PERIOD, { exact: true }).click();
+		await expect(periods).toHaveCount(1);
+		await expect(durations).toHaveCount(1);
+		await expect(durations).toHaveValue(durationOf(4_500));
+		await clickDialogButton(dialog.getByRole('button', { name: C.SAVE, exact: true }));
+		await expect(dialog).toBeHidden({ timeout: 30_000 });
+		await expect(rowByTotal(page, 4_500)).toContainText(fixture.names.task, { timeout: 30_000 });
+
+		const writes = api.writes();
+		expect(writes).toHaveLength(1);
+		expect(writes[0]).toMatchObject({
+			method: 'POST',
+			path: LOGS_PATH,
+			body: { taskId: fixture.ids.task, employeeId: fixture.ids.employee }
+		});
+		const start = new Date(String(writes[0].body?.['startedAt']));
+		const end = new Date(String(writes[0].body?.['stoppedAt']));
+		expect(end.getTime() - start.getTime()).toBe(4_500_000);
+	});
+
 	// --------------------------------- 6. `Copy last week`, and the sheet row tools it pairs with
+
+	test('shortening a day cell removes the later manual entry and trims the earlier one', async ({
+		page,
+		fixture
+	}) => {
+		const weeks = servedWeeks();
+		const state = newStore(fixture, weeks);
+		const [monday, , wednesday] = dayKeysOf(weeks.shown);
+		const early = state.logs.find((log) => log.id === 'own-wed-a');
+		const late = state.logs.find((log) => log.id === 'own-wed-b');
+		const control = state.logs.find((log) => log.id === 'own-mon-a');
+		if (!early || !late || !control)
+			throw new Error('The sheet needs two Wednesday entries and a separate Monday entry');
+		state.logs = [early, { ...late, stoppedAt: isoOf(atOn(wednesday, 15)), duration: 3600 }, control];
+		const api = await serveTimesheetApi(page, state);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, 'ALLOW_MODIFY_TIME', 'ALLOW_DELETE_TIME'] }
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const zone = await browserZoneOf(page);
+		const cell = sheetCellInput(page, fixture.names.user, GROUP_TASK_TITLE, wednesday, zone);
+		const otherCell = sheetCellInput(page, fixture.names.user, fixture.names.task, monday, zone);
+		await expect(cell).toHaveValue(durationOf(7200));
+		await expect(otherCell).toHaveValue(durationOf(7200));
+		const readStart = api.calls.length;
+		await cell.fill('0:30');
+		await cell.press('Enter');
+		const stoppedAt = isoOf(atOn(wednesday, 9, 30));
+		const writes = () => api.writes().map(({ method, path, params, body }) => ({ method, path, params, body }));
+		const expectedWrites = [
+			{
+				method: 'DELETE',
+				path: LOGS_PATH,
+				params: {
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA,
+					'logIds[0]': late.id
+				},
+				body: null
+			},
+			{
+				method: 'PUT',
+				path: `${LOGS_PATH}/${early.id}`,
+				params: {},
+				body: {
+					employeeId: fixture.ids.employee,
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA,
+					startedAt: early.startedAt,
+					stoppedAt
+				}
+			}
+		];
+		await expect.poll(writes).toEqual(expectedWrites);
+		const beforeDelete = api.calls.slice(readStart, api.calls.indexOf(api.writes()[0]));
+		expect(
+			beforeDelete.some(
+				(call) =>
+					call.method === 'GET' &&
+					call.path === LOGS_PATH &&
+					call.params['employeeIds[0]'] === fixture.ids.employee &&
+					call.params.startDate === weeks.shown.from &&
+					call.params.endDate === weeks.shown.to
+			)
+		).toBe(true);
+		await expect(cell).toHaveValue(durationOf(1800));
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const refreshed = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				request.frame() === page.mainFrame() &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === weeks.shown.from &&
+				url.searchParams.get('endDate') === weeks.shown.to
+			);
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const response = await (await refreshed).response();
+		expect(response?.status()).toBe(200);
+		const saved: ServedLog[] = await response?.json();
+		expect(saved.map((log) => log.id).sort()).toEqual([control.id, early.id].sort());
+		expect(saved.find((log) => log.id === early.id)).toMatchObject({
+			employeeId: fixture.ids.employee,
+			taskId: GROUP_TASK,
+			isBillable: true,
+			startedAt: early.startedAt,
+			stoppedAt,
+			duration: 1800
+		});
+		expect(saved.find((log) => log.id === control.id)).toEqual(control);
+		await expect(cell).toHaveValue(durationOf(1800));
+		await expect(otherCell).toHaveValue(durationOf(7200));
+		expect(writes()).toEqual(expectedWrites);
+	});
+
+	test('copying last week keeps an entry added after the preview', async ({ page, fixture }) => {
+		const weeks = servedWeeks();
+		const state = newStore(fixture, weeks);
+		// The two open destinations are Monday and Wednesday. Omit last week's Tuesday entry on the locked day.
+		state.logs = state.logs.filter((log) => log.id !== 'last-copy-b');
+		const api = await serveTimesheetApi(page, state);
+		await dialogFooterViewport(page);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION] }
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const zone = await browserZoneOf(page);
+		const [monday, , wednesday] = dayKeysOf(weeks.shown);
+		await page.getByRole('button', { name: T.SHEET.COPY.MENU, exact: true }).click();
+		await pickMenuItem(page, T.SHEET.COPY.ROWS_AND_TIME_HINT);
+		const confirm = dialogOf(page, T.SHEET.COPY.CONFIRM_TITLE);
+		const total = durationOf(5_400 + 2_700);
+		await expect(confirm).toContainText(copy(T.SHEET.COPY.CONFIRM_BODY, { total, count: 2 }));
+		expect(api.writes()).toEqual([]);
+
+		// Another session files one hour for Monday after the member has seen the two-cell preview.
+		const external = {
+			...state.logs.find((log) => log.id === 'last-copy-a'),
+			id: 'external-monday',
+			timesheetId: 'external-sheet',
+			timesheet: { id: 'external-sheet', status: 'PENDING' },
+			startedAt: isoOf(atOn(monday, 17)),
+			stoppedAt: isoOf(atOn(monday, 18)),
+			duration: 3_600
+		};
+		state.logs.push(external);
+		const isShownWeekRead = (call: ServedCall) =>
+			call.method === 'GET' &&
+			call.path === LOGS_PATH &&
+			call.params.startDate === weeks.shown.from &&
+			call.params.endDate === weeks.shown.to &&
+			call.params['employeeIds[0]'] === fixture.ids.employee &&
+			!call.params['employeeIds[1]'];
+		const beforeConfirm = api.calls.length;
+		await clickDialogButton(
+			confirm.getByRole('button', {
+				name: copy(T.SHEET.COPY.CONFIRM_ACTION, { total }),
+				exact: true
+			})
+		);
+		await expect
+			.poll(() => dialogHasToast(page, copy(T.SHEET.COPY.LEFT_OUT, { count: 1 })), { timeout: 30_000 })
+			.toBe(true);
+		await expect
+			.poll(() => dialogHasToast(page, copy(T.SHEET.COPY.DONE, { total: durationOf(2_700), count: 1 })), {
+				timeout: 30_000
+			})
+			.toBe(true);
+		expect(api.writes()).toEqual([
+			expect.objectContaining({
+				method: 'POST',
+				path: LOGS_PATH,
+				body: expect.objectContaining({
+					employeeId: fixture.ids.employee,
+					taskId: fixture.ids.task,
+					isBillable: true
+				})
+			})
+		]);
+		const [post] = api.writes();
+		expect(api.calls.slice(beforeConfirm, api.calls.indexOf(post)).some(isShownWeekRead)).toBe(true);
+		const from = new Date(String(post.body?.startedAt));
+		const to = new Date(String(post.body?.stoppedAt));
+		expect(zoneDayKeyOf(from, zone)).toBe(wednesday);
+		expect(to.getTime() - from.getTime()).toBe(2_700_000);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const refreshed = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				response.ok() &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === weeks.shown.from &&
+				url.searchParams.get('endDate') === weeks.shown.to
+			);
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const logs: ServedLog[] = await (await refreshed).json();
+		expect(logs).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					id: external.id,
+					employeeId: fixture.ids.employee,
+					taskId: COPY_TASK_A,
+					duration: 3_600,
+					startedAt: external.startedAt,
+					stoppedAt: external.stoppedAt
+				}),
+				expect.objectContaining({
+					employeeId: fixture.ids.employee,
+					taskId: fixture.ids.task,
+					duration: 2_700,
+					startedAt: post.body?.startedAt,
+					stoppedAt: post.body?.stoppedAt
+				})
+			])
+		);
+		await expect(sheetCellInput(page, fixture.names.user, COPY_TASK_A_TITLE, monday, zone)).toHaveValue(
+			durationOf(3_600)
+		);
+		const billableRows = sheetTable(page, fixture.names.user)
+			.getByRole('row')
+			.filter({
+				has: page.getByRole('img', { name: 'Billable', exact: true })
+			});
+		const wednesdayCell = sheetCellInput(page, fixture.names.user, fixture.names.task, wednesday, zone);
+		await expect(wednesdayCell.and(billableRows.getByRole('textbox'))).toHaveValue(durationOf(2_700));
+		expect(api.writes()).toHaveLength(1);
+	});
 
 	test('6 · Copy last week: rows without time, rows with time, and Remove row on a draft row', async ({
 		page,
@@ -2145,7 +2404,16 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION] }
 		});
 		await openServedWeek(page, api, weeks.shown);
-		const browserZone = await browserZoneOf(page);
+		const profileZone = 'UTC';
+		expect(api.reads(LOGS_PATH)).toContainEqual(
+			expect.objectContaining({
+				params: expect.objectContaining({
+					startDate: weeks.shown.from,
+					endDate: weeks.shown.to,
+					timeZone: profileZone
+				})
+			})
+		);
 		const sheet = sheetTable(page, fixture.names.user);
 		await expect(sheet).toBeVisible({ timeout: 30_000 });
 		const days = dayKeysOf(weeks.shown);
@@ -2154,7 +2422,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			await expect(
 				sheet.getByRole('columnheader', {
 					name: copy(T.SHEET.DAY_HEADER, {
-						day: dayLabelOf(atOn(dayKey, 12), browserZone),
+						day: dayLabelOf(atOn(dayKey, 12), profileZone),
 						total: memberSecondsOf[index] ? durationOf(memberSecondsOf[index]) : T.SHEET.NO_TIME
 					})
 				})
@@ -2193,7 +2461,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 					)
 				)
 		);
-		const tuesdayLabel = dayLabelOf(atOn(days[1], 12), browserZone);
+		const tuesdayLabel = dayLabelOf(atOn(days[1], 12), profileZone);
 		const approvedColumns = lockedDayColumns(page, fixture.names.user, T.SHEET.EDIT.LOCK_APPROVED);
 		const approvedCellShapes = lockedCells(page, fixture.names.user, T.SHEET.EDIT.LOCK_APPROVED);
 		// one APPROVED entry locks the whole day column: of the four body rows, the three whose Tuesday cell holds
@@ -2223,15 +2491,15 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		});
 		await expect(approvedEntriesButton).toHaveCount(1);
 		await expect(approvedEntriesButton).toHaveAttribute('title', T.SHEET.EDIT.LOCK_APPROVED);
-		await expect(sheetCellInput(page, fixture.names.user, APPROVED_TASK_TITLE, days[1], browserZone)).toHaveCount(
+		await expect(sheetCellInput(page, fixture.names.user, APPROVED_TASK_TITLE, days[1], profileZone)).toHaveCount(
 			0
 		);
 
 		// the opened week: its days up to today keep their input, its days after today carry the future lock
 		const opened = openedWeekOf();
-		await stepWeeksTo(page, api, weeks.shown, opened, provedOnSheet(sheet, browserZone));
+		await stepWeeksTo(page, api, weeks.shown, opened, provedOnSheet(sheet, profileZone));
 		const openedDays = dayKeysOf(opened);
-		const todayKey = zoneDayKeyOf(new Date(await page.evaluate(() => Date.now())), browserZone);
+		const todayKey = zoneDayKeyOf(new Date(await page.evaluate(() => Date.now())), profileZone);
 		const afterToday = openedDays.filter((dayKey) => dayKey > todayKey);
 		report('the opened week', { fromKey: opened.fromKey, todayKey, daysAfterToday: afterToday });
 		const openedLocks = lockedDayColumns(page, fixture.names.user, T.SHEET.EDIT.LOCK_FUTURE);
@@ -2241,18 +2509,18 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 			await expect(openedLocks.first()).toContainText(T.SHEET.NO_TIME);
 			await expect(
 				sheet.locator(
-					`input[inputmode=decimal][aria-label*='${dayLabelOf(atOn(afterToday[0], 12), browserZone)}']`
+					`input[inputmode=decimal][aria-label*='${dayLabelOf(atOn(afterToday[0], 12), profileZone)}']`
 				)
 			).toHaveCount(0);
 		}
 		// The picker opens on the browser week, and today's cell remains editable.
-		await expect(sheetCellInput(page, fixture.names.user, fixture.names.task, todayKey, browserZone)).toHaveCount(
+		await expect(sheetCellInput(page, fixture.names.user, fixture.names.task, todayKey, profileZone)).toHaveCount(
 			1
 		);
 
 		// all seven days of the future fixture carry the future lock
 		const future = futureWeekOf();
-		await stepWeeksTo(page, api, opened, future, provedOnSheet(sheet, browserZone));
+		await stepWeeksTo(page, api, opened, future, provedOnSheet(sheet, profileZone));
 		// one served log sits on that week's Monday, so the shape finding 12 measured repeats: the empty cells of
 		// the six other days carry `LOCK_FUTURE` on the cell, and Monday carries it on the entries button of the
 		// filled cell (`-measure-3.log`: 6 cells, and the seventh column was the button).
@@ -2264,7 +2532,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		const futureEntriesButton = sheet.getByRole('button', {
 			name: copy(T.SHEET.CELL_LABEL, {
 				task: fixture.names.task,
-				day: dayLabelOf(atOn(dayKeysOf(future)[0], 12), browserZone),
+				day: dayLabelOf(atOn(dayKeysOf(future)[0], 12), profileZone),
 				duration: durationOf(3_600),
 				count: 1
 			})
@@ -2293,7 +2561,7 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		await expect(sheet.getByRole('rowheader').filter({ hasText: fixture.names.task })).toHaveCount(1);
 
 		// the same task is two rows, because the sheet row identity carries the billable state
-		await stepWeeksTo(page, api, future, weeks.shown, provedOnSheet(sheet, browserZone));
+		await stepWeeksTo(page, api, future, weeks.shown, provedOnSheet(sheet, profileZone));
 		report(
 			'rows of the same task',
 			await sheet
@@ -2493,5 +2761,145 @@ test.describe('lane-b · Reports › the timesheet of a member: the tools around
 		);
 		expect(api.writes().slice(writesBefore)).toEqual([]);
 		expect(state.logs.map((log) => log.id)).toEqual(originalIds);
+	});
+
+	test('confirming a grouped timesheet deletion removes both entries and keeps the other days', async ({
+		page,
+		fixture
+	}) => {
+		const weeks = servedWeeks(),
+			state = newStore(fixture, weeks);
+		const api = await serveTimesheetApi(page, state);
+		await dialogFooterViewport(page);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, 'ALLOW_MODIFY_TIME', 'ALLOW_DELETE_TIME'] }
+		});
+		await openServedWeek(page, api, weeks.shown);
+		await openListView(page);
+		const target = groupRow(page, GROUP_TASK_TITLE, 2),
+			control = groupRow(page, fixture.names.task, 2);
+		await expect(target).toHaveCount(1);
+		await expect(control).toHaveCount(1);
+		const confirmation = page
+			.getByRole('dialog')
+			.filter({ has: page.getByRole('heading', { name: C.DELETE_CONFIRMATION, exact: true }) });
+		const startDelete = async () => {
+			await openRowMenu(page, target);
+			await pickMenuItem(page, C.DELETE);
+			await expect(confirmation.getByText('2', { exact: true })).toBeVisible();
+		};
+		await startDelete();
+		await confirmation.getByRole('button', { name: C.CANCEL, exact: true }).click();
+		await expect(confirmation).toBeHidden();
+		await expect(target).toHaveCount(1);
+		expect(api.writes()).toHaveLength(0);
+		await startDelete();
+		await confirmation.getByRole('button', { name: C.DELETE, exact: true }).click();
+		await expect(confirmation).toBeHidden();
+		await expect(target).toHaveCount(0);
+		await expect(control).toHaveCount(1);
+		const removed = ['own-wed-a', 'own-wed-b'];
+		expect(api.writes()).toHaveLength(1);
+		const [write] = api.writes();
+		const { organizationId, tenantId, ...ids } = write.params;
+		expect({ method: write.method, path: write.path, body: write.body, organizationId, tenantId }).toEqual({
+			method: 'DELETE',
+			path: LOGS_PATH,
+			body: null,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		expect(Object.keys(ids).sort()).toEqual(['logIds[0]', 'logIds[1]']);
+		expect(Object.values(ids).sort()).toEqual(removed);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		// The persisted List view reopens on Today. Select the week before stepping to the served dates.
+		const period = page.getByRole('group', { name: PERIOD.LABEL, exact: true });
+		await period.getByRole('button', { name: C.TODAY, exact: true }).click();
+		await page.getByRole('button', { name: new RegExp('^' + C.THIS_WEEK) }).click();
+		await expect(period.getByRole('button', { name: C.THIS_WEEK, exact: true })).toBeVisible();
+		const read = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				request.frame() === page.mainFrame() &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === weeks.shown.from &&
+				url.searchParams.get('endDate') === weeks.shown.to
+			);
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const response = await (await read).response();
+		expect(response?.status()).toBe(200);
+		const logs: ServedLog[] = await response!.json();
+		const remaining = logs.map((log) => log.id);
+		expect(remaining).toEqual(expect.arrayContaining(['own-mon-a', 'own-mon-b']));
+		expect(remaining.filter((id) => removed.includes(String(id)))).toEqual([]);
+		await openListView(page);
+		await expect(control).toHaveCount(1);
+		await expect(target).toHaveCount(0);
+		expect(api.writes()).toHaveLength(1);
+	});
+
+	test('leaving a week during Copy last week keeps those rows out of the new sheet', async ({ page, fixture }) => {
+		const weeks = servedWeeks();
+		const api = await serveTimesheetApi(page, newStore(fixture, weeks));
+		await dialogFooterViewport(page);
+		await signInAndVisit(page, fixture, MEMBER_PAGE(fixture.ids.employee), {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION] }
+		});
+		await openServedWeek(page, api, weeks.shown);
+		const sheet = sheetTable(page, fixture.names.user);
+		const zone = await browserZoneOf(page);
+		const menu = page.getByRole('button', { name: T.SHEET.COPY.MENU, exact: true });
+		const chooseCopy = async () => {
+			await menu.click();
+			await pickMenuItem(page, T.SHEET.COPY.ROWS_AND_TIME_HINT);
+		};
+		const previousRead = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === LOGS_PATH &&
+			url.searchParams.get('startDate') === weeks.last.from &&
+			url.searchParams.get('endDate') === weeks.last.to &&
+			url.searchParams.get('employeeIds[0]') === fixture.ids.employee &&
+			!url.searchParams.has('employeeIds[1]');
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(previousRead, async (route) => {
+			if (route.request().method() === 'GET') await gate;
+			return route.fallback();
+		});
+		const asked = page.waitForRequest((req) => req.method() === 'GET' && previousRead(new URL(req.url())));
+		const opened = openedWeekOf();
+		try {
+			await chooseCopy();
+			await asked;
+			await expect(menu).toBeDisabled();
+			await stepWeeksTo(page, api, weeks.shown, opened, provedOnSheet(sheet, zone));
+			await expect(sheet.getByRole('rowheader').filter({ hasText: fixture.names.task })).toBeVisible();
+		} finally {
+			release();
+		}
+		const response = await (await asked).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: 'last-copy-a', taskId: COPY_TASK_A }),
+				expect.objectContaining({ id: 'last-copy-b', taskId: COPY_TASK_B })
+			])
+		);
+		await expect(menu).toBeEnabled();
+		const confirm = dialogOf(page, T.SHEET.COPY.CONFIRM_TITLE);
+		await expect(confirm).toHaveCount(0);
+		await expect(sheet.getByRole('rowheader').filter({ hasText: COPY_TASK_A_TITLE })).toHaveCount(0);
+		await expect(sheet.getByRole('rowheader').filter({ hasText: COPY_TASK_B_TITLE })).toHaveCount(0);
+		await stepWeeksTo(page, api, opened, weeks.shown, provedOnSheet(sheet, zone));
+		await chooseCopy();
+		await expect(confirm).toContainText(copy(T.SHEET.COPY.CONFIRM_BODY, { total: durationOf(8100), count: 2 }));
+		await clickDialogButton(confirm.getByRole('button', { name: C.CANCEL, exact: true }));
+		await expect(confirm).toHaveCount(0);
+		expect(api.writes()).toEqual([]);
 	});
 });

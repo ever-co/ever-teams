@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN } from '../../helpers';
+import { APP_ORIGIN, overrideRuntimeEnv } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -286,17 +286,19 @@ const codeDescription = () =>
 
 const b64url = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
+type SessionScope = { userId: string; tenantId: string; organizationId: string };
+
 /**
  * A three-part unsigned token of this file: `startWorkspaceSession` (`signin.service.ts:236-286`) decodes it
  * (`decodeJWT`, `core/lib/auth/jwt-utils.ts:40-60` — `exp`/`iat` present, so no decode warning) and its `organizationId`
  * claim is the organization the cookie ends up naming, so the signed-in shell has no organization to switch to.
  */
-const syntheticAccessToken = () => {
+const syntheticAccessToken = ({ userId, tenantId, organizationId }: SessionScope) => {
 	const now = Math.floor(Date.now() / 1000);
 	return `${b64url({ alg: 'none', typ: 'JWT' })}.${b64url({
-		sub: USER_ID,
-		tenantId: TENANT_ID,
-		organizationId: ORGANIZATION_ID,
+		sub: userId,
+		tenantId,
+		organizationId,
 		iat: now,
 		exp: now + 86_400
 	})}.lane-a-signature`;
@@ -354,6 +356,7 @@ type ServedAnswer = { status: number; body: unknown };
 
 /** Read by the handler at call time, so a test can re-arm an answer without touching the routes. */
 type ServedPlan = {
+	scope?: SessionScope;
 	password?: ServedAnswer;
 	/** Outstanding until the test resolves it: the page waits on the answer. */
 	passwordHold?: Promise<void>;
@@ -386,7 +389,8 @@ type SignInHarness = {
 async function serveSignIn(page: Page, plan: ServedPlan): Promise<SignInHarness> {
 	const calls: ServedCall[] = [];
 	/** Built once per test so the cookie this file later reads can be compared to the token it actually served. */
-	const servedAccessToken = syntheticAccessToken();
+	const scope = plan.scope ?? { userId: USER_ID, tenantId: TENANT_ID, organizationId: ORGANIZATION_ID };
+	const servedAccessToken = syntheticAccessToken(scope);
 	const state = { passwordAnswered: true, workspaceAnswered: true };
 	const paths = [SIGNIN_PASSWORD_ROUTE, SIGNIN_WORKSPACE_ROUTE, USER_ORGANIZATION_ROUTE, TWO_FACTOR_VERIFY_ROUTE];
 	const matcher = (url: URL) => url.origin === MOCK_API_ORIGIN && paths.includes(url.pathname);
@@ -433,9 +437,9 @@ async function serveSignIn(page: Page, plan: ServedPlan): Promise<SignInHarness>
 					status: 200,
 					body: {
 						user: {
-							id: USER_ID,
+							id: scope.userId,
 							email: SIGN_IN_EMAIL,
-							tenantId: TENANT_ID,
+							tenantId: scope.tenantId,
 							firstName: 'Lane',
 							lastName: 'A'
 						},
@@ -451,9 +455,7 @@ async function serveSignIn(page: Page, plan: ServedPlan): Promise<SignInHarness>
 						items: [
 							{
 								id: 'lane-a-user-org',
-								userId: USER_ID,
-								tenantId: TENANT_ID,
-								organizationId: ORGANIZATION_ID,
+								...scope,
 								isDefault: true
 							}
 						],
@@ -1079,6 +1081,98 @@ test.describe('lane-a · the password sign-in beyond its form', () => {
 			consoleFindings(shield, [armedForbiddenError('POST', '/auth/signin.workspace')]),
 			`the second-factor flow logged more than the refusals this file armed: ${shield.consoleErrors().join(' || ')}`
 		).toEqual([]);
+	});
+
+	test('signing in from an assignment email opens it once and keeps Home on the next visit', async ({
+		page,
+		fixture
+	}) => {
+		const id = 'probe-assignment';
+		const itemPath = '/api/inbox/items/' + id;
+		const item = {
+			id,
+			kind: 'NOTIFICATION',
+			source: 'GAUZY',
+			status: 'OPEN',
+			title: 'Ben Assigned you "Probe task title"',
+			externalSource: 'gauzy-notification',
+			metadata: { notificationType: 'Assignment' },
+			createdAt: new Date().toISOString(),
+			recipient: { isRead: false }
+		};
+		const writes: Array<{ method: string; path: string; body: unknown }> = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname.startsWith('/api/inbox/'),
+			async (route) => {
+				const request = route.request();
+				const method = request.method();
+				const path = new URL(request.url()).pathname;
+				if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (method === 'GET') {
+					if (path === '/api/inbox/items') {
+						return route.fulfill({ headers: CORS_HEADERS, json: { items: [item], nextCursor: null } });
+					}
+					if (path === '/api/inbox/items/counts') {
+						return route.fulfill({
+							headers: CORS_HEADERS,
+							json: { unread: Number(!item.recipient.isRead), decisionsOpen: 0 }
+						});
+					}
+					if (path === itemPath) return route.fulfill({ headers: CORS_HEADERS, json: item });
+				} else {
+					const body = request.postData() ? request.postDataJSON() : null;
+					writes.push({ method, path, body });
+					if (method === 'PATCH' && path === itemPath + '/state') {
+						item.recipient.isRead = body?.isRead === true;
+						return route.fulfill({ headers: CORS_HEADERS, json: item });
+					}
+				}
+				return route.fallback();
+			}
+		);
+
+		const { user, teamA, organizationA, tenantA } = fixture.ids;
+		const harness = await serveSignIn(page, {
+			scope: { userId: user, tenantId: tenantA, organizationId: organizationA },
+			workspaces: [
+				workspaceEntry(fixture.names.workspaceA, SIGN_IN_EMAIL, TOKEN_A, [
+					teamRow(teamA, fixture.names.teamA, 3)
+				]),
+				TWO_WORKSPACES[1]
+			],
+			defaultTeamId: teamA
+		});
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INBOX_ENABLED: 'true' });
+		const fragment = '#/pages/inbox?item=' + id;
+		await openSignIn(page, '/' + fragment);
+		await expect(page).toHaveURL(APP_ORIGIN + '/auth/passcode' + fragment);
+		await expect(methodTab(page, COPY.methodCode)).toHaveAttribute('aria-selected', 'true');
+		await methodTab(page, COPY.methodPassword).click();
+		await submitCredentials(page);
+		await reachWorkspaceStep(page, harness);
+		expect(writes).toEqual([]);
+		await continueButton(page).click();
+		await waitForCall(harness, 'POST', SIGNIN_WORKSPACE_ROUTE);
+		await expect(page).toHaveURL(APP_ORIGIN + '/inbox?item=' + id, { timeout: 30_000 });
+		await expect(page.locator('aside').getByText('Probe task title', { exact: true })).toBeVisible();
+		const expected = [
+			{
+				method: 'PATCH',
+				path: itemPath + '/state',
+				body: { isRead: true, organizationId: organizationA, tenantId: tenantA }
+			}
+		];
+		await expect.poll(() => writes).toEqual(expected);
+		expect(item.recipient.isRead).toBe(true);
+
+		// Use ordinary navigation: the pending email destination lives in this tab's session storage.
+		await page.goto(APP_ORIGIN + '/');
+		const homeTask = page.getByRole('textbox', { name: 'What are you working on?' });
+		await expect(homeTask).toHaveValue(fixture.names.task);
+		await page.reload();
+		await expect(homeTask).toHaveValue(fixture.names.task);
+		await expect(page).toHaveURL(APP_ORIGIN + '/');
+		expect(writes).toEqual(expected);
 	});
 
 	test('10 · the workspace sign-in accepted: what is sent, the cookies it writes, the page it lands on', async ({

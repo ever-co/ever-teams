@@ -172,9 +172,7 @@
  *
  * Who may open the page at all (`suites/lane-d/page-gate-browser.spec.ts`, `page-gate-lane.spec.ts`) — every test
  * here signs in as the fixture's normal person on the fixture's own team. The PDF's *contents*: only its file name
- * is checked and no byte of it was read. The 60-second live refresh of a period that holds today
- * (`dashboard-live.ts:4-5,26-36`): no test waits that long, which is also why the healthy reads pinned below are
- * countable. A refused *shell* read. The mosaic's and the day strip's pixel sizes and colours: accessible names and
+ * is checked and no byte of it was read. A refused *shell* read. The mosaic's and the day strip's pixel sizes and colours: accessible names and
  * labels only. `SHARE_COLUMN_HINT`, `COLUMN_RANK` and the `timeZone` the report sends are asserted as parameters
  * only. Whether the answer's `type` (APP vs URL) changes anything a browser test can see: the served rows carry it,
  * the page draws an icon with no accessible name for it, and `apps-urls.icons.test.ts` pins the kinds in the unit
@@ -1986,6 +1984,55 @@ test.describe('Apps and URLs dashboard', () => {
 	});
 
 	/* --------------------------------------------------- 12. export ------------------------------------------------- */
+
+	test('the live report keeps the same day member as the ranking changes', async ({ page, fixture }) => {
+		const date = dayKey(-1);
+		await page.clock.install({ time: new Date(dayKey(0) + 'T12:00:00Z') });
+		const member = (id: string, name: string, minutes: number) => ({
+			employee: person(id, name),
+			projects: [
+				{
+					project: null,
+					activity: [{ employeeId: id, date, title: 'Editor', duration: minutes * 60, type: 'APP' }]
+				}
+			]
+		});
+		const mate = member(fixture.ids.teammateEmployee, fixture.names.teammate, 120);
+		const other = (minutes: number) => member(OUTSIDER_ID, OUTSIDER_NAME, minutes);
+		const report: ReportScript = { days: [{ date, employees: [mate, other(60)] }] };
+		const reads = serveReport(page, report, { byRange: true, scoped: true });
+		const dayReads = serveDay(page, { entries: [] });
+		const dayIds = () =>
+			dayReads.filter((call) => call.method === 'GET').map((call) => call.params.get('employeeIds[0]'));
+		const reportCount = () => reads.filter((call) => call.method === 'GET').length;
+		const picker = (name: string) =>
+			page.getByRole('button', { name: msg('day.MEMBER_PICKER', { name }), exact: true });
+		const total = () => totalsRow(page).then((rows) => rows.join(' '));
+		// The installed clock replaces Performance. The loaded report is the readiness signal for this visit.
+		await signInAndVisit(page, fixture, `${PAGE_PATH}/${fixture.ids.teamA}`, {
+			scenario: { manager: true },
+			requireShell: false
+		});
+		await expect(picker(fixture.names.teammate)).toBeVisible();
+		await expect.poll(total).toContain('3h 0m');
+		await expect.poll(dayIds).toContain(fixture.ids.teammateEmployee);
+		const firstReads = reportCount();
+
+		report.days = [{ date, employees: [other(180), mate] }];
+		await page.clock.fastForward(61_000);
+		await expect.poll(reportCount).toBeGreaterThan(firstReads);
+		await expect.poll(total).toContain('5h 0m');
+		await expect(picker(fixture.names.teammate)).toBeVisible();
+		expect(new Set(dayIds())).toEqual(new Set([fixture.ids.teammateEmployee]));
+		const secondReads = reportCount();
+
+		report.days = [{ date, employees: [other(180)] }];
+		await page.clock.fastForward(61_000);
+		await expect.poll(reportCount).toBeGreaterThan(secondReads);
+		await expect.poll(total).toContain('3h 0m');
+		await expect(sectionHead(page, DAY.TITLE)).toContainText(OUTSIDER_NAME);
+		await expect.poll(() => dayIds().at(-1)).toBe(OUTSIDER_ID);
+	});
 
 	test('12 · export: the CSV file with every line of it, and the PDF file name', async ({
 		page,

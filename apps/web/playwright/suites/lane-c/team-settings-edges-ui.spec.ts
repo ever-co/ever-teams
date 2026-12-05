@@ -1,4 +1,4 @@
-// cspell:ignore menuitemcheckbox Okonkwo Sørensen teamedges Wolde
+// cspell:ignore filechooser menuitemcheckbox Okonkwo Sørensen teamedges Wolde
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -170,8 +170,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * **Not covered here.** The invitation *send* flow and the join requests (`lane-a/team-invitations-settings-ui.spec.ts`);
  * the team's name, prefix, visibility switch and deletion (`lane-a/team-general-settings-ui.spec.ts`); the members'
  * roles, rates, rename, deactivate, remove and tracking (`lane-c/team-members-settings-ui.spec.ts`); turning
- * two-factor authentication on/off for the signed-in person (`lane-a/security-two-factor-ui.spec.ts`); a failed avatar
- * *upload* (the guard is what was uncovered — `team-avatar-row.tsx:92-93` and `AVATAR_FAILED` stay uncovered here);
+ * two-factor authentication on/off for the signed-in person (`lane-a/security-two-factor-ui.spec.ts`);
  * the `reset` answer's server side (the mock has no such route, `mock-gauzy-server.mjs` — this file answers it);
  * restoring an inactive member; the 4 s revoke timer's exact length (test 11 only proves the armed button disarms on
  * its own); the other locales. No test here waits for a toast to vanish, so no pointer parking is needed except where
@@ -1505,12 +1504,17 @@ test('8. a failed inactive read: what that part shows, what Retry re-sends, and 
 
 	// Retry, still refused: the same read again, and the Notice back once that answer lands (while it is in flight the
 	// list shows its skeleton instead — `inactive-members-list.tsx:90-92`)
-	const before = h.calls.filter((call) => call.path === '/api/employee/pagination').length;
+	const retryStatuses: number[] = [];
+	const refusedUrl = MOCK_API_ORIGIN + refused.path + refused.query;
+	page.on('response', (response) => {
+		if (response.request().method() === 'GET' && response.url() === refusedUrl) {
+			retryStatuses.push(response.status());
+		}
+	});
 	const retryMark = h.calls.length;
 	await retryButton(page).click({ timeout: 15_000 });
-	await expect
-		.poll(() => h.calls.filter((call) => call.path === '/api/employee/pagination').length, { timeout: 30_000 })
-		.toBeGreaterThan(before);
+	// One user retry starts a read and one automatic retry. Keep both refused before allowing recovery.
+	await expect.poll(() => retryStatuses, { timeout: 30_000 }).toEqual([500, 500]);
 	await expect(inactiveError(page)).toBeVisible({ timeout: 30_000 });
 	const resent = h.calls.slice(retryMark).filter((call) => call.path === '/api/employee/pagination');
 	report('8 after Retry (still refused)', { reads: resent.map((call) => `${call.method} ${call.path}`) });
@@ -1520,12 +1524,13 @@ test('8. a failed inactive read: what that part shows, what Retry re-sends, and 
 	expect(writesSince(h, retryMark)).toEqual([]);
 
 	// answered: the inactive row, and the active members untouched
-	h.script.refuseInactiveRead = undefined;
 	await expect(retryButton(page), 'the Retry button came back with the error Notice').toBeVisible({
 		timeout: 30_000
 	});
 	const answeredMark = h.calls.length;
+	h.script.refuseInactiveRead = undefined;
 	await retryButton(page).click({ timeout: 15_000 });
+	await expect.poll(() => retryStatuses, { timeout: 30_000 }).toEqual([500, 500, 200]);
 	await expect(inactiveList(page)).toHaveCount(1, { timeout: 30_000 });
 	const [served] = h.inactive();
 	if (!served) {
@@ -1676,6 +1681,70 @@ test('10. Resend: the write it sends, the re-read that follows it, and what it s
 	report('10 after the resend', { writes: writesSince(h, mark), reads: readsSince(h, mark) });
 
 	expect(consoleFindings(shield), `console: ${JSON.stringify(shield.consoleErrors())}`).toEqual([]);
+});
+
+test('revoking a visible invitation brings the next waiting member into the collapsed list', async ({
+	page,
+	app,
+	fixture
+}) => {
+	const h = await serveEdges(page, fixture, { invitations: servedInvitations(fixture.ids) });
+	await app(MEMBERS_PATH, { scenario: TEAM_MANAGER });
+	await expect(membersSection(page).locator('li')).toHaveCount(PEOPLE.length, { timeout: 45_000 });
+
+	const dialog = await openInviteDialog(page);
+	await expect(pendingRows(dialog)).toHaveCount(4, { timeout: 30_000 });
+	await expect(pendingCount(dialog)).toHaveText('5', { timeout: 30_000 });
+	await expect(showMoreButton(dialog, 1)).toBeVisible({ timeout: 30_000 });
+
+	const [first, second, third, fourth, fifth] = h.invitations();
+	if (!first || !second || !third || !fourth || !fifth) {
+		throw new Error('this test needs five served invitations');
+	}
+
+	await expect(pendingRows(dialog).nth(0)).toContainText(first.email, { timeout: 30_000 });
+	await expect(pendingRows(dialog).filter({ hasText: fifth.email })).toHaveCount(0);
+	await revokeButton(dialog, first.email).click({ timeout: 15_000 });
+	await expect(revokeConfirm(dialog)).toBeVisible({ timeout: 10_000 });
+	const mark = h.calls.length;
+	await revokeConfirm(dialog).click({ timeout: 15_000 });
+	await h.callAfter(mark, 'DELETE', `/api/invite/${first.id}`);
+	await expect
+		.poll(
+			() => h.calls.filter((call) => call.method === 'DELETE' && call.path === `/api/invite/${first.id}`).length
+		)
+		.toBe(1);
+
+	await expect(pendingRows(dialog)).toHaveCount(4, { timeout: 30_000 });
+	await expect(pendingCount(dialog)).toHaveText('4', { timeout: 30_000 });
+	await expect(showMoreButton(dialog, 1)).toHaveCount(0);
+	await expect(pendingRows(dialog).filter({ hasText: first.email })).toHaveCount(0, { timeout: 30_000 });
+	const remaining = [second.email, third.email, fourth.email, fifth.email];
+	await expect(pendingRows(dialog)).toContainText(remaining);
+	await page.reload({ waitUntil: 'commit' });
+	const [read, reopened] = await Promise.all([
+		page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.frame() === page.mainFrame() &&
+				request.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === '/api/invite' &&
+				url.searchParams.get('where[status]') === 'INVITED'
+			);
+		}),
+		openInviteDialog(page)
+	]);
+	const response = await read.response();
+	if (!response) throw new Error('The invitations read finished without a response');
+	expect(response.status()).toBe(200);
+	const list = (await response.json()) as { items: { email: string }[] };
+	expect(list.items.map((item) => item.email)).toEqual(remaining);
+	await expect(pendingRows(reopened)).toHaveCount(4, { timeout: 30_000 });
+	await expect(pendingCount(reopened)).toHaveText('4', { timeout: 30_000 });
+	await expect(showMoreButton(reopened, 1)).toHaveCount(0);
+	await expect(pendingRows(reopened)).toContainText(remaining);
+	expect(h.calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([`/api/invite/${first.id}`]);
 });
 
 test('11. Revoke: its confirmation, the write, the invitation gone after the re-read; Cancel sends nothing', async ({
@@ -1966,4 +2035,82 @@ test('14. retrying a refused revoke removes only that invitation after reload', 
 			armedMutationFailure(removeFailure.message)
 		])
 	).toEqual([]);
+});
+
+test('a manager can retry the same team avatar after an upload fails', async ({ app, fixture, page }) => {
+	const h = await serveEdges(page, fixture, {});
+	const uploadUrl = MOCK_API_ORIGIN + UPLOAD_PATH;
+	const teamPath = '/api/organization-team/' + fixture.ids.teamA;
+	let uploads = 0;
+	await page.route(
+		(url) => url.origin + url.pathname === uploadUrl,
+		(route) => {
+			if (route.request().method() !== 'POST') return route.fallback();
+			uploads++;
+			if (uploads === 1)
+				return route.fulfill({
+					status: 503,
+					headers: CORS_HEADERS,
+					json: { statusCode: 503, message: 'Upload unavailable' }
+				});
+			return route.fallback();
+		}
+	);
+	await app(TEAM_PATH, { scenario: TEAM_MANAGER });
+	const upload = teamRowButton(page, message('settings.teamGeneral.AVATAR_UPLOAD'));
+	await expect(upload).toBeEnabled();
+	const file = { name: 'team-retry.png', mimeType: 'image/png', buffer: IMAGE_BYTES };
+	const uploadSameFile = async () => {
+		const chosen = page.waitForEvent('filechooser');
+		await upload.click();
+		const response = page.waitForResponse(
+			(res) => res.request().method() === 'POST' && res.url().split('?')[0] === uploadUrl
+		);
+		await (await chosen).setFiles(file);
+		const result = await response;
+		const multipart = result.request().postDataBuffer();
+		expect(multipart?.includes(Buffer.from('filename="team-retry.png"'))).toBe(true);
+		expect(multipart?.includes(IMAGE_BYTES)).toBe(true);
+		return result;
+	};
+	const teamWrites = () => h.calls.filter((call) => call.method === 'PUT' && call.path === teamPath);
+	expect((await uploadSameFile()).status()).toBe(503);
+	await expect(avatarHint(page)).toHaveText(
+		phrase('settings.teamGeneral.AVATAR_FAILED', { reason: message('toasts.REASONS.SERVER') })
+	);
+	await expect(upload).toBeEnabled();
+	await expect(teamSection(page).locator('img')).toHaveCount(0);
+	expect(uploads).toBe(1);
+	expect(teamWrites()).toEqual([]);
+	const accepted = await uploadSameFile();
+	expect(accepted.status()).toBe(200);
+	const asset = await accepted.json();
+	expect(asset.id).toBe(h.uploadedImageId());
+	await expect(teamSection(page).locator('img')).toHaveAttribute('src', IMAGE_URL);
+	expect(teamWrites()).toHaveLength(1);
+	expect(JSON.parse(String(teamWrites()[0].body))).toMatchObject({ imageId: asset.id, image: { id: asset.id } });
+	let reloaded = false;
+	page.on('framenavigated', (frame) => {
+		if (frame === page.mainFrame()) reloaded = true;
+	});
+	const fresh = page.waitForRequest((req) => {
+		const url = new URL(req.url());
+		return (
+			reloaded &&
+			req.frame() === page.mainFrame() &&
+			req.method() === 'GET' &&
+			url.origin === MOCK_API_ORIGIN &&
+			(url.pathname === teamPath || url.pathname === '/api/organization-team')
+		);
+	});
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await fresh).response();
+	expect(response?.status()).toBe(200);
+	const payload = await response!.json();
+	const teams = Array.isArray(payload.items) ? payload.items : [payload];
+	expect(teams).toContainEqual(expect.objectContaining({ id: fixture.ids.teamA, imageId: asset.id }));
+	await expect(teamSection(page).locator('img')).toHaveAttribute('src', IMAGE_URL);
+	await expect(teamRowButton(page, message('settings.teamGeneral.AVATAR_REPLACE'))).toBeVisible();
+	expect(uploads).toBe(2);
+	expect(teamWrites()).toHaveLength(1);
 });

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { Locator } from '@playwright/test';
 
 import { expect, test, type BootstrapFixture, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN, mockReset, signInWithFixture, stubNextAuthSession } from '../../helpers';
+import { APP_ORIGIN, mockReset, overrideRuntimeEnv, signInWithFixture, stubNextAuthSession } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -172,15 +172,13 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - Any write: the composer (post/reply/attach), the pickers (status, priority, size, labels, assignees, parent,
  *   visibility, dates), the child/related add and remove affordances, favorite, timer start/stop. They are reachable
  *   in the browser but change state this lane shares; the property *values* are pinned as read.
- * - Comment reactions: not reachable with this lane as it is started (`NEXT_PUBLIC_COMMENT_REACTIONS_ENABLED` is not
- *   set, `comments-trash-flags.ts:12-16`) — measured as "nothing printed, no read", and that is all it can measure.
+ * - The baseline activity case measures the default with reactions disabled. The reaction toggle case enables them for its page.
  * - The **drawer** as a surface (its own pager, its `Open full page`, its tabs): only the two clicks the band's pager
  *   needs are used, and the drawer's own controls are not pinned. `suites/lane-c/task-*` files that drive the drawer
  *   own that.
  * - The Timesheets page (`/timesheets`) and every other page the crumbs lead to: this file pins only *where a link
  *   goes and that the target task page loaded*.
- * - The file download itself: a Files row is a button, never a link (measured `href` count 0), and this file never
- *   clicks it, so no bytes are pulled.
+ * - The attachment-opening case exercises file delivery through a loopback response.
  * - A 406 produced by the mock: it cannot produce one for a task id (it answers its fixture task for any id), so
  *   test 9c arms it. `suites/lane-c/gauzy-refusals-relayed.spec.ts` owns what the mock itself refuses.
  * - The exact set of reads a load causes: this file asserts that the reads it is about are present with the query it
@@ -197,6 +195,7 @@ const MOCK_API_ORIGIN = new URL(MOCK_ORIGIN).origin;
 
 /** `locales/en.json`, read by key: never a typed copy of the product's words. */
 type Messages = {
+	toasts: { tasks: { TITLE_TOO_LONG: string } };
 	common: { [key: string]: string } & { timesheets: { [key: string]: string } };
 	pages: {
 		taskDetails: { [key: string]: string };
@@ -213,6 +212,7 @@ type Messages = {
 		properties: { [key: string]: string };
 	};
 	taskDrawer: { [key: string]: string };
+	taskComments: Record<'ACTIONS' | 'SHOW' | 'RESOLVE' | 'REOPEN', string>;
 	timer: { [key: string]: string };
 	hotkeys: { [key: string]: string };
 };
@@ -949,7 +949,7 @@ const activitiesServed = (ids: Record<string, string>) => [
 	}
 ];
 
-/** A reaction this file serves and the page cannot show (`comments-trash-flags.ts:12-16`). */
+/** A teammate’s reaction served by the activity cases. */
 const reactionsServed = (ids: Record<string, string>) => [
 	{
 		entity: 'Comment',
@@ -1130,6 +1130,133 @@ test('1 · a fully served task: the band, the title, the byline, every property,
 
 // --------------------------------------------------------------------------- 2. the description
 
+test('editing one member estimate preserves the other member after reload', async ({ page, fixture }) => {
+	const ids = fixture.ids;
+	await page.setViewportSize({ width: 1280, height: 900 });
+	const scope = { taskId: ids.task, tenantId: ids.tenantA, organizationId: ids.organizationA };
+	const manager = { ...scope, id: uuid('000000000ec1'), employeeId: ids.employee, estimate: 4500 };
+	const teammate = { ...scope, id: uuid('000000000ec2'), employeeId: ids.teammateEmployee, estimate: 9000 };
+	const estimations = [manager, teammate];
+	await serveTaskDetail(page, ids, { servesTeam: true, task: { estimations } });
+	const path = '/api/task-estimation';
+	const writes: Array<{ method: string; path: string; body: unknown }> = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && (url.pathname === path || url.pathname.startsWith(path + '/')),
+		async (route) => {
+			const request = route.request();
+			const target = new URL(request.url()).pathname;
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() === 'GET') return route.fallback();
+			const body = request.postData() ? request.postDataJSON() : null;
+			writes.push({ method: request.method(), path: target, body });
+			const index = estimations.findIndex((row) => target === path + '/' + row.id);
+			if (request.method() !== 'PUT' || index < 0 || typeof body?.estimate !== 'number')
+				return route.fulfill({ status: 400, headers: CORS_HEADERS, json: {} });
+			estimations[index] = { ...estimations[index], estimate: body.estimate };
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: estimations[index] });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const rail = page.getByRole('complementary', { name: C.DETAILS });
+	const openMembers = async () => {
+		const time = rail.getByRole('button', { name: TD.sections.TIME, exact: true });
+		await expect(time).toBeVisible();
+		if ((await time.getAttribute('aria-expanded')) === 'false') await time.click();
+		await rail.getByRole('button', { name: '2 estimates per member', exact: true }).click();
+	};
+	const fields = (name: string) =>
+		rail
+			.getByRole('listitem')
+			.filter({ has: page.getByText(name, { exact: true }) })
+			.getByRole('textbox');
+	const mine = fields('Fixture Manager');
+	const other = fields('Fixture Teammate');
+	await openMembers();
+	await expect(mine.nth(0)).toHaveValue('1');
+	await expect(mine.nth(1)).toHaveValue('15');
+	await expect(other.nth(0)).toHaveValue('2');
+	await expect(other.nth(1)).toHaveValue('30');
+	const updated = { ...manager, estimate: 6300 };
+	const saved = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + path + '/' + manager.id
+	);
+	// Entering edit mode focuses hours when the existing estimate has a nonzero hour.
+	await mine.nth(0).click();
+	await expect(mine.nth(0)).toBeFocused();
+	await mine.nth(1).fill('45');
+	await expect(mine.nth(0)).toHaveValue('1');
+	await expect(mine.nth(1)).toHaveValue('45');
+	await mine.nth(1).press('Enter');
+	const response = await saved;
+	expect(response.ok()).toBe(true);
+	expect(await response.json()).toEqual(updated);
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === '/api/tasks/' + ids.task
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const task = await (await read).response();
+	expect(task?.ok()).toBe(true);
+	expect((await task!.json()).estimations).toEqual([updated, teammate]);
+	await openMembers();
+	await expect(mine.nth(0)).toHaveValue('1');
+	await expect(mine.nth(1)).toHaveValue('45');
+	await expect(other.nth(0)).toHaveValue('2');
+	await expect(other.nth(1)).toHaveValue('30');
+	expect(writes).toEqual([{ method: 'PUT', path: path + '/' + manager.id, body: expect.objectContaining(updated) }]);
+});
+
+test('correcting an overlong task title saves the trimmed title at the limit', async ({ page, fixture, shield }) => {
+	const ids = fixture.ids;
+	const served = await serveTaskDetail(page, ids, {});
+	const apiPath = `/api/tasks/${ids.task}`;
+	const titles: unknown[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === apiPath,
+		async (route) => {
+			const request = route.request();
+			if (request.method() !== 'PUT') return route.fallback();
+			const body = request.postDataJSON() as { title: string };
+			titles.push(body.title);
+			served.store.task.title = body.title;
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: served.store.task });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const heading = page.getByRole('heading', { level: 1 });
+	await heading.getByRole('button', { name: TASK_TITLE, exact: true }).click();
+	const input = page.getByRole('textbox', { name: C.EDIT_TASK, exact: true });
+	const accepted = 'Project handoff '.repeat(16).trimEnd();
+	expect(accepted).toHaveLength(255);
+	const overlong = accepted + '!';
+	await input.fill(overlong);
+	await input.press('Enter');
+	await expect(page.getByText(EN.toasts.tasks.TITLE_TOO_LONG, { exact: true })).toBeVisible();
+	await expect(input).toHaveValue(overlong);
+	expect(titles).toEqual([]);
+
+	await input.fill(`  ${accepted}  `);
+	await input.press('Enter');
+	await expect(heading).toHaveText(accepted);
+	await expect.poll(() => titles).toEqual([accepted]);
+	const readsBeforeReload = served.countOf(apiPath);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => served.countOf(apiPath)).toBeGreaterThan(readsBeforeReload);
+	await expect(heading.getByRole('button', { name: accepted, exact: true })).toBeVisible();
+	expect(titles).toEqual([accepted]);
+	expect(consoleFindings(shield)).toEqual([]);
+});
+
 test('2 · the description: the rich body as rendered, the link the view hardens, and the two empty shapes', async ({
 	page,
 	fixture,
@@ -1180,6 +1307,110 @@ test('2 · the description: the rich body as rendered, the link the view hardens
 });
 
 // --------------------------------------------------------------------------- 3. child issues and related issues
+
+test('opening a child issue saves the pending description on its parent', async ({ page, fixture }) => {
+	const parent = fixture.ids.task;
+	const parentPath = '/api/tasks/' + parent;
+	const childPath = '/api/tasks/' + CHILD_ID;
+	const original = 'Prepare the meeting agenda.';
+	const added = 'Attach the revised minutes.';
+	const served = await serveTaskDetail(page, fixture.ids, {
+		...relativesOf(fixture.ids),
+		task: { description: '<p>' + original + '</p>' }
+	});
+	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			[parentPath, childPath].includes(url.pathname) &&
+			request.method() === 'PUT'
+		)
+			writes.push(url.pathname);
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === parentPath,
+		async (route) => {
+			const request = route.request();
+			if (request.method() !== 'PUT') return route.fallback();
+			const body = request.postDataJSON() as { description: string };
+			served.store.task.description = body.description;
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: served.store.task });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(parent));
+	const description = sectionByHeading(page, C.DESCRIPTION);
+	await description.getByText(original, { exact: true }).dblclick();
+	const editor = description.locator('[contenteditable="true"]');
+	await expect(editor).toHaveText(original);
+	await editor.press('Control+End');
+	await editor.press('Enter');
+	await page.keyboard.insertText(added);
+	await expect(editor.getByText(added, { exact: true })).toBeVisible();
+	expect(writes).toEqual([]);
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'PUT' &&
+				new URL(resp.url()).origin === MOCK_API_ORIGIN &&
+				new URL(resp.url()).pathname === parentPath
+		),
+		sectionByHeading(page, C.CHILD_ISSUES).getByRole('link').filter({ hasText: CHILD_TITLE }).click()
+	]);
+	expect(saved.ok()).toBe(true);
+	const body = saved.request().postDataJSON() as { description: string };
+	expect(body.description).toContain(original);
+	expect(body.description).toContain(added);
+	await expect(page).toHaveURL(APP_ORIGIN + taskPage(CHILD_ID));
+	await expect(page.getByRole('heading', { name: CHILD_TITLE, level: 1 })).toBeVisible();
+	await expect(
+		sectionByHeading(page, C.DESCRIPTION).getByText('probe relative description', { exact: true })
+	).toBeVisible();
+	await page.goBack();
+	await expect(page.getByRole('heading', { name: TASK_TITLE, level: 1 })).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.method() === 'GET' &&
+					request.frame() === page.mainFrame() &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === parentPath
+				);
+			})
+		);
+	const [read] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+	const response = await read.response();
+	expect(response?.ok()).toBe(true);
+	expect(await response!.json()).toMatchObject({ id: parent, description: body.description });
+	await expect(description.getByText(original, { exact: true })).toBeVisible();
+	await expect(description.getByText(added, { exact: true })).toBeVisible();
+	expect(writes).toEqual([parentPath]);
+});
+
+test('copying a child issue number from its detail page replaces the parent number on the clipboard', async ({
+	page,
+	context,
+	fixture
+}) => {
+	await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await serveTaskDetail(page, fixture.ids, { ...relativesOf(fixture.ids) });
+	await signInAndLoad(page, fixture, taskPage(fixture.ids.task));
+	const copyNumber = (number: number) =>
+		page.getByRole('button', { name: fill(TD.header.COPY_NUMBER, { number }), exact: true });
+	const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+	await copyNumber(TASK_NUMBER).click();
+	await expect.poll(clipboard).toBe(String(TASK_NUMBER));
+	await sectionByHeading(page, C.CHILD_ISSUES).getByRole('link').filter({ hasText: CHILD_TITLE }).click();
+	await expect(page).toHaveURL(APP_ORIGIN + taskPage(CHILD_ID));
+	await expect(page.getByRole('heading', { name: CHILD_TITLE, level: 1 })).toBeVisible();
+	await copyNumber(CHILD_NUMBER).focus();
+	await page.keyboard.press('Enter');
+	await expect.poll(clipboard).toBe(String(CHILD_NUMBER));
+});
 
 test('3 · child issues and related issues: the rows as printed, where their links go, and neither section with nothing in it', async ({
 	page,
@@ -1240,6 +1471,94 @@ test('3 · child issues and related issues: the rows as printed, where their lin
 });
 
 // --------------------------------------------------------------------------- 4. the Files section
+
+test('correcting a dependency moves only that linked task into Blocks after reload', async ({
+	page,
+	fixture,
+	mock
+}) => {
+	const ids = fixture.ids;
+	await mock.scenario({ manager: false });
+	const seed = relativesOf(ids);
+	const served = await serveTaskDetail(page, ids, seed);
+	const path = '/api/task-linked-issue/' + RELATED_LINK_ID;
+	const writes: Array<{ method: string; path: string; body: Record<string, unknown> | null }> = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			/^\/api\/task-linked-issue(?:\/|$)/.test(url.pathname) &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+		) {
+			writes.push({
+				method: request.method(),
+				path: url.pathname,
+				body: request.postData() ? request.postDataJSON() : null
+			});
+		}
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === path,
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() !== 'PUT') return route.fallback();
+			const change = request.postDataJSON();
+			const target = seed.linkedIssues.find((issue) => issue.id === RELATED_LINK_ID);
+			if (!target || change.id !== target.id) return route.fulfill({ status: 400, headers: CORS_HEADERS });
+			const updated = { ...target, action: change.action };
+			served.store.task.linkedIssues = seed.linkedIssues.map((issue) =>
+				issue.id === target.id ? updated : issue
+			);
+			return route.fulfill({ headers: CORS_HEADERS, json: updated });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const related = sectionByHeading(page, C.RELATED_ISSUES);
+	const group = (name: string) => related.getByRole('heading', { level: 3, name, exact: true }).locator('..');
+	const link = (groupName: string, id: string) => group(groupName).locator(`a[href="/task/${id}"]`);
+	const original = link(C.IS_BLOCKED_BY, RELATED_ID);
+	await expect(original).toContainText(RELATED_TITLE);
+	await expect(link(C.RELATES_TO, RELATED2_ID)).toContainText(RELATED2_TITLE);
+	const row = group(C.IS_BLOCKED_BY)
+		.getByRole('listitem')
+		.filter({ has: page.locator(`a[href="/task/${RELATED_ID}"]`) });
+	await row.hover();
+	await row.getByRole('button', { name: 'Change the relation', exact: true }).click();
+	const option = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(C.BLOCKS, { exact: true }) });
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + path
+		),
+		option.click()
+	]);
+	expect(saved.ok()).toBe(true);
+	await expect(link(C.BLOCKS, RELATED_ID)).toContainText(RELATED_TITLE);
+	await expect
+		.poll(() => writes)
+		.toEqual([
+			{
+				method: 'PUT',
+				path,
+				body: expect.objectContaining({
+					id: RELATED_LINK_ID,
+					taskFromId: RELATED_ID,
+					taskToId: ids.task,
+					action: 2
+				})
+			}
+		]);
+
+	await page.reload();
+	await expect(link(C.BLOCKS, RELATED_ID)).toContainText(RELATED_TITLE);
+	await expect(link(C.RELATES_TO, RELATED2_ID)).toContainText(RELATED2_TITLE);
+	await expect(related.getByRole('heading', { name: C.IS_BLOCKED_BY, exact: true })).toHaveCount(0);
+	await expect(related.getByRole('link')).toHaveCount(2);
+	expect(writes).toHaveLength(1);
+});
 
 test('4 · the Files section: each row as printed, that no row is a link, its read before and after the section comes into view, the empty copy, and a refused read', async ({
 	page,
@@ -1516,8 +1835,9 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 		teamTasks: [probeTask(SECOND_TASK_ID, ids, 'in-progress', SECOND_TITLE, SECOND_NUMBER)]
 	});
 
-	const previous = () => page.getByRole('button', { name: fill(TD.header.PREVIOUS, { key: 'K' }), exact: true });
-	const next = () => page.getByRole('button', { name: fill(TD.header.NEXT, { key: 'J' }), exact: true });
+	const band = page.locator('div.h-11').filter({ has: page.getByRole('button', { name: C.BACK, exact: true }) });
+	const previous = () => band.getByRole('button', { name: fill(TD.header.PREVIOUS, { key: 'K' }), exact: true });
+	const next = () => band.getByRole('button', { name: fill(TD.header.NEXT, { key: 'J' }), exact: true });
 	const openFullPage = async () => {
 		await page.getByRole('link', { name: TASK_TITLE }).first().click();
 		await page.getByRole('link', { name: EN.taskDrawer.OPEN_FULL_PAGE }).click();
@@ -1528,6 +1848,7 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await signInAndLoad(page, fixture, taskPage(ids.task));
 	await expect(page.locator('h1')).toHaveText(TASK_TITLE);
+	await expect(band).toBeVisible();
 	await expect(previous()).toHaveCount(0);
 	await expect(next()).toHaveCount(0);
 	report('pager on a direct visit', { url: page.url(), previous: 0, next: 0 });
@@ -1535,7 +1856,6 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 	// the way a person reaches it: Teams › Tasks, the row, then the drawer's `Open full page`
 	await signInAndLoad(page, fixture, '/team/tasks');
 	await openFullPage();
-	const band = page.locator('div.h-11').first();
 	await expect(band).toContainText(`${TASK_NUMBER}`);
 	await expect(band).toContainText('1 / 2');
 	await expect(previous()).toBeVisible();
@@ -1546,7 +1866,7 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 	// the width cut (`task-detail-page-band.tsx:129-137` `max-sm:hidden`, measured offered at 660…600 and not at 570…500)
 	for (const width of [600, 570, 500] as const) {
 		await page.setViewportSize({ width, height: 900 });
-		const copyLink = page.getByRole('button', { name: C.COPY_ISSUE_LINK, exact: true });
+		const copyLink = band.getByRole('button', { name: C.COPY_ISSUE_LINK, exact: true });
 		if (width >= 600) {
 			await expect(next(), `the pager at ${width} px`).toBeVisible();
 			await expect(previous(), `the pager at ${width} px`).toBeVisible();
@@ -1558,7 +1878,7 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 		}
 		report(`pager at ${width} px`, {
 			band: await band.innerText().then(flat),
-			pagerButtonsInDom: await page.locator('div.h-11 button[aria-label*="task ("]').count()
+			pagerButtonsInDom: await band.locator('button[aria-label*="task ("]').count()
 		});
 	}
 	await page.setViewportSize({ width: 1280, height: 900 });
@@ -1586,14 +1906,14 @@ test('8 · the band pager: reached through the task list and the drawer, walked 
 	report('pager back to position 1', { url: page.url() });
 
 	// Back is a history back (`useGoBack`), not "go to the list": after two pager moves it lands on the page opened before
-	await page.getByRole('button', { name: C.BACK, exact: true }).click();
+	await band.getByRole('button', { name: C.BACK, exact: true }).click();
 	await expect.poll(() => page.url(), { timeout: 20_000 }).toContain(taskPage(SECOND_TASK_ID));
 	report('back after two pager moves', { url: page.url(), h1: await page.locator('h1').innerText() });
 
 	// arriving straight from the list, the same button lands on the list
 	await signInAndLoad(page, fixture, '/team/tasks');
 	await openFullPage();
-	await page.getByRole('button', { name: C.BACK, exact: true }).click();
+	await band.getByRole('button', { name: C.BACK, exact: true }).click();
 	await expect.poll(() => page.url(), { timeout: 20_000 }).toContain('/team/tasks');
 	await expect(page.getByRole('link', { name: TASK_TITLE }).first(), 'the list page loaded again').toBeVisible();
 	report('back to the list', { url: page.url() });
@@ -1977,4 +2297,733 @@ test('14 · stopping the other team’s timer from task detail keeps this team�
 	expect(stops).toEqual([expect.objectContaining({ status: 200 })]);
 	const selectionWrites = await mock.calls(`/api/organization-team-employee/${ids.member}/active-task`);
 	expect(selectionWrites.filter((call) => call.method === 'PUT' && call.startMs >= stops[0].startMs)).toEqual([]);
+});
+
+function commentsAfterReload(page: Page, ids: Record<string, string>) {
+	return page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.method() === 'GET' &&
+					req.frame() === page.mainFrame() &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === '/api/comment' &&
+					url.searchParams.get('where[entityId]') === ids.task &&
+					url.searchParams.get('where[organizationId]') === ids.organizationA &&
+					url.searchParams.get('where[tenantId]') === ids.tenantA
+				);
+			})
+		);
+}
+
+test('replying by keyboard on a task keeps the reply under its original comment after reload', async ({
+	page,
+	fixture
+}) => {
+	const { ids } = fixture;
+	const [other, seed] = commentsServed(ids);
+	const target = { ...seed, parentId: null, comment: 'Review the minutes for Thursday' };
+	const postedText = 'Confirmed the meeting time.';
+	const replyId = uuid('000000000a67');
+	const served = await serveTaskDetail(page, ids, { comments: [other, target] });
+	const writes: Array<Record<string, unknown>> = [];
+	const isComment = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/comment';
+	await page.route(isComment, async (route) => {
+		const req = route.request();
+		if (req.method() !== 'POST') return route.fallback();
+		const body = req.postDataJSON() as Record<string, unknown>;
+		writes.push(body);
+		const saved = { ...other, ...body, id: replyId, createdAt: new Date().toISOString() };
+		served.store.comments.push(saved);
+		return route.fulfill({ status: 201, headers: CORS_HEADERS, json: saved });
+	});
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const activity = sectionByHeading(page, C.ACTIVITY);
+	await activity.scrollIntoViewIfNeeded();
+	const thread = (label: string) =>
+		activity.getByRole('listitem').filter({ has: page.getByText(label, { exact: true }) });
+	const chosen = thread(target.comment);
+	const untouched = thread(other.comment);
+	await chosen.getByRole('button', { name: EN.taskDrawer.REPLY, exact: true }).click();
+	const field = chosen.getByRole('combobox', { name: EN.taskDrawer.REPLY, exact: true });
+	await field.fill('  ' + postedText + '  ');
+	const response = page.waitForResponse(
+		(resp) => isComment(new URL(resp.url())) && resp.request().method() === 'POST'
+	);
+	await field.press('Control+Enter');
+	expect((await response).status()).toBe(201);
+	const expected = {
+		comment: postedText,
+		entity: 'Task',
+		entityId: ids.task,
+		entityName: TASK_TITLE,
+		parentId: target.id,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA
+	};
+	expect(writes).toEqual([expected]);
+	await expect(field).toHaveCount(0);
+	await expect(chosen.getByRole('paragraph').and(page.getByText(postedText, { exact: true }))).toBeVisible();
+	await expect(untouched.getByText(postedText, { exact: true })).toHaveCount(0);
+	const fresh = commentsAfterReload(page, ids);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await activity.scrollIntoViewIfNeeded();
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect((await read!.json()).items).toEqual(
+		expect.arrayContaining([expect.objectContaining({ id: replyId, comment: postedText, parentId: target.id })])
+	);
+	await expect(chosen.getByRole('paragraph').and(page.getByText(postedText, { exact: true }))).toBeVisible();
+	await expect(untouched.getByText(other.comment, { exact: true })).toBeVisible();
+	await expect(untouched.getByText(postedText, { exact: true })).toHaveCount(0);
+	expect(writes).toEqual([expected]);
+});
+
+test('resolving and reopening a task discussion preserves its replies', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const [root, reply] = commentsServed(ids);
+	const served = await serveTaskDetail(page, ids, { comments: [root, reply] });
+	const rootPath = '/api/comment/' + root.id;
+	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			(url.pathname === '/api/comment' || url.pathname.startsWith('/api/comment/')) &&
+			['PUT', 'POST', 'PATCH', 'DELETE'].includes(request.method())
+		) {
+			writes.push(request.method() + ' ' + url.pathname);
+		}
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === rootPath,
+		async (route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			const change = route.request().postDataJSON() as Record<string, unknown>;
+			const saved = { ...root, ...change };
+			served.store.comments[0] = saved;
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: saved });
+		}
+	);
+	const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+	const setResolved = (resolved: boolean) => ({
+		...scope,
+		resolved,
+		resolvedAt: resolved ? expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) : null,
+		resolvedByEmployeeId: resolved ? ids.employee : null
+	});
+	const changed = () =>
+		page.waitForResponse(
+			(response) => response.url() === MOCK_API_ORIGIN + rootPath && response.request().method() === 'PUT'
+		);
+	const activity = sectionByHeading(page, C.ACTIVITY);
+	const replyText = activity.getByRole('paragraph').and(page.getByText(reply.comment, { exact: true }));
+	const folded = activity
+		.getByRole('listitem')
+		.filter({ has: page.getByRole('button', { name: EN.taskComments.REOPEN, exact: true }) });
+	const readBack = async (resolved: boolean) => {
+		const pending = commentsAfterReload(page, ids);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await activity.scrollIntoViewIfNeeded();
+		const response = await (await pending).response();
+		expect(response?.status()).toBe(200);
+		expect((await response!.json()).items).toEqual([{ ...root, ...setResolved(resolved) }, reply]);
+	};
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	await activity.scrollIntoViewIfNeeded();
+	await expect(replyText).toBeVisible();
+	await activity.getByRole('button', { name: EN.taskComments.ACTIONS, exact: true }).click({ timeout: 15000 });
+	const resolving = changed();
+	await page.getByRole('menuitem', { name: EN.taskComments.RESOLVE, exact: true }).click();
+	const resolved = await resolving;
+	expect(resolved.status()).toBe(200);
+	expect(resolved.request().postDataJSON()).toEqual(setResolved(true));
+	await expect(folded).toContainText('1 reply');
+	await expect(replyText).toHaveCount(0);
+	await readBack(true);
+	await expect(folded.getByRole('button', { name: EN.taskComments.SHOW, exact: true })).toBeVisible();
+	await expect(replyText).toHaveCount(0);
+	const reopening = changed();
+	await folded.getByRole('button', { name: EN.taskComments.REOPEN, exact: true }).click();
+	const reopened = await reopening;
+	expect(reopened.status()).toBe(200);
+	expect(reopened.request().postDataJSON()).toEqual(setResolved(false));
+	await expect(replyText).toBeVisible();
+	await readBack(false);
+	const thread = activity.getByRole('listitem').filter({ has: page.getByText(root.comment, { exact: true }) });
+	await expect(thread.getByText(reply.comment, { exact: true })).toBeVisible();
+	await expect(folded).toHaveCount(0);
+	expect(writes).toEqual(['PUT ' + rootPath, 'PUT ' + rootPath]);
+});
+
+test('undoing a removed task attachment restores the original file beside the untouched attachment', async ({
+	page,
+	fixture
+}) => {
+	const { ids } = fixture;
+	const [pdf, note] = filesServed(ids);
+	const { store } = await serveTaskDetail(page, ids, { files: [pdf, note] });
+	const links = '/api/plugins/docs/links';
+	const undoId = uuid('000000000a89');
+	const scoped = (url: URL) =>
+		url.origin === MOCK_API_ORIGIN &&
+		url.pathname === links &&
+		url.searchParams.get('entity') === 'Task' &&
+		url.searchParams.get('entityId') === ids.task &&
+		url.searchParams.get('organizationId') === ids.organizationA;
+	const writes: Array<[string, string]> = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname.startsWith('/api/plugins/docs/') &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method())
+		)
+			writes.push([req.method(), url.pathname]);
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && (url.pathname === links || url.pathname === links + '/' + pdf.id),
+		async (route) => {
+			const req = route.request();
+			if (req.method() === 'DELETE' && new URL(req.url()).pathname === links + '/' + pdf.id) {
+				store.files = store.files.filter((entry) => entry.id !== pdf.id);
+				return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			}
+			if (req.method() === 'POST' && new URL(req.url()).pathname === links) {
+				const body = req.postDataJSON();
+				if (body.documentId !== pdf.documentId || body.entityId !== ids.task || body.entity !== 'Task')
+					return route.fulfill({
+						status: 422,
+						headers: CORS_HEADERS,
+						json: { message: 'Unknown attachment target' }
+					});
+				const restored = { ...pdf, id: undoId };
+				store.files.push(restored);
+				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: restored });
+			}
+			return route.fallback();
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const files = page.getByRole('region', { name: EN.entityFiles.TITLE, exact: true });
+	const pdfButton = files.getByTitle(fill(EN.entityFiles.OPEN, { name: FILE_NAME }), { exact: true });
+	const other = files.getByTitle(fill(EN.entityFiles.OPEN, { name: NOTE_NAME }), { exact: true });
+	await files.scrollIntoViewIfNeeded();
+	await expect(pdfButton).toBeVisible();
+	await expect(other).toBeVisible();
+	await pdfButton.hover();
+	const deleted = page.waitForResponse(
+		(resp) =>
+			resp.request().method() === 'DELETE' && resp.url().split('?')[0] === MOCK_API_ORIGIN + links + '/' + pdf.id
+	);
+	await files.getByRole('button', { name: fill(EN.entityFiles.REMOVE, { name: FILE_NAME }), exact: true }).click();
+	expect((await deleted).status()).toBe(204);
+	const toast = page
+		.locator('[data-sonner-toast]')
+		.filter({ hasText: fill(EN.entityFiles.REMOVED, { name: FILE_NAME }) });
+	await expect(toast).toBeVisible();
+	await expect(pdfButton).toHaveCount(0);
+	await expect(other).toBeVisible();
+	const saved = page.waitForResponse(
+		(resp) => resp.request().method() === 'POST' && resp.url().split('?')[0] === MOCK_API_ORIGIN + links
+	);
+	await toast.getByRole('button', { name: EN.entityFiles.UNDO, exact: true }).click();
+	const restored = await saved;
+	expect(restored.status()).toBe(201);
+	expect(restored.request().postDataJSON()).toEqual({
+		documentId: pdf.documentId,
+		entity: 'Task',
+		entityId: ids.task,
+		organizationId: ids.organizationA,
+		tenantId: ids.tenantA
+	});
+	expect(await restored.json()).toMatchObject({ id: undoId, documentId: pdf.documentId });
+	await expect(pdfButton).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && scoped(new URL(req.url()))
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await files.scrollIntoViewIfNeeded();
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	const { items } = await read!.json();
+	expect(items).toHaveLength(2);
+	expect(items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				id: undoId,
+				documentId: pdf.documentId,
+				entityId: ids.task,
+				document: pdf.document
+			}),
+			expect.objectContaining({
+				id: note.id,
+				documentId: note.documentId,
+				entityId: ids.task,
+				document: note.document
+			})
+		])
+	);
+	await expect(pdfButton).toBeVisible();
+	await expect(other).toBeVisible();
+	expect(writes).toEqual([
+		['DELETE', links + '/' + pdf.id],
+		['POST', links]
+	]);
+});
+
+test('canceling then saving a task comment correction keeps the existing reply', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const [root, reply] = commentsServed(ids);
+	const served = await serveTaskDetail(page, ids, { comments: [root, reply] });
+	const rootPath = '/api/comment/' + root.id;
+	const writes: string[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			(url.pathname === '/api/comment' || url.pathname.startsWith('/api/comment/')) &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + url.pathname);
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === rootPath,
+		async (route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			const saved = { ...root, ...route.request().postDataJSON() };
+			served.store.comments[0] = saved;
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: saved });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const activity = sectionByHeading(page, C.ACTIVITY);
+	await activity.scrollIntoViewIfNeeded();
+	const paragraph = (value: string) => activity.getByRole('paragraph').and(page.getByText(value, { exact: true }));
+	const startEdit = async () => {
+		await activity.getByRole('button', { name: EN.taskComments.ACTIONS, exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+	};
+	const editor = activity.getByPlaceholder('Edit your comment', { exact: true });
+	await expect(paragraph(reply.comment)).toBeVisible();
+	await startEdit();
+	await expect(editor).toHaveValue(root.comment);
+	await editor.fill('A discarded correction.');
+	await editor.press('Escape');
+	await expect(editor).toHaveCount(0);
+	await expect(paragraph(root.comment)).toBeVisible();
+	expect(writes).toEqual([]);
+	await startEdit();
+	await expect(editor).toHaveValue(root.comment);
+	const text = 'The review starts on Thursday.';
+	await editor.fill('  ' + text + '  ');
+	const changed = page.waitForResponse(
+		(resp) => resp.request().method() === 'PUT' && resp.url() === MOCK_API_ORIGIN + rootPath
+	);
+	await editor.press('Control+Enter');
+	const saved = await changed;
+	expect(saved.status()).toBe(200);
+	expect(saved.request().postDataJSON()).toEqual({
+		comment: text,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA
+	});
+	expect(await saved.json()).toMatchObject({ id: root.id, comment: text });
+	await expect(paragraph(text)).toBeVisible();
+	const fresh = commentsAfterReload(page, ids);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await activity.scrollIntoViewIfNeeded();
+	const response = await (await fresh).response();
+	expect(response?.status()).toBe(200);
+	expect((await response!.json()).items).toEqual([expect.objectContaining({ ...root, comment: text }), reply]);
+	await expect(paragraph(text)).toBeVisible();
+	await expect(paragraph(reply.comment)).toBeVisible();
+	expect(writes).toEqual(['PUT ' + rootPath]);
+});
+
+test('retrying a task attachment after its link was refused opens the file in a new tab', async ({
+	page,
+	context,
+	fixture
+}) => {
+	const { ids } = fixture;
+	const [pdf, note] = filesServed(ids);
+	await serveTaskDetail(page, ids, { files: [pdf, note] });
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const sourceUrl = page.url();
+	const files = page.getByRole('region', { name: EN.entityFiles.TITLE, exact: true });
+	const noteFile = files.getByTitle(fill(EN.entityFiles.OPEN, { name: NOTE_NAME }), { exact: true });
+	const pdfFile = files.getByTitle(fill(EN.entityFiles.OPEN, { name: FILE_NAME }), { exact: true });
+	const content = 'Review agenda\nConfirm delivery date.';
+	const fileUrl = MOCK_API_ORIGIN + '/fixture-files/agenda.txt';
+	const documents = '/api/plugins/docs/documents/';
+	const lookup = MOCK_API_ORIGIN + documents + note.documentId + '/download';
+	const reads: string[] = [];
+	const writes: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (url.origin !== MOCK_API_ORIGIN || !url.pathname.startsWith('/api/plugins/docs/')) return;
+		if (request.method() === 'GET' && url.pathname.startsWith(documents) && url.pathname.endsWith('/download'))
+			reads.push(request.url());
+		if (['PUT', 'POST', 'PATCH', 'DELETE'].includes(request.method()))
+			writes.push(request.method() + ' ' + url.pathname);
+	});
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	let refuse = true;
+	await page.route(lookup, async (route) => {
+		if (route.request().method() !== 'GET') return route.fallback();
+		if (refuse) {
+			await held;
+			return route.fulfill({
+				status: 503,
+				headers: CORS_HEADERS,
+				json: { message: 'File address temporarily unavailable' }
+			});
+		}
+		return route.fulfill({ headers: CORS_HEADERS, json: { url: fileUrl } });
+	});
+	await context.route(fileUrl, (route) => route.fulfill({ contentType: 'text/plain; charset=utf-8', body: content }));
+	try {
+		const [blank] = await Promise.all([page.waitForEvent('popup'), noteFile.click()]);
+		expect(blank.url()).toBe('about:blank');
+		const closed = blank.waitForEvent('close');
+		const refused = page.waitForResponse(
+			(response) => response.url() === lookup && response.request().method() === 'GET'
+		);
+		release();
+		expect((await refused).status()).toBe(503);
+		await closed;
+		await expect(
+			page.locator('[data-sonner-toast]').getByText(EN.entityFiles.OPEN_FAILED, { exact: true })
+		).toBeVisible();
+		await expect(page).toHaveURL(sourceUrl);
+		await expect(pdfFile).toBeVisible();
+		await expect(noteFile).toBeVisible();
+	} finally {
+		release();
+	}
+
+	refuse = false;
+	const [opened, reply, file] = await Promise.all([
+		page.waitForEvent('popup'),
+		page.waitForResponse((response) => response.url() === lookup && response.request().method() === 'GET'),
+		context.waitForEvent(
+			'response',
+			(response) => response.url() === fileUrl && response.request().isNavigationRequest()
+		),
+		noteFile.click()
+	]);
+	expect(reply.status()).toBe(200);
+	expect(await reply.json()).toEqual({ url: fileUrl });
+	expect(file.status()).toBe(200);
+	expect(await file.body()).toEqual(Buffer.from(content));
+	await expect(opened).toHaveURL(fileUrl);
+	await expect(opened.locator('pre')).toHaveText(content);
+	await expect(page).toHaveURL(sourceUrl);
+	await expect(pdfFile).toBeVisible();
+	expect(reads).toEqual([lookup, lookup]);
+	expect(writes).toEqual([]);
+});
+
+test('taking back a reaction on a task comment keeps the teammate’s reaction', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_COMMENT_REACTIONS_ENABLED: 'true' });
+	const [seed] = reactionsServed(ids);
+	const teammateOnly = { ...seed, count: 1 };
+	const mine = uuid('000000000311');
+	const both = {
+		...teammateOnly,
+		count: 2,
+		reactedByMe: true,
+		reactionId: mine,
+		reactors: [...seed.reactors, { employeeId: ids.employee, name: fixture.names.user, imageUrl: null }]
+	};
+	const { store } = await serveTaskDetail(page, ids, { comments: commentsServed(ids), reactions: [teammateOnly] });
+	const endpoint = MOCK_API_ORIGIN + '/api/reaction';
+	const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+	const toggleBody = { entity: 'Comment', entityId: COMMENT_ID, emoji: seed.emoji, ...scope };
+	const writes: unknown[] = [];
+	await page.route(endpoint, (route) => {
+		const request = route.request();
+		if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+		if (request.method() !== 'POST') return route.fallback();
+		const body = request.postDataJSON();
+		writes.push(body);
+		if (
+			body.entityId !== COMMENT_ID ||
+			body.emoji !== seed.emoji ||
+			body.entity !== 'Comment' ||
+			body.tenantId !== scope.tenantId ||
+			body.organizationId !== scope.organizationId
+		)
+			return route.fulfill({
+				status: 422,
+				headers: CORS_HEADERS,
+				json: { message: 'Unknown comment or reaction' }
+			});
+		if (store.reactions[0].reactedByMe) {
+			store.reactions = [teammateOnly];
+			return route.fulfill({ status: 201, headers: CORS_HEADERS, body: '' });
+		}
+		store.reactions = [both];
+		return route.fulfill({
+			status: 201,
+			headers: CORS_HEADERS,
+			json: { ...body, id: mine, employeeId: ids.employee }
+		});
+	});
+	const readSummary = () =>
+		page
+			.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === '/api/reaction/comments' &&
+					url.searchParams.get('entity') === 'Task' &&
+					url.searchParams.get('entityId') === ids.task &&
+					url.searchParams.get('tenantId') === ids.tenantA &&
+					url.searchParams.get('organizationId') === ids.organizationA
+				);
+			})
+			.then(async (request) => {
+				const response = await request.response();
+				expect(response?.status()).toBe(200);
+				return response!.json();
+			});
+	const readAfterReload = () =>
+		page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()).then(readSummary);
+	const first = readSummary();
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	expect(await first).toEqual([teammateOnly]);
+	const chip = sectionByHeading(page, C.ACTIVITY).getByRole('button', { name: /Fixture Teammate.*reacted with 👍/ });
+	const assertChip = async (joined: boolean) => {
+		await expect(chip).toHaveAttribute('aria-pressed', String(joined));
+		await expect(chip).toHaveText(joined ? '👍2' : '👍1');
+		await expect(chip).toHaveAccessibleName(
+			joined ? 'Fixture Teammate and You reacted with 👍' : 'Fixture Teammate reacted with 👍'
+		);
+	};
+	const toggle = async () => {
+		const updated = page
+			.waitForResponse((response) => response.url() === endpoint && response.request().method() === 'POST')
+			.then((response) => {
+				expect(response.status()).toBe(201);
+				return readSummary();
+			});
+		await chip.click();
+		return updated;
+	};
+	await assertChip(false);
+	expect(await toggle()).toEqual([both]);
+	await assertChip(true);
+	const joined = readAfterReload();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	expect(await joined).toEqual([both]);
+	await assertChip(true);
+	expect(await toggle()).toEqual([teammateOnly]);
+	await assertChip(false);
+	const remaining = readAfterReload();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	expect(await remaining).toEqual([teammateOnly]);
+	await assertChip(false);
+	expect(writes).toEqual([toggleBody, toggleBody]);
+});
+
+test('replacing a mention before posting a task comment keeps only the chosen teammate', async ({ page, fixture }) => {
+	const { ids, names } = fixture;
+	const [root] = commentsServed(ids);
+	const id = uuid('000000000b77');
+	const { store } = await serveTaskDetail(page, ids, { comments: [root] });
+	const isComment = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/comment';
+	const posts: Array<Record<string, unknown>> = [];
+	await page.route(isComment, (route) => {
+		if (route.request().method() !== 'POST') return route.fallback();
+		const body = route.request().postDataJSON() as Record<string, unknown>;
+		posts.push(body);
+		const saved = { ...root, ...body, id, createdAt: new Date().toISOString() };
+		store.comments.push(saved);
+		return route.fulfill({ status: 201, headers: CORS_HEADERS, json: saved });
+	});
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const activity = sectionByHeading(page, C.ACTIVITY);
+	await activity.scrollIntoViewIfNeeded();
+	const field = activity.getByRole('combobox', { name: EN.taskDrawer.ADD_COMMENT, exact: true });
+	const options = activity.getByRole('listbox', { name: EN.taskDrawer.MENTION, exact: true });
+	for (const name of [names.user, names.teammate]) {
+		await field.fill('@');
+		await options
+			.getByRole('option')
+			.filter({ has: page.getByText(name, { exact: true }) })
+			.click();
+		await expect(field).toHaveValue('@' + name + ' ');
+		await expect(options).toBeHidden();
+	}
+	const comment = '@' + names.teammate + ' please review the estimate.';
+	await field.press('End');
+	await page.keyboard.insertText('please review the estimate.');
+	await expect(field).toHaveValue(comment);
+	const [reply] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'POST' &&
+				isComment(new URL(resp.url()))
+		),
+		field.press('Control+Enter')
+	]);
+	const expected = {
+		comment,
+		entity: 'Task',
+		entityId: ids.task,
+		entityName: TASK_TITLE,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		mentionEmployeeIds: [ids.teammateEmployee]
+	};
+	expect(posts).toEqual([expected]);
+	expect(reply.status()).toBe(201);
+	expect(await reply.json()).toMatchObject({ id, ...expected });
+	const displayed = activity.getByRole('paragraph').filter({ hasText: comment });
+	await expect(displayed).toHaveText(comment);
+	const after = commentsAfterReload(page, ids);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await activity.scrollIntoViewIfNeeded();
+	const fresh = await (await after).response();
+	expect(fresh?.status()).toBe(200);
+	expect((await fresh!.json()).items).toContainEqual(expect.objectContaining({ id, ...expected }));
+	await expect(displayed).toHaveText(comment);
+	await expect(activity.getByText(root.comment, { exact: true })).toBeVisible();
+	expect(posts).toEqual([expected]);
+});
+
+test('creating a status on a task keeps the chosen glyph when the status is renamed before saving', async ({
+	page,
+	fixture
+}) => {
+	const { ids } = fixture;
+	const id = uuid('000000000b78');
+	const name = 'Ready for delivery';
+	const metadata = metadataServed(ids);
+	const items: Array<Record<string, unknown>> = [...metadata.taskStatuses.items];
+	const statuses = { items, total: items.length };
+	await serveTaskDetail(page, ids, { metadata: { ...metadata, taskStatuses: statuses } });
+	const createUrl = MOCK_API_ORIGIN + '/api/task-statuses';
+	const taskUrl = MOCK_API_ORIGIN + '/api/tasks/' + ids.task;
+	const writes: string[] = [];
+	page.on('request', (req) => {
+		if (
+			[createUrl, taskUrl].includes(req.url().split('?')[0]) &&
+			['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + new URL(req.url()).pathname);
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === createUrl,
+		(route) => {
+			if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (route.request().method() !== 'POST') return route.fallback();
+			const body = route.request().postDataJSON() as Record<string, unknown>;
+			const saved = { ...body, id, isSystem: false };
+			statuses.items.push(saved);
+			statuses.total = statuses.items.length;
+			return route.fulfill({ status: 201, headers: CORS_HEADERS, json: saved });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const status = page
+		.locator('div.grid > span > span.truncate')
+		.and(page.getByText('Status', { exact: true }))
+		.locator('../..')
+		.getByRole('button');
+	await status.click();
+	await page.getByRole('button', { name: 'Create status', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	const field = dialog.getByPlaceholder('Create new status', { exact: true });
+	await field.fill('Delivery review');
+	await dialog.getByRole('button', { name: /^status( type)?$/i }).click();
+	const list = page.getByRole('listbox');
+	await list
+		.getByRole('option')
+		.filter({ has: page.getByText('in progress', { exact: true }) })
+		.click();
+	await dialog.getByRole('button', { name: 'Icon: in progress. Change it', exact: true }).click();
+	await page.getByRole('searchbox', { name: 'Search icons', exact: true }).fill('verify');
+	const glyph = page.getByRole('button', { name: 'testing', exact: true });
+	await glyph.click();
+	await field.fill(name);
+	// Opening and cancelling Sort updates the parent form while it still holds the custom icon.
+	await dialog.getByRole('button', { name: 'Sort', exact: true }).click();
+	const sorting = page
+		.getByRole('dialog')
+		.filter({ has: page.getByRole('heading', { name: 'Sort task statuses', exact: true }) });
+	await sorting.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(sorting).toBeHidden();
+	const chosen = dialog.getByRole('button', { name: 'Icon: testing. Change it', exact: true });
+	await chosen.click();
+	await expect(glyph).toHaveAttribute('aria-pressed', 'true');
+	await page.keyboard.press('Escape');
+	await expect(field).toHaveValue(name);
+	const [created] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'POST' &&
+				resp.url().split('?')[0] === createUrl
+		),
+		dialog.getByRole('button', { name: 'Create', exact: true }).click()
+	]);
+	const expected = {
+		name,
+		value: 'ready-for-delivery',
+		icon: 'hugeicons:testing',
+		template: 'in-progress',
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		organizationTeamId: ids.teamA
+	};
+	expect(created.status()).toBe(201);
+	expect(created.request().postDataJSON()).toMatchObject(expected);
+	expect(await created.json()).toMatchObject({ id, ...expected });
+	await expect(dialog).toBeHidden();
+	const [read] = await Promise.all([
+		page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === '/api/task-metadata/bootstrap' &&
+						url.searchParams.get('organizationTeamId') === ids.teamA
+					);
+				})
+			),
+		page.reload({ waitUntil: 'domcontentloaded' })
+	]);
+	const fresh = await read.response();
+	expect(fresh?.status()).toBe(200);
+	expect((await fresh!.json()).taskStatuses.items).toContainEqual(expect.objectContaining({ id, ...expected }));
+	await status.click();
+	await expect(list.getByRole('option').filter({ has: page.getByText(name, { exact: true }) })).toHaveAttribute(
+		'aria-selected',
+		'false'
+	);
+	await expect(list.getByRole('option').filter({ has: page.getByText('open', { exact: true }) })).toHaveAttribute(
+		'aria-selected',
+		'true'
+	);
+	expect(writes).toEqual(['POST /api/task-statuses']);
 });

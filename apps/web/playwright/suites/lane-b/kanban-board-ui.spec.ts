@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Locator, Page, Request, Route } from '@playwright/test';
 
 import { expect, test } from '../../fixtures';
-import { APP_ORIGIN, signInAndVisit, type BootstrapFixture } from '../../helpers';
+import { APP_ORIGIN, overrideRuntimeEnv, signInAndVisit, type BootstrapFixture } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -171,7 +171,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - The filter menu's other submenus: this file drives `Priority` only, after measuring that `Issue type`, `Epic`,
  *   `Size` and `Labels` are all there (`p6.log` S2). `Labels`/`Size` need values the served board already has, so
  *   they are reachable but not driven here.
- * - Selecting cards and the bulk `POST /api/tasks/bulk-update` path: unreachable on this lane (finding 4).
+ * - Card selection and bulk writes are exercised below with the saved-views flag enabled for those cases.
  * - `PATCH /api/task-statuses/reorder` (`task-status.service.ts:121-151`): this board never calls it
  *   (`use-kanban-lanes.ts:208-220` writes `order` per status instead).
  * - The keyboard layer (`X` select, `M`/`A`/`L`, `/` focus): it is pinned by unit tests
@@ -482,7 +482,10 @@ async function serveBoard(page: Page, script: BoardScript, activeTaskId: string)
 			if (script.taskWriteRefusal) return answer(route, script.taskWriteRefusal.status, script.taskWriteRefusal);
 			const current = store.tasks.find((task) => task.id === taskId);
 			if (!current) return answer(route, 404, { statusCode: 404, message: `no task ${taskId} here` });
-			const merged = { ...current, ...(body as object) } as ServedTask;
+			const fields = { ...body };
+			// moveTimeLogs is a write option, separate from the returned task fields.
+			delete fields.moveTimeLogs;
+			const merged = { ...current, ...fields } as ServedTask;
 			const status = store.statuses.find((entry) => entry.id === merged.taskStatusId);
 			merged.status = status ? status.name : merged.status;
 			store.tasks = store.tasks.map((task) => (task.id === taskId ? merged : task));
@@ -849,6 +852,76 @@ test('the board prints one lane per status, a rail for the collapsed one, and th
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('clearing a board search keeps only the card that stayed visible selected', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const script = boardScript(fixture);
+	const api = await openBoard(page, fixture, script);
+	await openLaneReady(page);
+	const [hiddenBySearch, , keptBySearch] = script.tasks;
+	const keptCard = cardOf(page, keptBySearch.id);
+	const hiddenCard = cardOf(page, hiddenBySearch.id);
+	const kept = keptCard.getByRole('checkbox', { name: `Select ${keptBySearch.title}`, exact: true });
+	const hidden = hiddenCard.getByRole('checkbox', { name: `Select ${hiddenBySearch.title}`, exact: true });
+
+	await keptCard.hover();
+	await kept.click();
+	await hidden.click();
+	await expect(kept).toBeChecked();
+	await expect(hidden).toBeChecked();
+
+	const search = page.getByRole('searchbox', { name: K.SEARCH_TASKS });
+	await search.fill(keptBySearch.title);
+	await expect(kept).toBeChecked();
+	await expect(hiddenCard).toHaveCount(0);
+	await page.getByRole('button', { name: C.CLEAR, exact: true }).click();
+	await expect(search).toHaveValue('');
+	await expect(hidden).toBeVisible();
+	await expect(hidden).not.toBeChecked();
+	await expect(kept).toBeChecked();
+	expect(api.writesOf('PUT', TASKS_ROUTE + '/')).toHaveLength(0);
+});
+
+test('moves two selected team tasks to Code review and shows both on the Kanban board', async ({ page, fixture }) => {
+	const script = boardScript(fixture, { count: 7 });
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const selected = script.tasks.slice(0, 2);
+	const untouched = script.tasks[6];
+	const review = script.statuses[2];
+	await signInAndVisit(page, fixture, '/team/tasks');
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	for (const task of selected) {
+		await grid.getByRole('checkbox', { name: `Select ${task.title}`, exact: true }).click();
+	}
+	await page.getByRole('toolbar').getByRole('button', { name: 'Status', exact: true }).click();
+	const choice = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(/^code review$/i) });
+	await expect(choice).toBeVisible();
+	await choice.click();
+	const taskWrites = () => api.writesOf('PUT', TASKS_ROUTE + '/');
+	await expect.poll(() => taskWrites().length).toBe(2);
+	expect(
+		taskWrites()
+			.map((write) => write.path)
+			.sort()
+	).toEqual(selected.map((task) => TASKS_ROUTE + '/' + task.id).sort());
+	for (const write of taskWrites()) {
+		expect(write.body).toMatchObject({ status: review.name, taskStatusId: review.id });
+	}
+	for (const task of selected) {
+		await expect(
+			grid.locator(`[data-task-id="${task.id}"]`).getByRole('button', { name: /^Status: code review$/i })
+		).toBeVisible();
+	}
+
+	await page.goto(APP_ORIGIN + KANBAN_PATH, { waitUntil: 'domcontentloaded' });
+	const reviewCards = laneCards(page, laneLabel(review.name));
+	await expect(reviewCards).toHaveCount(2);
+	for (const task of selected) await expect(reviewCards.filter({ hasText: task.title })).toBeVisible();
+	await expect(laneCards(page, laneLabel('open')).filter({ hasText: untouched.title })).toBeVisible();
+});
+
 test('dragging a card into another lane sends the whole task, and the lane it lands in survives a reload', async ({
 	page,
 	fixture,
@@ -942,11 +1015,22 @@ test('a card dropped inside its own lane reorders it with no write, and a stray 
 	const hostFrom = laneIds.indexOf(hostId);
 
 	const dropOnBottomEdge = async (taskId: string, hostTaskId: string) => {
+		const host = cardOf(page, hostTaskId);
+		await host.scrollIntoViewIfNeeded();
 		const from = await cardDragPoint(page, taskId);
-		const hostBox = (await cardDragPoint(page, hostTaskId)).box;
-		// the bottom edge of the card below: a drop inside the dragged card's own slot returns before any move
-		// (`kanban-board.tsx:92-95`), which is what `p2.log` P4 measured
-		await dragByMouse(page, from, { x: hostBox.x + 14, y: hostBox.y + hostBox.height - 6 });
+		await page.mouse.move(from.x, from.y);
+		await page.mouse.down();
+		try {
+			await page.mouse.move(from.x, from.y + 26, { steps: 5 });
+			await expect(cardOf(page, taskId).locator('article')).toHaveClass(/\bopacity-40\b/);
+			// Measure after drag start. The cards can change height as the board finishes loading after reload.
+			const box = await boxOf(host);
+			await page.mouse.move(box.x + 14, box.y + box.height * 0.75, { steps: 12 });
+			const bottomEdge = host.locator(':scope > span[aria-hidden="true"][class*="-bottom-"]');
+			await expect(bottomEdge).toBeVisible();
+		} finally {
+			await page.mouse.up();
+		}
 	};
 
 	await dropOnBottomEdge(movedId, hostId);
@@ -1565,6 +1649,41 @@ test('a team avatar narrows the board to that person and writes the pick into ?e
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('clearing a task search keeps the selected creation day', async ({ page, fixture, shield }) => {
+	const today = new Date(2026, 0, 1, 0, 1);
+	const dayOffsets = [0, 0, -1, 1, 0, 0];
+	const script = boardScript(fixture, { count: dayOffsets.length, dayOffsets, today });
+	const api = await openBoard(page, fixture, script);
+	await openLaneReady(page);
+	await page.clock.setFixedTime(today);
+
+	const daySwitch = page.getByRole('tablist', { name: K.CREATION_DAY });
+	const todayTab = daySwitch.getByRole('tab', { name: C.TODAY, exact: true });
+	const search = page.getByRole('searchbox', { name: K.SEARCH_TASKS });
+	const yesterdayTask = script.tasks[2];
+	const todayTasks = script.tasks.filter((_, index) => dayOffsets[index] === 0);
+	const visibleIds = () => boardCardIds(page).then(sorted);
+
+	await expect(cardOf(page, yesterdayTask.id)).toBeVisible();
+	await todayTab.click();
+	await expect.poll(visibleIds).toEqual(cardIdsShown(script, todayTasks));
+	await search.fill(yesterdayTask.title);
+	await expect.poll(visibleIds).toEqual([]);
+	await expect(
+		page.getByText(pluralOf(K.TASKS_HIDDEN_BY_FILTERS, script.tasks.length), { exact: true })
+	).toBeVisible();
+
+	await page.getByRole('button', { name: C.CLEAR, exact: true }).click();
+	await expect(search).toHaveValue('');
+	await expect(todayTab).toHaveAttribute('aria-selected', 'true');
+	await expect.poll(visibleIds).toEqual(cardIdsShown(script, todayTasks));
+	await daySwitch.getByRole('tab', { name: C.FILTER_ALL, exact: true }).click();
+	await expect.poll(visibleIds).toEqual(cardIdsShown(script, script.tasks));
+	await expect(cardOf(page, yesterdayTask.id)).toBeVisible();
+	expect(api.writes()).toEqual([]);
+	expect(consoleFindings(shield)).toEqual([]);
+});
+
 test('reloading a member-filtered board clears the search and shows that teammate’s cards again', async ({
 	page,
 	fixture,
@@ -1687,6 +1806,63 @@ test('the toolbar search and the property filter menu narrow the board without a
 	expect(api.writes()).toEqual([]);
 
 	expect(consoleFindings(shield)).toEqual([]);
+});
+
+test('canceling a new card in one lane creates nothing before adding a card to another lane', async ({
+	page,
+	fixture
+}) => {
+	const script = boardScript(fixture);
+	const api = await openBoard(page, fixture, script);
+	await openLaneReady(page);
+	const first = script.statuses[0];
+	const second = script.statuses[1];
+	const cancelTitle = 'Abandoned outline';
+	const createTitle = 'Review the design';
+
+	await laneAddButton(page, laneLabel(first.name)).click();
+	const cancelModal = page.getByRole('dialog');
+	const cancelField = page.getByRole('textbox', { name: F.TASK_INPUT_PLACEHOLDER });
+	await cancelField.fill(cancelTitle);
+	await cancelModal.getByRole('button', { name: 'Close', exact: true }).click({ timeout: 15_000 });
+	await expect(cancelField).toHaveCount(0);
+	await expect(cancelModal).toHaveCount(0);
+	expect(api.writesOf('POST', TASKS_ROUTE)).toHaveLength(0);
+
+	await laneAddButton(page, laneLabel(second.name)).click({ timeout: 15_000 });
+	const modal = page.getByRole('dialog');
+	const titleField = page.getByRole('textbox', { name: F.TASK_INPUT_PLACEHOLDER });
+	const submit = modal.getByRole('button', { name: C.CREATE_TASK });
+	await expect(titleField).toHaveValue('');
+	await expect(submit).toBeDisabled();
+	await titleField.fill(createTitle);
+	const [createdResponse] = await Promise.all([
+		page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname === TASKS_ROUTE),
+		submit.click()
+	]);
+
+	expect(createdResponse.ok()).toBe(true);
+	const writes = api.writesOf('POST', TASKS_ROUTE);
+	expect(writes).toHaveLength(1);
+	const payload = writes[0].body;
+	expect(payload).toMatchObject({
+		title: createTitle,
+		status: second.name,
+		taskStatusId: second.id,
+		teams: [{ id: fixture.ids.teamA }]
+	});
+	expect(JSON.stringify(payload)).not.toContain(cancelTitle);
+
+	const created = api.tasks[api.tasks.length - 1];
+	await expect(cardOf(page, created.id)).toContainText(createTitle);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await openLaneReady(page);
+	await expect(laneSection(page, laneLabel(second.name)).locator(`[data-task-id="${created.id}"]`)).toContainText(
+		createTitle
+	);
+	await expect(page.getByText(cancelTitle, { exact: true })).toHaveCount(0);
+	await expect(laneCards(page, laneLabel(first.name))).toHaveCount(servedLaneIds(script, first.id).length);
+	await expect(laneCards(page, laneLabel(second.name))).toHaveCount(servedLaneIds(script, second.id).length + 1);
 });
 
 test('the lane Create task button posts a task into that lane, and the card appears without a reload', async ({
@@ -1829,4 +2005,401 @@ test("a team with no task statuses gets the board's own empty state instead of l
 	expect(api.writes()).toEqual([]);
 
 	expect(consoleFindings(shield)).toEqual([]);
+});
+
+async function serveBulkStatusUpdates(page: Page, api: BoardApi, refusedId?: string) {
+	type Change = { taskStatusId: string };
+	type Bulk = { items?: Array<{ taskId: string; changes: Change }>; taskIds?: string[]; changes?: Change };
+	const requests: Bulk[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === TASKS_ROUTE + '/bulk-update',
+		async (route) => {
+			const request = route.request();
+			if (request.method() !== 'POST') return route.fallback();
+			const body: Bulk = request.postDataJSON();
+			requests.push(body);
+			const items = body.items ?? (body.taskIds ?? []).map((taskId) => ({ taskId, changes: body.changes }));
+			const results = items.map(({ taskId, changes }) => {
+				const task = api.tasks.find((row) => row.id === taskId);
+				const status = api.statuses.find((row) => row.id === changes?.taskStatusId);
+				if (!task || !status || taskId === refusedId)
+					return { taskId, ok: false, error: 'Task update refused' };
+				const previous = { taskStatusId: task.taskStatusId };
+				task.taskStatusId = status.id;
+				task.status = status.name;
+				return { taskId, ok: true, previous };
+			});
+			const applied = results.filter((result) => result.ok).length;
+			return route.fulfill({
+				status: 200,
+				headers: CORS_HEADERS,
+				json: { applied, refused: results.length - applied, results }
+			});
+		}
+	);
+	return requests;
+}
+
+test('undoing a partially accepted task update restores only the task that changed', async ({ page, fixture }) => {
+	const script = boardScript(fixture);
+	const [changed, untouched, refused] = script.tasks;
+	const [open, , review] = script.statuses;
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const requests = await serveBulkStatusUpdates(page, api, refused.id);
+	await signInAndVisit(page, fixture, '/team/tasks');
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const statusOf = (id: string, name: string) =>
+		grid.locator(`[data-task-id="${id}"]`).getByRole('button', { name: new RegExp('^Status: ' + name + '$', 'i') });
+	await expect(statusOf(changed.id, 'open')).toBeVisible();
+	await expect(statusOf(refused.id, 'in progress')).toBeVisible();
+	for (const task of [changed, refused])
+		await grid.getByRole('checkbox', { name: 'Select ' + task.title, exact: true }).click();
+	await page.getByRole('toolbar').getByRole('button', { name: 'Status', exact: true }).click();
+	await page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(/^code review$/i) })
+		.click();
+	const notice = page.locator('[data-sonner-toast]').filter({ hasText: /1 changed, 1 refused/i });
+	await expect(notice).toBeVisible();
+	const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+	expect(requests).toEqual([
+		{ ...scope, taskIds: expect.arrayContaining([changed.id, refused.id]), changes: { taskStatusId: review.id } }
+	]);
+	expect(requests[0].taskIds).toHaveLength(2);
+	await expect(statusOf(changed.id, 'code review')).toBeVisible();
+	await expect(statusOf(refused.id, 'in progress')).toBeVisible();
+	await notice.getByRole('button', { name: 'Undo', exact: true }).click();
+	await expect(page.getByText('1 task put back.', { exact: true })).toBeVisible();
+	expect(requests[1]).toEqual({ ...scope, items: [{ taskId: changed.id, changes: { taskStatusId: open.id } }] });
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.method() === 'GET' &&
+					request.frame() === page.mainFrame() &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === TEAM_TASKS_ROUTE
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await read).response();
+	expect(response?.status()).toBe(200);
+	const saved = await response!.json();
+	expect(saved.items).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ id: changed.id, taskStatusId: open.id }),
+			expect.objectContaining({ id: refused.id, taskStatusId: script.statuses[1].id }),
+			expect.objectContaining({ id: untouched.id, taskStatusId: open.id })
+		])
+	);
+	await expect(statusOf(changed.id, 'open')).toBeVisible();
+	await expect(statusOf(untouched.id, 'open')).toBeVisible();
+	await expect(statusOf(refused.id, 'in progress')).toBeVisible();
+	expect(requests).toHaveLength(2);
+	expect(api.writes()).toEqual([]);
+});
+
+test('moving a range of board cards with Shift updates only the selected tasks', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const script = boardScript(fixture, { count: 9 });
+	script.tasks = script.tasks.filter((task) => script.statuses.some((status) => status.id === task.taskStatusId));
+	const open = script.statuses.find((status) => status.name === 'open')!;
+	const review = script.statuses.find((status) => status.name === 'code-review')!;
+	const expected = servedLaneIds(script, open.id);
+	expect(expected).toHaveLength(4);
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const requests = await serveBulkStatusUpdates(page, api);
+	await signInAndVisit(page, fixture, KANBAN_PATH);
+	await openLaneReady(page);
+	await expect.poll(() => cardIdsOf(page, laneLabel(open.name))).toEqual(expected);
+	const range = expected.slice(0, 3);
+	const checkbox = (id: string) =>
+		cardOf(page, id).getByRole('checkbox', {
+			name: `Select ${script.tasks.find((task) => task.id === id)!.title}`,
+			exact: true
+		});
+	await cardOf(page, range[0]).hover();
+	await checkbox(range[0]).click();
+	await cardOf(page, range[2]).hover();
+	await checkbox(range[2]).click({ modifiers: ['Shift'] });
+	for (const id of range) await expect(checkbox(id)).toBeChecked();
+	await expect(checkbox(expected[3])).not.toBeChecked();
+	await page.getByRole('toolbar').getByRole('button', { name: 'Status', exact: true }).click();
+	await page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(/^code review$/i) })
+		.click();
+	await expect.poll(() => requests.length).toBe(1);
+	expect(requests[0]).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		taskIds: expect.arrayContaining(range),
+		changes: { taskStatusId: review.id }
+	});
+	expect(requests[0].taskIds).toHaveLength(range.length);
+	await expect.poll(async () => (await cardIdsOf(page, laneLabel(review.name))).sort()).toEqual([...range].sort());
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(async () => (await cardIdsOf(page, laneLabel(review.name))).sort()).toEqual([...range].sort());
+	await expect.poll(() => cardIdsOf(page, laneLabel(open.name))).toEqual([expected[3]]);
+	expect(requests).toHaveLength(1);
+	expect(api.writesOf('PUT', TASKS_ROUTE + '/')).toHaveLength(0);
+});
+
+test('assigning a teammate to selected cards preserves the people already assigned', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const script = boardScript(fixture);
+	const [first, untouched, alreadyAssigned] = script.tasks;
+	const teammate = alreadyAssigned.members[0];
+	const memberId = fixture.ids.teammateEmployee;
+	expect(teammate.id).toBe(memberId);
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const bulkPath = TASKS_ROUTE + '/bulk-update';
+	const writes: Array<unknown> = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === bulkPath,
+		async (route) => {
+			const req = route.request();
+			if (req.method() !== 'POST') return route.fallback();
+			const body = req.postDataJSON() as { taskIds: string[]; changes: { addMemberIds: string[] } };
+			writes.push(body);
+			const results = body.taskIds.map((taskId) => {
+				const task = api.tasks.find((item) => item.id === taskId);
+				if (!task || body.changes.addMemberIds.length !== 1 || body.changes.addMemberIds[0] !== teammate.id)
+					return { taskId, ok: false, error: 'Unknown assignment' };
+				const previous = { setMemberIds: task.members.map((member) => member.id) };
+				if (!previous.setMemberIds.includes(teammate.id)) task.members = [...task.members, teammate];
+				return { taskId, ok: true, previous };
+			});
+			const applied = results.filter((item) => item.ok).length;
+			return route.fulfill({
+				status: 200,
+				headers: CORS_HEADERS,
+				json: { applied, refused: results.length - applied, results }
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, KANBAN_PATH);
+	await openLaneReady(page);
+	const check = (task: ServedTask) =>
+		cardOf(page, task.id).getByRole('checkbox', { name: 'Select ' + task.title, exact: true });
+	for (const task of [first, alreadyAssigned]) {
+		await cardOf(page, task.id).hover();
+		await check(task).click();
+		await expect(check(task)).toBeChecked();
+	}
+	await expect(check(alreadyAssigned)).toBeFocused();
+	await page.keyboard.press('a');
+	const choice = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(fixture.names.teammate, { exact: true }) });
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(resp) => resp.request().method() === 'POST' && resp.url().split('?')[0] === MOCK_API_ORIGIN + bulkPath
+		),
+		choice.click()
+	]);
+	expect(await saved.json()).toMatchObject({ applied: 2, refused: 0 });
+	const body = saved.request().postDataJSON();
+	expect(body).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		taskIds: expect.arrayContaining([first.id, alreadyAssigned.id]),
+		changes: { addMemberIds: [memberId] }
+	});
+	expect(body.taskIds).toHaveLength(2);
+	await page
+		.getByRole('button', { name: filled(K.SHOW_MEMBER_TASKS, { name: fixture.names.teammate }), exact: true })
+		.click();
+	await expect.poll(() => boardCardIds(page).then(sorted)).toEqual(sorted([first.id, alreadyAssigned.id]));
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + TEAM_TASKS_ROUTE
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	const { items } = (await read!.json()) as { items: ServedTask[] };
+	const members = (id: string) =>
+		items
+			.find((task) => task.id === id)
+			?.members.map((member) => member.id)
+			.sort();
+	expect(members(first.id)).toEqual(sorted([fixture.ids.employee, memberId]));
+	expect(members(alreadyAssigned.id)).toEqual([memberId]);
+	expect(members(untouched.id)).toEqual([]);
+	await expect.poll(() => boardCardIds(page).then(sorted)).toEqual(sorted([first.id, alreadyAssigned.id]));
+	expect(writes).toEqual([body]);
+	expect(api.writesOf('PUT', TASKS_ROUTE + '/')).toHaveLength(0);
+});
+
+test('moving the focused task to a project leaves the other selected rows in place', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const script = boardScript(fixture);
+	script.tasks = script.tasks.slice(0, 3);
+	const [first, second, target] = script.tasks;
+	const api = await serveBoard(page, script, fixture.ids.task);
+	await signInAndVisit(page, fixture, '/team/tasks');
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const checkbox = (task: ServedTask) => grid.getByRole('checkbox', { name: 'Select ' + task.title, exact: true });
+	for (const task of [first, second]) {
+		await checkbox(task).click();
+		await expect(checkbox(task)).toBeChecked();
+	}
+	await expect(checkbox(target)).not.toBeChecked();
+	const row = grid.locator('[data-task-id="' + target.id + '"]');
+	const openProjects = async () => {
+		await row.focus();
+		await expect(row).toBeFocused();
+		await page.keyboard.press('m');
+	};
+	const option = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText('Fixture Project', { exact: true }) });
+	await openProjects();
+	await expect(option).toHaveAttribute('aria-selected', 'false');
+	const writePath = TASKS_ROUTE + '/' + target.id;
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(response) => response.url() === MOCK_API_ORIGIN + writePath && response.request().method() === 'PUT'
+		),
+		option.click()
+	]);
+	expect(saved.status()).toBe(200);
+	expect(saved.request().postDataJSON()).toMatchObject({ projectId: fixture.ids.project, moveTimeLogs: true });
+	expect(await saved.json()).toMatchObject({ id: target.id, projectId: fixture.ids.project });
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + TEAM_TASKS_ROUTE
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	const { items } = (await read!.json()) as { items: Array<{ id: string; projectId?: string | null }> };
+	expect(Object.fromEntries(items.map((item) => [item.id, item.projectId ?? null]))).toEqual({
+		[first.id]: null,
+		[second.id]: null,
+		[target.id]: fixture.ids.project
+	});
+	await openProjects();
+	await expect(option).toHaveAttribute('aria-selected', 'true');
+	expect(api.writes().map(({ method, path }) => ({ method, path }))).toEqual([{ method: 'PUT', path: writePath }]);
+});
+
+test('selecting all filtered team tasks from a focused row moves only the matches to review', async ({
+	page,
+	fixture
+}) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+
+	const script = boardScript(fixture);
+	script.tasks = script.tasks.slice(0, 3);
+
+	const [reviewOne, reviewTwo, unrelated] = script.tasks;
+	reviewOne.title = 'Review packet alpha';
+	reviewTwo.title = 'Review packet beta';
+	unrelated.title = 'Unrelated item';
+
+	const [, inProgress, review] = script.statuses;
+	const api = await serveBoard(page, script, fixture.ids.task);
+	const requests = await serveBulkStatusUpdates(page, api);
+	await signInAndVisit(page, fixture, '/team/tasks');
+
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const checkbox = (task: ServedTask) =>
+		grid.locator(`[data-task-id="${task.id}"]`).getByRole('checkbox', {
+			name: `Select ${task.title}`,
+			exact: true
+		});
+	const statusOf = (id: string, name: string) =>
+		grid.locator(`[data-task-id="${id}"]`).getByRole('button', { name: new RegExp(`^Status: ${name}$`, 'i') });
+
+	await expect(statusOf(reviewOne.id, 'open')).toBeVisible();
+	await expect(statusOf(reviewTwo.id, 'open')).toBeVisible();
+	await expect(statusOf(unrelated.id, 'in progress')).toBeVisible();
+
+	await page.getByRole('searchbox', { name: 'Search tasks', exact: true }).fill('Review packet');
+
+	await expect(checkbox(reviewOne)).toBeVisible();
+	await expect(checkbox(reviewTwo)).toBeVisible();
+	await expect(grid.locator(`[data-task-id="${unrelated.id}"]`)).toBeHidden();
+
+	const first = grid.locator(`[data-task-id="${reviewOne.id}"]`);
+	await first.focus();
+	await expect(first).toBeFocused();
+	await page.keyboard.press('Control+KeyA');
+
+	await expect(checkbox(reviewOne)).toBeChecked();
+	await expect(checkbox(reviewTwo)).toBeChecked();
+
+	await page.getByRole('toolbar').getByRole('button', { name: 'Status', exact: true }).click();
+	const saved = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + TASKS_ROUTE + '/bulk-update'
+	);
+	await page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(/^code review$/i) })
+		.click();
+
+	const response = await saved;
+	expect(response.status()).toBe(200);
+	const ids = [reviewOne.id, reviewTwo.id].sort();
+	const body = response.request().postDataJSON();
+	expect(body).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		taskIds: expect.arrayContaining(ids),
+		changes: { taskStatusId: review.id }
+	});
+	expect(body.taskIds).toHaveLength(2);
+	const result = await response.json();
+	expect(result).toMatchObject({ applied: 2, refused: 0 });
+	expect(result.results.map((item: { taskId: string; ok: boolean }) => [item.taskId, item.ok]).sort()).toEqual(
+		ids.map((id) => [id, true])
+	);
+	await expect(statusOf(reviewOne.id, 'code review')).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + TEAM_TASKS_ROUTE
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const readResponse = await (await fresh).response();
+	expect(readResponse?.status()).toBe(200);
+	const { items } = (await readResponse!.json()) as { items: ServedTask[] };
+	expect(Object.fromEntries(items.map((item) => [item.id, item.taskStatusId]))).toEqual({
+		[reviewOne.id]: review.id,
+		[reviewTwo.id]: review.id,
+		[unrelated.id]: inProgress.id
+	});
+	await expect(statusOf(reviewOne.id, 'code review')).toBeVisible();
+	await expect(statusOf(reviewTwo.id, 'code review')).toBeVisible();
+	await expect(statusOf(unrelated.id, 'in progress')).toBeVisible();
+	expect(requests).toEqual([body]);
 });

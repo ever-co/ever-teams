@@ -1595,6 +1595,93 @@ test('a reorder the server refuses: the rows go back to where they were, and the
 	expect(consoleFindings(shield, [armedRefusal('PATCH', REORDER_ROUTE, 400), devMutationLine])).toEqual([]);
 });
 
+test('a refused task move preserves the status and narrows the next delete', async ({ page, fixture }) => {
+	const { api, statuses } = await openStatusesPage(page, fixture);
+	const blocked = api.tasks.filter((task) => task.status === 'blocked');
+	expect(blocked).toHaveLength(2);
+
+	const failedId = blocked[0].id;
+	const otherId = blocked[1].id;
+	let refusal = 0;
+
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === `${TASKS_ROUTE}/${failedId}`,
+		async (route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			if (refusal === 0) {
+				refusal += 1;
+				return route.fulfill({
+					status: 400,
+					headers: { ...CORS_HEADERS, 'content-type': 'application/json' },
+					body: JSON.stringify({ statusCode: 400, message: 'task move refused' })
+				});
+			}
+			return route.fallback();
+		}
+	);
+
+	const rowsBefore = await orderOf(page);
+	await openRowMenu(page, statuses.blocked.id);
+	await page.getByRole('menuitem', { name: copyOf.menuDelete, exact: true }).click({ timeout: 15_000 });
+	const dialog = deleteDialogOf(page);
+	await expect(dialog).toBeVisible({ timeout: 30_000 });
+	await expect(dialog).toContainText(copyOf.deleteStatusTasks(2), { timeout: 60_000 });
+	await dialog.getByRole('button', { name: copyOf.deleteConfirm, exact: true }).click({ timeout: 15_000 });
+
+	await expect(dialog).toContainText(copyOf.reason('INVALID'), { timeout: 30_000 });
+	expect(refusal).toBe(1);
+	await expect.poll(() => api.tasks.find((task) => task.id === failedId)?.status).toBe('blocked');
+	await expect.poll(() => api.tasks.find((task) => task.id === otherId)?.status).toBe('open');
+
+	await expect.poll(() => orderOf(page)).toEqual(rowsBefore);
+	await expect(rowOf(page, statuses.blocked.id)).toBeVisible();
+	expect(await announceTextOf(page)).not.toBe(copyOf.announceDeleted('blocked'));
+
+	await page.reload();
+	await expect
+		.poll(() =>
+			api.tasks
+				.filter((task) => task.status === 'blocked')
+				.map((task) => task.id)
+				.sort()
+		)
+		.toEqual([failedId]);
+
+	await openRowMenu(page, statuses.blocked.id);
+	await page.getByRole('menuitem', { name: copyOf.menuDelete, exact: true }).click({ timeout: 15_000 });
+	const retryDialog = deleteDialogOf(page);
+	await expect(retryDialog).toBeVisible({ timeout: 30_000 });
+	await expect(retryDialog).toContainText(copyOf.deleteStatusTasks(1), { timeout: 60_000 });
+
+	const beforeRetry = api.writes().length;
+	expect(api.writesOf('DELETE', `${STATUSES_ROUTE}/${statuses.blocked.id}`)).toEqual([]);
+	await retryDialog.getByRole('button', { name: copyOf.deleteConfirm, exact: true }).click({ timeout: 15_000 });
+
+	await expect
+		.poll(
+			() =>
+				api
+					.writes()
+					.slice(beforeRetry)
+					.map((call) => `${call.method} ${call.path}`),
+			{ timeout: 30_000 }
+		)
+		.toEqual([`PUT ${TASKS_ROUTE}/${failedId}`, `DELETE ${STATUSES_ROUTE}/${statuses.blocked.id}`]);
+
+	await expect(retryDialog).toHaveCount(0);
+	await page.reload();
+	await expect(rowOf(page, statuses.open.id)).toBeVisible();
+	await expect(rowOf(page, statuses.blocked.id)).toHaveCount(0);
+	expect(api.tasks.find((task) => task.id === failedId)?.status).toBe('open');
+	expect(api.tasks.find((task) => task.id === otherId)?.status).toBe('open');
+	expect(api.writesOf('DELETE', `${STATUSES_ROUTE}/${statuses.blocked.id}`)).toHaveLength(1);
+
+	report(
+		'refused task move',
+		api.writes().map((call) => `${call.method} ${call.path}`)
+	);
+});
+
 test('a delete the server refuses: the task moves were already sent, the row stays, and the reason is in the dialog', async ({
 	page,
 	fixture,
@@ -1789,6 +1876,41 @@ test('a person who may not write: the hint, no write control, and every row acti
 		]);
 	report('read only', { rows: (await rowsOf(page)).length, writes: api.writes().length });
 	expect(consoleFindings(shield)).toEqual([]);
+});
+
+test('changing only a task status color keeps its name and group after reload', async ({ page, fixture }) => {
+	const { api, statuses } = await openStatusesPage(page, fixture);
+	const id = statuses.signed.id;
+	const path = `${STATUSES_ROUTE}/${id}`;
+	const sibling = statuses.blocked;
+	const initialOrder = await orderOf(page);
+	await expect(iconOf(page, id)).toHaveAttribute('style', glyphStyle('#22c55e'));
+	await openEditorOf(page, id);
+	await editorOf(page).locator('button[aria-label="#EC4899"]').click();
+	const [response] = await Promise.all([
+		page.waitForResponse(
+			(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + path
+		),
+		saveButtonOf(page).click()
+	]);
+	expect(response.ok()).toBe(true);
+	await expect(iconOf(page, id)).toHaveAttribute('style', glyphStyle('#EC4899'));
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(iconOf(page, id)).toHaveAttribute('style', glyphStyle('#EC4899'));
+	await expect.poll(() => orderOf(page)).toEqual(initialOrder);
+	await expect(iconOf(page, sibling.id)).toHaveAttribute('style', glyphStyle('#ef4444'));
+	expect(api.writes()).toEqual([
+		expect.objectContaining({
+			method: 'PUT',
+			path,
+			body: expect.objectContaining({
+				name: statuses.signed.name,
+				color: '#EC4899',
+				tenantId: fixture.ids.tenantA,
+				organizationId: fixture.ids.organizationA
+			})
+		})
+	]);
 });
 
 test('a refused status rename can be corrected in the same editor and read back after reload', async ({

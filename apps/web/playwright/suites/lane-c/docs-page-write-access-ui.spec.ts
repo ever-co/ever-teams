@@ -368,6 +368,220 @@ async function docsWritesLogged(mock: {
 	);
 }
 
+async function openAutosavedDocument(page: Page, fixture: BootstrapFixture) {
+	const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	const contentUrl = documentUrl + '/content';
+	const initialPage = stubPageOf(fixture, { canWrite: true });
+	let stored = initialPage;
+	const saves: Array<Record<string, unknown>> = [];
+	await openDocsPage(page, fixture, { canWrite: true });
+	const editor = editableEditor(page);
+	await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await page.route(
+		(url) => [documentUrl, contentUrl].includes(url.origin + url.pathname),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (request.method() === 'PUT' && url.origin + url.pathname === contentUrl) {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				saves.push(body);
+				stored = {
+					...stored,
+					contentJson: body.contentJson,
+					contentHtml: body.contentHtml,
+					version: Number(stored.version) + 1,
+					updatedAt: new Date(Date.parse(String(stored.updatedAt)) + 1000).toISOString()
+				};
+				return route.fulfill({ status: 200, headers: CORS_HEADERS, json: stored });
+			}
+			if (request.method() === 'GET' && url.origin + url.pathname === documentUrl) {
+				return route.fulfill({ status: 200, headers: CORS_HEADERS, json: stored });
+			}
+			return route.fallback();
+		}
+	);
+	return { documentUrl, contentUrl, initialPage, editor, saves };
+}
+
+test('restoring a previewed document version replaces the current content after reload', async ({ page, fixture }) => {
+	const documentPath = DOCS_BASE + '/' + PAGE_ID;
+	const versionsPath = documentPath + '/versions';
+	const older = {
+		id: 'revision-one',
+		documentId: PAGE_ID,
+		name: 'First outline',
+		lastSavedAt: '2026-01-03T11:00:00Z',
+		contentHtml: '<p>Publish the first outline.</p>',
+		contentJson: {
+			type: 'doc',
+			content: [
+				{
+					type: 'paragraph',
+					attrs: { blockId: BLOCK_PARAGRAPH },
+					content: [{ type: 'text', text: 'Publish the first outline.' }]
+				}
+			]
+		}
+	};
+	const newer = {
+		id: 'revision-two',
+		documentId: PAGE_ID,
+		name: 'Second outline',
+		lastSavedAt: '2026-01-04T11:00:00Z'
+	};
+	const previewPath = versionsPath + '/' + older.id;
+	const restorePath = previewPath + '/restore';
+	const writes = docsWritesSent(page);
+	await openDocsPage(page, fixture, { canWrite: true });
+	const editor = editableEditor(page);
+	await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	let stored = stubPageOf(fixture, { canWrite: true });
+	await page.route(
+		(url) =>
+			url.origin === MOCK_API_ORIGIN && (url.pathname === documentPath || url.pathname.startsWith(versionsPath)),
+		async (route) => {
+			const method = route.request().method();
+			const path = new URL(route.request().url()).pathname;
+			const reply = (json: unknown) => route.fulfill({ status: 200, headers: CORS_HEADERS, json });
+			if (method === 'GET' && path === documentPath) return reply(stored);
+			if (method === 'GET' && path === versionsPath) return reply({ items: [newer, older], total: 2 });
+			if (method === 'GET' && path === previewPath) return reply(older);
+			if (method === 'POST' && path === restorePath) {
+				stored = {
+					...stored,
+					name: older.name,
+					contentHtml: older.contentHtml,
+					contentJson: older.contentJson,
+					version: 2,
+					updatedAt: '2026-01-06T09:00:00Z'
+				};
+				return reply(stored);
+			}
+			return route.fallback();
+		}
+	);
+	await page.getByRole('button', { name: EN_DOCS.VERSION_HISTORY, exact: true }).click();
+	const history = page.getByRole('complementary', { name: EN_DOCS.VERSION_HISTORY });
+	await expect(history.getByRole('button', { name: new RegExp(newer.name) })).toBeVisible();
+	await history.getByRole('button', { name: new RegExp(older.name) }).click();
+	await expect(history.getByRole('heading', { name: older.name })).toBeVisible();
+	await expect(history.getByText('Publish the first outline.', { exact: true })).toBeVisible();
+	await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	const restore = history.getByRole('button', { name: EN_DOCS.RESTORE_VERSION, exact: true });
+	await restore.click();
+	const confirm = page.getByRole('alertdialog');
+	await confirm.getByRole('button', { name: EN_DOCS.CANCEL, exact: true }).click();
+	await expect(confirm).toHaveCount(0);
+	expect(writes).toEqual([]);
+	await restore.click();
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_API_ORIGIN + restorePath
+		),
+		confirm.getByRole('button', { name: EN_DOCS.RESTORE, exact: true }).click()
+	]);
+	expect(saved.ok()).toBe(true);
+	expect(saved.request().postDataJSON()).toEqual({
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+	await expect(editor).toHaveText('Publish the first outline.');
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === documentPath
+				);
+			})
+		);
+	const [read] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+	const response = await read.response();
+	expect(response?.ok()).toBe(true);
+	expect(await response!.json()).toMatchObject({
+		id: PAGE_ID,
+		version: 2,
+		contentHtml: older.contentHtml,
+		contentJson: older.contentJson
+	});
+	await expect(editor).toHaveText('Publish the first outline.');
+	expect(writes).toEqual([{ method: 'POST', path: restorePath }]);
+});
+
+test.describe('Docs on a touch screen', () => {
+	test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+	test('a writer taps Bold and reopens the saved paragraph with only its new words bold', async ({
+		page,
+		fixture
+	}) => {
+		const { documentUrl, contentUrl, initialPage, saves } = await openAutosavedDocument(page, fixture);
+		const paragraph = blockAnchor(page, BLOCK_PARAGRAPH);
+		const toolbar = page.locator('[data-docs-mobile-format-bar]');
+		const bold = toolbar.getByRole('button', { name: 'Bold', exact: true });
+		const suffix = ' Review approved.';
+		await paragraph.tap();
+		await page.keyboard.press('End');
+		await expect(toolbar).toHaveAccessibleName(EN_DOCS.FORMATTING);
+		await expect(bold).toHaveAttribute('aria-pressed', 'false');
+		// The dev indicator overlaps the button's center on this viewport. Its lower-left corner is exposed.
+		await bold.tap({ position: { x: 6, y: 31 }, timeout: 15_000 });
+		await expect(bold).toHaveAttribute('aria-pressed', 'true');
+		await expect(editableEditor(page)).toBeFocused();
+		const [save] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return response.request().method() === 'PUT' && url.origin + url.pathname === contentUrl;
+			}),
+			page.keyboard.insertText(suffix)
+		]);
+		expect(save.status()).toBe(200);
+		expect(saves).toHaveLength(1);
+		expect(saves[0].expectedUpdatedAt).toBe(initialPage.updatedAt);
+		const expectedParagraph = expect.objectContaining({
+			type: 'paragraph',
+			attrs: expect.objectContaining({ blockId: BLOCK_PARAGRAPH }),
+			content: [
+				{ type: 'text', text: TEXT.paragraph },
+				{ type: 'text', text: suffix, marks: [{ type: 'bold' }] }
+			]
+		});
+		expect(saves[0].contentJson).toMatchObject({ content: expect.arrayContaining([expectedParagraph]) });
+		const savedStatus = page.getByRole('status').filter({ hasText: EN_DOCS.SAVED });
+		await expect(savedStatus).toHaveText(EN_DOCS.SAVED);
+		await expect(savedStatus.locator('svg')).toBeVisible();
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.method() === 'GET' &&
+						req.frame() === page.mainFrame() &&
+						url.origin + url.pathname === documentUrl
+					);
+				})
+			);
+		const [request] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const read = await request.response();
+		expect(read?.ok()).toBe(true);
+		const reloaded = await read!.json();
+		expect(reloaded).toMatchObject({
+			version: Number(initialPage.version) + 1,
+			contentJson: { content: expect.arrayContaining([expectedParagraph]) }
+		});
+		await expect(paragraph).toHaveText(TEXT.paragraph + suffix);
+		await expect(paragraph.locator('strong')).toHaveCount(1);
+		await expect(paragraph.locator('strong')).toHaveText(suffix.trim());
+		await expect(blockAnchor(page, BLOCK_HEADING)).toHaveText(TEXT.heading);
+		expect(saves).toHaveLength(1);
+	});
+});
+
 test.describe('lane-c · a page the person may read and not change (docs-page-access → docs-page-view.tsx:600,798,1001)', () => {
 	test('A · canWrite:false — read-only body, the no-write notice, and typing changes nothing', async ({
 		page,
@@ -459,6 +673,472 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 			shield.consoleErrors(),
 			`the page reported console errors: ${shield.consoleErrors().join(' | ')}`
 		).toEqual([]);
+	});
+
+	test('PDF export waits for a refused edit to be saved and downloads the recovered page', async ({
+		page,
+		fixture
+	}) => {
+		const documentPath = DOCS_BASE + '/' + PAGE_ID;
+		const savePath = documentPath + '/content';
+		const pdfPath = documentPath + '/export.pdf';
+		const probePath = DOCS_PREFIX + '/exports/pdf';
+		const paragraph = TEXT.paragraph + ' Ready for export.';
+		// A one-page PDF containing “Ready for export.” served by the loopback export route.
+		const pdf = Buffer.from(
+			'JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZXMgMiAwIFIgPj4KZW5kb2JqCjIgMCBvYmoKPDwgL1R5cGUgL1BhZ2VzIC9Db3VudCAxIC9LaWRzIFszIDAgUl0gPj4KZW5kb2JqCjMgMCBvYmoKPDwgL1R5cGUgL1BhZ2UgL1BhcmVudCAyIDAgUiAvTWVkaWFCb3ggWzAgMCAxODAgODBdIC9SZXNvdXJjZXMgPDwgL0ZvbnQgPDwgL0YxIDQgMCBSID4+ID4+IC9Db250ZW50cyA1IDAgUiA+PgplbmRvYmoKNCAwIG9iago8PCAvVHlwZSAvRm9udCAvU3VidHlwZSAvVHlwZTEgL0Jhc2VGb250IC9IZWx2ZXRpY2EgPj4KZW5kb2JqCjUgMCBvYmoKPDwgL0xlbmd0aCA0OCA+PgpzdHJlYW0KQlQgL0YxIDEyIFRmIDEyIDYwIFRkIChSZWFkeSBmb3IgZXhwb3J0LikgVGogRVQKZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1OCAwMDAwMCBuIAowMDAwMDAwMTE1IDAwMDAwIG4gCjAwMDAwMDAyNDAgMDAwMDAgbiAKMDAwMDAwMDMxMCAwMDAwMCBuIAp0cmFpbGVyCjw8IC9TaXplIDYgL1Jvb3QgMSAwIFIgPj4Kc3RhcnR4cmVmCjQwNwolJUVPRgo=',
+			'base64'
+		);
+		const filename = 'planning-notes.pdf';
+		const downloads: string[] = [];
+		page.on('download', (download) => downloads.push(download.suggestedFilename()));
+		let refuse = true;
+		const initial = stubPageOf(fixture, { canWrite: true });
+		let stored = initial;
+		const events: string[] = [];
+		const exported: URL[] = [];
+		await stubDocsPage(page, fixture, { canWrite: true });
+		await page.route(
+			(url) =>
+				url.origin === MOCK_API_ORIGIN && [documentPath, savePath, probePath, pdfPath].includes(url.pathname),
+			async (route) => {
+				const request = route.request();
+				const url = new URL(request.url());
+				if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (url.pathname === probePath && request.method() === 'GET')
+					return route.fulfill({ headers: CORS_HEADERS, json: { maxPages: 100 } });
+				if (url.pathname === documentPath && request.method() === 'GET')
+					return route.fulfill({ headers: CORS_HEADERS, json: stored });
+				if (url.pathname === savePath && request.method() === 'PUT') {
+					if (refuse) {
+						events.push('refused');
+						return route.fulfill({
+							status: 500,
+							headers: CORS_HEADERS,
+							json: { statusCode: 500, message: 'Save temporarily unavailable' }
+						});
+					}
+					const body = request.postDataJSON();
+					events.push('saved');
+					stored = {
+						...stored,
+						contentJson: body.contentJson,
+						contentHtml: body.contentHtml,
+						version: Number(stored.version) + 1,
+						updatedAt: '2026-01-05T09:00:01.000Z'
+					};
+					return route.fulfill({ headers: CORS_HEADERS, json: stored });
+				}
+				if (url.pathname === pdfPath && request.method() === 'GET') {
+					events.push('exported');
+					exported.push(url);
+					return route.fulfill({
+						headers: {
+							...CORS_HEADERS,
+							'content-type': 'application/pdf',
+							'access-control-expose-headers': 'content-disposition',
+							'content-disposition': 'attachment; filename="' + filename + '"'
+						},
+						body: pdf
+					});
+				}
+				return route.fallback();
+			}
+		);
+		await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+		const editor = editableEditor(page);
+		await editor.getByText(TEXT.paragraph, { exact: true }).click();
+		await page.keyboard.press('End');
+		await page.keyboard.insertText(' Ready for export.');
+		await expect(page.getByText(EN_DOCS.SAVE_ERROR, { exact: true })).toBeVisible();
+		const exportPage = async () => {
+			await page.getByRole('button', { name: EN_DOCS.PAGE_MENU, exact: true }).click();
+			await page.getByRole('menuitem', { name: EN_DOCS.EXPORT_PDF, exact: true }).click();
+		};
+		await exportPage();
+		await expect(
+			page.locator('[data-sonner-toast]').getByText(EN_DOCS.EXPORT_UNSAVED, { exact: true })
+		).toBeVisible();
+		expect(events).toContain('refused');
+		expect(exported).toEqual([]);
+		expect(downloads).toEqual([]);
+		await expect(editor.getByText(paragraph, { exact: true })).toBeVisible();
+
+		refuse = false;
+		const [save] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.ok() &&
+					response.request().method() === 'PUT' &&
+					response.url() === MOCK_API_ORIGIN + savePath
+			),
+			page.getByRole('button', { name: EN_DOCS.RETRY, exact: true }).click()
+		]);
+		expect(save.request().postDataJSON()).toMatchObject({
+			expectedUpdatedAt: initial.updatedAt,
+			contentHtml: expect.stringContaining(paragraph)
+		});
+		expect(await save.json()).toMatchObject({
+			id: PAGE_ID,
+			version: Number(initial.version) + 1,
+			updatedAt: stored.updatedAt,
+			contentHtml: expect.stringContaining(paragraph)
+		});
+		await expect(page.getByRole('status').getByText(EN_DOCS.SAVED, { exact: true })).toBeVisible();
+		expect(exported).toEqual([]);
+		const [download] = await Promise.all([page.waitForEvent('download'), exportPage()]);
+		expect(events.slice(events.indexOf('saved'))).toEqual(['saved', 'exported']);
+		expect(exported.map((url) => Object.fromEntries(url.searchParams))).toEqual([
+			{ organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+		]);
+		expect(downloads).toEqual([filename]);
+		const file = await download.path();
+		if (!file) throw new Error('The PDF download has no local file');
+		expect(readFileSync(file)).toEqual(pdf);
+	});
+
+	test('undoing an autosaved paragraph edit restores the original text after reload', async ({ page, fixture }) => {
+		const { documentUrl, contentUrl, initialPage, editor, saves } = await openAutosavedDocument(page, fixture);
+		const paragraph = (text: string) =>
+			expect.objectContaining({
+				type: 'paragraph',
+				attrs: expect.objectContaining({ blockId: BLOCK_PARAGRAPH }),
+				content: [{ type: 'text', text }]
+			});
+		const contentSave = () =>
+			page.waitForResponse(
+				(r) =>
+					r.request().method() === 'PUT' && new URL(r.url()).origin + new URL(r.url()).pathname === contentUrl
+			);
+		const updated = TEXT.paragraph + ' More.';
+		await editor.getByText(TEXT.paragraph, { exact: true }).click();
+		await page.keyboard.press('End');
+		const [first] = await Promise.all([contentSave(), page.keyboard.insertText(' More.')]);
+		expect(first.ok()).toBe(true);
+		const firstPage = await first.json();
+		expect(firstPage.version).toBe(2);
+		expect(firstPage.contentJson.content).toContainEqual(paragraph(updated));
+		await expect(blockAnchor(page, BLOCK_PARAGRAPH)).toHaveText(updated);
+		await expect(page.getByRole('status').getByText(EN_DOCS.SAVED, { exact: true })).toBeVisible();
+		const [undo] = await Promise.all([contentSave(), page.keyboard.press('Control+z')]);
+		expect(undo.ok()).toBe(true);
+		const undone = await undo.json();
+		expect(undone.version).toBe(3);
+		expect(undone.contentJson.content).toContainEqual(paragraph(TEXT.paragraph));
+		const [reloaded] = await Promise.all([
+			page.waitForResponse(
+				(r) =>
+					r.request().method() === 'GET' &&
+					new URL(r.url()).origin + new URL(r.url()).pathname === documentUrl
+			),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		expect(reloaded.ok()).toBe(true);
+		expect(await reloaded.json()).toMatchObject({
+			version: 3,
+			updatedAt: undone.updatedAt,
+			contentJson: { content: expect.arrayContaining([paragraph(TEXT.paragraph)]) }
+		});
+		await expect(blockAnchor(page, BLOCK_PARAGRAPH)).toHaveText(TEXT.paragraph);
+		await expect(blockAnchor(page, BLOCK_HEADING)).toHaveText(TEXT.heading);
+		expect(saves.map((save) => save.expectedUpdatedAt)).toEqual([initialPage.updatedAt, firstPage.updatedAt]);
+	});
+
+	test('an autosaved paragraph and its heading reopen from the saved document', async ({ page, fixture, shield }) => {
+		const { documentUrl, initialPage, editor, saves } = await openAutosavedDocument(page, fixture);
+
+		const addition = ' Ready for review.';
+		const paragraph = TEXT.paragraph + addition;
+		await editor.getByText(TEXT.paragraph, { exact: true }).click();
+		await page.keyboard.press('End');
+		await page.keyboard.insertText(addition);
+		await expect(page.getByRole('status').getByText(EN_DOCS.SAVED, { exact: true })).toBeVisible();
+		expect(saves).toHaveLength(1);
+		expect(saves[0].expectedUpdatedAt).toBe(initialPage.updatedAt);
+		expect(saves[0].contentHtml).toEqual(expect.stringContaining(paragraph));
+
+		const [read] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return response.request().method() === 'GET' && url.origin + url.pathname === documentUrl;
+			}),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		expect(read.ok()).toBe(true);
+		const savedPage = await read.json();
+		expect(savedPage.version).toBe(2);
+		expect(savedPage.contentJson.content).toContainEqual(
+			expect.objectContaining({
+				type: 'paragraph',
+				attrs: expect.objectContaining({ blockId: BLOCK_PARAGRAPH }),
+				content: [expect.objectContaining({ type: 'text', text: paragraph })]
+			})
+		);
+		await expect(blockAnchor(page, BLOCK_HEADING)).toHaveText(TEXT.heading);
+		await expect(blockAnchor(page, BLOCK_PARAGRAPH)).toHaveText(paragraph);
+		expect(saves).toHaveLength(1);
+		expect(shield.consoleErrors()).toEqual([]);
+	});
+
+	test('a comment on selected text reopens from its highlight after reload', async ({ page, fixture }) => {
+		const threadId = '71000000-0000-4000-8000-000000000003';
+		const word = 'paragraph';
+		const message = 'Could we clarify this wording?';
+		const commentsPath = '/api/comment';
+		const documentPath = `${DOCS_BASE}/${PAGE_ID}`;
+		const anchorsPath = `${documentPath}/comment-anchors`;
+		const rangePath = `${documentPath}/comments/${threadId}/anchor`;
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		const commentsRead = (url: URL) =>
+			url.pathname === commentsPath &&
+			url.searchParams.get('where[entity]') === 'Document' &&
+			url.searchParams.get('where[entityId]') === PAGE_ID &&
+			url.searchParams.get('where[tenantId]') === scope.tenantId &&
+			url.searchParams.get('where[organizationId]') === scope.organizationId;
+		const anchorsRead = (url: URL) =>
+			url.pathname === anchorsPath &&
+			url.searchParams.get('tenantId') === scope.tenantId &&
+			url.searchParams.get('organizationId') === scope.organizationId;
+		const comments: Record<string, unknown>[] = [];
+		const anchors: Record<string, unknown>[] = [];
+		const writes: Array<{ method: string; path: string; body: unknown }> = [];
+		const stamp = { employeeId: fixture.ids.employee, createdByUserId: fixture.ids.user, parentId: null };
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [commentsPath, anchorsPath, rangePath].includes(url.pathname),
+			async (route) => {
+				const request = route.request();
+				const method = request.method();
+				const url = new URL(request.url());
+				const path = url.pathname;
+				if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (method === 'GET' && commentsRead(url)) {
+					return route.fulfill({ headers: CORS_HEADERS, json: { items: comments, total: comments.length } });
+				}
+				if (method === 'GET' && anchorsRead(url)) {
+					return route.fulfill({
+						headers: CORS_HEADERS,
+						json: { documentId: PAGE_ID, revision: 1, live: false, items: anchors }
+					});
+				}
+				if (path === commentsPath && method === 'POST') {
+					const body = request.postDataJSON();
+					writes.push({ method, path, body });
+					const comment = { ...body, ...stamp, id: threadId, createdAt: '2026-01-05T10:00:00Z' };
+					comments.push(comment);
+					return route.fulfill({ status: 201, headers: CORS_HEADERS, json: comment });
+				}
+				if (path === rangePath && method === 'PUT') {
+					const body = request.postDataJSON();
+					writes.push({ method, path, body });
+					const { blockId, start, end, quote, prefix, suffix } = body;
+					const anchor = {
+						commentId: threadId,
+						documentId: PAGE_ID,
+						blockId,
+						start,
+						end,
+						quote,
+						prefix,
+						suffix,
+						position: { status: 'exact', method: 'offsets', blockId, start, end, text: quote }
+					};
+					anchors.push(anchor);
+					return route.fulfill({ headers: CORS_HEADERS, json: anchor });
+				}
+				return route.fallback();
+			}
+		);
+		await openDocsPage(page, fixture, { canWrite: true });
+		const paragraph = blockAnchor(page, BLOCK_PARAGRAPH);
+		await expect(paragraph).toHaveText(TEXT.paragraph);
+		await paragraph.click();
+		await page.keyboard.press('Home');
+		await page.keyboard.press('Control+ArrowRight');
+		// Wait for Chrome to deliver the final selection to the editor before invoking a separate command.
+		const selectionChanged = page.evaluate(
+			(expected) =>
+				new Promise<void>((resolve) => {
+					const onChange = () => {
+						if (document.getSelection()?.toString() !== expected) return;
+						document.removeEventListener('selectionchange', onChange);
+						resolve();
+					};
+					document.addEventListener('selectionchange', onChange);
+				}),
+			word
+		);
+		for (let i = 0; i < word.length; i++) await page.keyboard.press('Shift+ArrowRight');
+		await selectionChanged;
+		expect(await page.evaluate(() => getSelection()?.toString())).toBe(word);
+		await page.keyboard.press('Control+Alt+m');
+		const panel = page.getByRole('complementary', { name: EN_DOCS.COMMENTS, exact: true });
+		await expect(panel.getByText(word, { exact: true })).toBeVisible();
+		const composer = panel.getByPlaceholder(EN_DOCS.COMMENT_ON_SELECTION_PLACEHOLDER);
+		await composer.fill(message);
+		const [posted, placed] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + commentsPath
+			),
+			page.waitForResponse(
+				(response) => response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + rangePath
+			),
+			composer.press('Control+Enter')
+		]);
+		expect(posted.status()).toBe(201);
+		expect(placed.ok()).toBe(true);
+		const highlight = paragraph.locator(`[data-thread-range="${threadId}"]`);
+		await expect(highlight).toHaveText(word);
+		const range = { blockId: BLOCK_PARAGRAPH, start: 6, end: 15, quote: word, prefix: 'Probe ', suffix: ' text.' };
+		const otherMessage = 'A separate point about the whole block';
+		const otherId = '71000000-0000-4000-8000-000000000004';
+		// Another member opens a newer thread on this block while the first member reloads.
+		comments.push({
+			id: otherId,
+			entity: 'Document',
+			entityId: PAGE_ID,
+			comment: `[[block:${BLOCK_PARAGRAPH}]]\n${otherMessage}`,
+			employeeId: fixture.ids.teammateEmployee,
+			createdByUserId: fixture.ids.teammateUser,
+			parentId: null,
+			createdAt: '2026-01-05T10:01:00Z'
+		});
+		const readFromDocument = async (matches: (url: URL) => boolean) => {
+			const request = await page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					matches(url)
+				);
+			});
+			const response = await request.response();
+			if (!response?.ok()) throw new Error(`The reloaded document could not read ${request.url()}`);
+			return response.json();
+		};
+		const [[read, threads]] = await Promise.all([
+			page
+				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+				.then(() => Promise.all([readFromDocument(anchorsRead), readFromDocument(commentsRead)])),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		expect(read).toMatchObject({ documentId: PAGE_ID, items: [{ commentId: threadId, ...range }] });
+		expect(threads).toMatchObject({ items: [{ id: threadId }, { id: otherId }] });
+		await expect(highlight).toHaveText(word);
+		await expect(panel).toBeHidden();
+		await highlight.click();
+		const selected = panel.locator(`[data-thread-id="${threadId}"]`);
+		await expect(selected.getByText(message, { exact: true })).toBeVisible();
+		await expect(selected.getByText(word, { exact: true })).toBeVisible();
+		await expect(panel.getByText(otherMessage, { exact: true })).toBeVisible();
+		await expect(highlight).toHaveClass(/\bdocs-comment-range-active\b/);
+		expect(writes).toEqual([
+			{
+				method: 'POST',
+				path: commentsPath,
+				body: {
+					...scope,
+					entity: 'Document',
+					entityId: PAGE_ID,
+					entityName: PAGE_NAME,
+					comment: `[[block:${BLOCK_PARAGRAPH}]]\n${message}`
+				}
+			},
+			{ method: 'PUT', path: rangePath, body: { ...scope, ...range } }
+		]);
+	});
+
+	test('reopening a resolved document discussion keeps its reply with the original thread', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const root = {
+			id: '71000000-0000-4000-8000-000000000001',
+			entity: 'Document',
+			entityId: PAGE_ID,
+			comment: 'Review the revised schedule',
+			createdAt: '2026-01-05T10:00:00.000Z',
+			employeeId: fixture.ids.employee,
+			createdByUserId: fixture.ids.user,
+			parentId: null
+		};
+		const reply = {
+			...root,
+			id: '72000000-0000-4000-8000-000000000002',
+			parentId: root.id,
+			employeeId: fixture.ids.teammateEmployee,
+			createdByUserId: fixture.ids.teammateUser,
+			comment: 'The revised dates work for me',
+			createdAt: '2026-01-05T10:05:00.000Z'
+		};
+		let resolution: { resolved: boolean; resolvedAt: string | null } = { resolved: false, resolvedAt: null };
+		const writes: Array<{ method: string; path: string; body: unknown }> = [];
+		const commentsPath = '/api/comment';
+		const rootPath = `${commentsPath}/${root.id}`;
+		await page.route(
+			(url) =>
+				url.origin === MOCK_API_ORIGIN &&
+				(url.pathname === commentsPath || url.pathname.startsWith(commentsPath + '/')),
+			async (route) => {
+				const request = route.request();
+				const method = request.method();
+				const url = new URL(request.url());
+				if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (method === 'GET') {
+					if (
+						url.pathname !== commentsPath ||
+						url.searchParams.get('where[entity]') !== 'Document' ||
+						url.searchParams.get('where[entityId]') !== PAGE_ID
+					)
+						return route.fallback();
+					return route.fulfill({
+						headers: CORS_HEADERS,
+						json: { items: [{ ...root, ...resolution }, reply], total: 2 }
+					});
+				}
+				const body = request.postDataJSON();
+				writes.push({ method, path: url.pathname, body });
+				if (method !== 'PUT' || url.pathname !== rootPath) return route.fallback();
+				resolution = { resolved: body.resolved, resolvedAt: body.resolvedAt };
+				return route.fulfill({ headers: CORS_HEADERS, json: { ...root, ...resolution } });
+			}
+		);
+
+		await openDocsPage(page, fixture, { canWrite: true });
+		const commentsButton = page.getByRole('button', { name: EN_DOCS.COMMENTS, exact: true });
+		await commentsButton.click();
+		const panel = page.getByRole('complementary', { name: EN_DOCS.COMMENTS, exact: true });
+		const openTab = panel.getByRole('tab').filter({ hasText: EN_DOCS.COMMENTS_OPEN });
+		const resolvedTab = panel.getByRole('tab').filter({ hasText: EN_DOCS.COMMENTS_RESOLVED });
+		const thread = panel.locator(`[data-thread-id="${root.id}"]`);
+		const resolve = thread.getByRole('button', { name: EN_DOCS.COMMENT_RESOLVE, exact: true });
+		await expect(thread.getByText(reply.comment, { exact: true })).toBeVisible();
+		await resolve.click();
+		await expect(resolvedTab).toContainText('1');
+		await resolvedTab.click();
+		await expect(thread.getByText(root.comment, { exact: true })).toBeVisible();
+		await expect(thread.getByText(reply.comment, { exact: true })).toBeVisible();
+		await thread.getByRole('button', { name: EN_DOCS.COMMENT_REOPEN, exact: true }).click();
+		await expect(openTab).toContainText('1');
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await commentsButton.click();
+		await expect(openTab).toHaveAttribute('aria-selected', 'true');
+		await expect(resolvedTab).toContainText('0');
+		await expect(resolve).toBeVisible();
+		await expect(thread.getByText(root.comment, { exact: true })).toBeVisible();
+		await expect(thread.getByText(reply.comment, { exact: true })).toBeVisible();
+		expect(writes).toMatchObject([
+			{
+				method: 'PUT',
+				path: rootPath,
+				body: { resolved: true, resolvedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) }
+			},
+			{ method: 'PUT', path: rootPath, body: { resolved: false, resolvedAt: null } }
+		]);
+		expect(shield.consoleErrors()).toEqual([]);
 	});
 
 	test('C · canWrite absent (a platform that predates the field) — editable, and no such notice', async ({
@@ -555,6 +1235,59 @@ test.describe('lane-c · a page the person may read and not change (docs-page-ac
 			shield.consoleErrors(),
 			`the page reported console errors: ${shield.consoleErrors().join(' | ')}`
 		).toEqual([]);
+	});
+
+	test('a copied block link highlights the same paragraph when opened with read access', async ({
+		page,
+		context,
+		fixture
+	}) => {
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await openDocsPage(page, fixture, { canWrite: true });
+		const source = blockAnchor(page, BLOCK_PARAGRAPH);
+		await expect(source).toHaveText(TEXT.paragraph);
+		await source.click();
+		await page.keyboard.press('Home');
+		await page.keyboard.press('Shift+End');
+		expect(await page.evaluate(() => getSelection()?.toString())).toBe(TEXT.paragraph);
+		await page.getByRole('button', { name: EN_DOCS.COPY_BLOCK_LINK, exact: true }).click();
+		await expect(page.getByText(EN_DOCS.LINK_COPIED, { exact: true })).toBeVisible();
+		const copied = await page.evaluate(() => navigator.clipboard.readText());
+		expect(
+			copied === `${APP_ORIGIN}/docs/${PAGE_ID}?block=${BLOCK_PARAGRAPH}`,
+			'Clipboard contains the selected paragraph link'
+		).toBe(true);
+
+		const reader = await context.newPage();
+		await stubDocsPage(reader, fixture, { canWrite: false });
+		const documentRead = reader.waitForResponse(
+			(response) =>
+				response.request().method() === 'GET' &&
+				response.url().split('?')[0] === `${MOCK_API_ORIGIN}${DOCS_BASE}/${PAGE_ID}`
+		);
+		await reader.goto(copied, { waitUntil: 'domcontentloaded' });
+		const target = blockAnchor(reader, BLOCK_PARAGRAPH);
+		const fresh = await documentRead;
+		expect(fresh.status()).toBe(200);
+		// The highlight lasts four seconds. Check each rendered frame once the reader receives the document.
+		await reader.waitForFunction(
+			(id) => {
+				const marked = document.querySelectorAll(
+					'.docs-active-block[data-block-id], .docs-active-block[data-blockid]'
+				);
+				return (
+					marked.length === 1 &&
+					(marked[0].getAttribute('data-block-id') ?? marked[0].getAttribute('data-blockid')) === id
+				);
+			},
+			BLOCK_PARAGRAPH,
+			{ polling: 'raf', timeout: 15_000 }
+		);
+		await expect(target).toHaveText(TEXT.paragraph);
+		await expect(target).toBeInViewport();
+		expect(await fresh.json()).toMatchObject({ id: PAGE_ID, canWrite: false });
+		await expect(notice(reader, 'note', TEXT.noWriteAccess)).toBeVisible();
+		await expect(editableEditor(reader)).toHaveCount(0);
 	});
 
 	test('F · canWrite:false with anchored blocks — the read-only body keeps its block links (217661ac8)', async ({
@@ -665,4 +1398,779 @@ test.describe('lane-c · a platform that never answered canWrite refuses the sav
 			TYPED_INTO_BODY
 		);
 	});
+});
+
+test('the document outline jumps to the correct section after an empty heading', async ({ page, fixture }) => {
+	await page.setViewportSize({ width: 1500, height: 900 });
+	const sections = [
+		{ label: 'Start', level: 1 },
+		{ label: '', level: 2 },
+		{ label: 'Delivery notes', level: 2 }
+	];
+	const paragraphs = Array.from({ length: 45 }, (_, i) => 'Document paragraph ' + (i + 1));
+	const contentJson = {
+		type: 'doc',
+		content: sections.flatMap(({ label, level }) => [
+			{ type: 'heading', attrs: { level }, content: label ? [{ type: 'text', text: label }] : [] },
+			...paragraphs.map((text) => ({ type: 'paragraph', content: [{ type: 'text', text }] }))
+		])
+	};
+	const contentHtml = sections
+		.map(
+			({ label, level }) =>
+				'<h' +
+				level +
+				'>' +
+				label +
+				'</h' +
+				level +
+				'>' +
+				paragraphs.map((text) => '<p>' + text + '</p>').join('')
+		)
+		.join('');
+	await stubDocsPage(page, fixture, { canWrite: false });
+	const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	await page.route(
+		(url) => url.origin + url.pathname === documentUrl,
+		(route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({
+				status: 200,
+				headers: CORS_HEADERS,
+				json: { ...stubPageOf(fixture, { canWrite: false }), contentJson, contentHtml }
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const outline = page.getByRole('navigation', { name: 'On this page', exact: true });
+	await expect(outline.getByRole('button')).toHaveText(['Start', 'Delivery notes']);
+	const article = page.getByRole('article');
+	const start = article.getByRole('heading', { name: 'Start', exact: true });
+	const target = article.getByRole('heading', { name: 'Delivery notes', exact: true });
+	const unnamed = article.getByRole('heading', { level: 2, name: '', exact: true });
+	await expect(unnamed).toHaveCount(1);
+	await expect(start).toBeInViewport();
+	await expect(target).not.toBeInViewport();
+	await outline.getByRole('button', { name: 'Delivery notes', exact: true }).click();
+	await expect(target).toBeInViewport({ ratio: 1 });
+	await expect(start).not.toBeInViewport();
+	await expect(unnamed).not.toBeInViewport();
+	await outline.getByRole('button', { name: 'Start', exact: true }).click();
+	await expect(start).toBeInViewport({ ratio: 1 });
+	await expect(target).not.toBeInViewport();
+	await expect(page).toHaveURL(new RegExp('/docs/' + PAGE_ID + '$'));
+});
+
+test('checking off one document action item preserves the unfinished item after reload', async ({ page, fixture }) => {
+	const { documentUrl, contentUrl, editor } = await openAutosavedDocument(page, fixture);
+	const names = ['Review the draft', 'Send the summary'];
+	const item = (text: string, checked: boolean) =>
+		expect.objectContaining({
+			type: 'taskItem',
+			attrs: expect.objectContaining({ checked }),
+			content: [expect.objectContaining({ type: 'paragraph', content: [{ type: 'text', text }] })]
+		});
+	const expectedList = (checked: boolean) =>
+		expect.objectContaining({ type: 'taskList', content: [item(names[0], checked), item(names[1], false)] });
+	const paragraph = blockAnchor(page, BLOCK_PARAGRAPH);
+	await paragraph.click();
+	await page.keyboard.press('Control+End');
+	await expect
+		.poll(() =>
+			paragraph.evaluate((node) => {
+				const caret = window.getSelection();
+				return (
+					caret?.isCollapsed &&
+					caret.focusNode === node.lastChild &&
+					caret.focusOffset === node.textContent?.length
+				);
+			})
+		)
+		.toBe(true);
+	await page.keyboard.press('Enter');
+	const nextParagraph = paragraph.locator('+ p');
+	await expect(nextParagraph).toBeEmpty();
+	await expect
+		.poll(() => nextParagraph.evaluate((node) => node.contains(window.getSelection()?.focusNode ?? null)))
+		.toBe(true);
+	await page.keyboard.type('[ ] ');
+	await page.keyboard.insertText(names[0]);
+	await page.keyboard.press('Enter');
+	await page.keyboard.insertText(names[1]);
+	const boxes = editor.getByRole('checkbox');
+	const firstBox = editor.getByRole('checkbox', { name: 'Task item checkbox for ' + names[0], exact: true });
+	const secondBox = editor.getByRole('checkbox', { name: 'Task item checkbox for ' + names[1], exact: true });
+	await expect(boxes).toHaveCount(2);
+	await expect(firstBox).not.toBeChecked();
+	await expect(secondBox).not.toBeChecked();
+	const firstChecked = page.waitForResponse((resp) => {
+		if (resp.request().method() !== 'PUT' || resp.url().split('?')[0] !== contentUrl) return false;
+		const blocks = resp.request().postDataJSON().contentJson.content as Array<{
+			type: string;
+			content?: Array<{ attrs?: { checked?: boolean } }>;
+		}>;
+		return blocks.find((block) => block.type === 'taskList')?.content?.[0]?.attrs?.checked === true;
+	});
+	await firstBox.check({ timeout: 15000 });
+	const saved = await firstChecked;
+	expect(saved.status()).toBe(200);
+	expect(saved.request().postDataJSON().contentJson.content).toContainEqual(expectedList(true));
+	const stored = await saved.json();
+	await expect(secondBox).not.toBeChecked();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.method() === 'GET' &&
+					req.frame() === page.mainFrame() &&
+					req.url().split('?')[0] === documentUrl
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect(await read!.json()).toMatchObject({
+		version: stored.version,
+		updatedAt: stored.updatedAt,
+		contentJson: { content: expect.arrayContaining([expectedList(true)]) }
+	});
+	await expect(editor.getByRole('listitem').getByRole('paragraph')).toHaveText(names);
+	await expect(firstBox).toBeChecked();
+	await expect(secondBox).not.toBeChecked();
+});
+
+test('opening a formatted document task link shows the task without leaving the document', async ({
+	page,
+	fixture
+}) => {
+	const taskHref = '/task/' + fixture.ids.task;
+	const link = { type: 'link', attrs: { href: taskHref } };
+	const contentJson = {
+		type: 'doc',
+		content: [
+			{
+				type: 'paragraph',
+				attrs: { blockId: BLOCK_PARAGRAPH },
+				content: [
+					{ type: 'text', text: 'Read the ', marks: [link] },
+					{ type: 'text', text: 'brief', marks: [link, { type: 'bold' }] }
+				]
+			}
+		]
+	};
+	const writes = docsWritesSent(page);
+	await stubDocsPage(page, fixture, { canWrite: true });
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === DOCS_BASE + '/' + PAGE_ID,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			return route.fulfill({
+				response,
+				status: 200,
+				json: {
+					...stubPageOf(fixture, { canWrite: true }),
+					contentJson,
+					contentHtml: `<p><a href="${taskHref}">Read the <strong>brief</strong></a></p>`
+				}
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const editor = editableEditor(page);
+	const chip = editor.locator('button.docs-task-chip[data-task-id="' + fixture.ids.task + '"]');
+	const taskLink = 'a[href="' + taskHref + '"]';
+	const boldWord = editor.locator(taskLink + ' strong, strong ' + taskLink);
+	await expect(editor).toContainText('Read the brief');
+	await expect(boldWord).toHaveText('brief');
+	await expect(chip).toHaveCount(1);
+	await expect(chip).toHaveAccessibleName(/Open task/);
+	await chip.click();
+	const fullPage = page.getByRole('link', { name: 'Open full page', exact: true });
+	const drawer = page.getByRole('dialog').filter({ has: fullPage });
+	await expect(
+		drawer.getByRole('heading', { level: 1 }).getByRole('button', { name: fixture.names.task, exact: true })
+	).toBeVisible();
+	await expect(fullPage).toHaveAttribute('href', taskHref);
+	await page.keyboard.press('Escape');
+	await expect(drawer).toBeHidden();
+	await expect(page).toHaveURL((url) => url.pathname.endsWith('/docs/' + PAGE_ID));
+	await expect(chip).toBeVisible();
+	await expect(boldWord).toBeVisible();
+	expect(writes).toEqual([]);
+});
+
+test('a stale link to a removed block explains what is missing and keeps the document readable', async ({
+	page,
+	fixture,
+	mock
+}) => {
+	const missingId = 'c9353a0c-6e4a-48a6-8a5e-bcfb3a5db99a';
+	const detailPath = `/docs/${encodeURIComponent(PAGE_ID)}`;
+	const detailApi = `${MOCK_API_ORIGIN}${DOCS_BASE}/${PAGE_ID}`;
+	await stubDocsPage(page, fixture, { canWrite: false });
+	const [read] = await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.request().method() === 'GET' &&
+				response.request().frame() === page.mainFrame() &&
+				response.url().split('?')[0] === detailApi &&
+				new URL(page.url()).pathname === detailPath
+		),
+		expect(page.locator('[data-sonner-toast]').getByText(EN_DOCS.BLOCK_NOT_FOUND, { exact: true })).toBeVisible({
+			timeout: 45_000
+		}),
+		signInAndVisit(page, fixture, `${detailPath}?block=${missingId}`, { scenario: {} })
+	]);
+	expect(read.status()).toBe(200);
+	expect(await read.json()).toMatchObject({ id: PAGE_ID, canWrite: false });
+	await expect(blockAnchor(page, missingId)).toHaveCount(0);
+	const heading = blockAnchor(page, BLOCK_HEADING);
+	const paragraph = blockAnchor(page, BLOCK_PARAGRAPH);
+	await expect(heading).toHaveText(TEXT.heading);
+	await expect(paragraph).toHaveText(TEXT.paragraph);
+	await expect(heading).toBeVisible();
+	await expect(paragraph).toBeVisible();
+	await expect(notice(page, 'note', TEXT.noWriteAccess)).toBeVisible();
+	expect(await docsWritesLogged(mock)).toEqual([]);
+});
+
+test('pasting a two-line document title saves one line and preserves the page body', async ({
+	page,
+	fixture,
+	context
+}) => {
+	await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+	await stubDocsPage(page, fixture, { canWrite: true });
+	const original = stubPageOf(fixture, { canWrite: true });
+	const docUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	let name = PAGE_NAME;
+	const writes: Array<{ url: string; body: unknown }> = [];
+	page.on('request', (req) => {
+		if (req.url().startsWith(docUrl) && req.method() === 'PUT')
+			writes.push({ url: req.url().split('?')[0], body: req.postDataJSON() });
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === docUrl,
+		async (route) => {
+			const req = route.request();
+			if (req.method() === 'PUT') {
+				const body = req.postDataJSON();
+				if (typeof body?.name !== 'string')
+					return route.fulfill({
+						status: 422,
+						headers: CORS_HEADERS,
+						json: { message: 'Document name required' }
+					});
+				name = body.name;
+			} else if (req.method() !== 'GET') return route.fallback();
+			return route.fulfill({ headers: CORS_HEADERS, json: { ...original, name } });
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const title = titleField(page);
+	await expect(title).toHaveValue(PAGE_NAME);
+	await expect(editableEditor(page).getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await page.evaluate((value) => navigator.clipboard.writeText(value), 'Sprint review\n  action items');
+	await title.click();
+	await page.keyboard.press('Control+A');
+	const savedName = 'Sprint review action items';
+	const [answer] = await Promise.all([
+		page.waitForResponse((resp) => resp.request().method() === 'PUT' && resp.url().split('?')[0] === docUrl),
+		page.keyboard.press('Control+V')
+	]);
+	expect(answer.ok()).toBe(true);
+	const expectedBody = { name: savedName, organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+	expect(answer.request().postDataJSON()).toEqual(expectedBody);
+	await expect(title).toHaveValue(savedName);
+	let reloaded = false;
+	page.on('framenavigated', (frame) => {
+		if (frame === page.mainFrame()) reloaded = true;
+	});
+	const fresh = page.waitForRequest(
+		(req) =>
+			reloaded && req.frame() === page.mainFrame() && req.method() === 'GET' && req.url().split('?')[0] === docUrl
+	);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	expect(await read?.json()).toMatchObject({
+		id: PAGE_ID,
+		name: savedName,
+		contentJson: original.contentJson,
+		contentHtml: original.contentHtml
+	});
+	await expect(title).toHaveValue(savedName);
+	await expect(editableEditor(page).getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	expect(writes).toEqual([{ url: docUrl, body: expectedBody }]);
+});
+
+test('downloading Markdown recovers a document edit after its save is refused', async ({ page, fixture }) => {
+	const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	const saveUrl = documentUrl + '/content';
+	const paragraph = TEXT.paragraph + ' Bring the prototype.';
+	const saveStatuses: number[] = [];
+	page.on('response', (resp) => {
+		if (resp.url() === saveUrl && resp.request().method() === 'PUT') saveStatuses.push(resp.status());
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === saveUrl,
+		(route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			return route.fulfill({
+				status: 500,
+				headers: CORS_HEADERS,
+				json: { statusCode: 500, message: 'Save temporarily unavailable' }
+			});
+		}
+	);
+	await openDocsPage(page, fixture, { canWrite: true });
+	const editor = editableEditor(page);
+	await editor.getByText(TEXT.paragraph, { exact: true }).click();
+	await page.keyboard.press('End');
+	const [refused] = await Promise.all([
+		page.waitForResponse((resp) => resp.url() === saveUrl && resp.request().method() === 'PUT'),
+		page.keyboard.insertText(' Bring the prototype.')
+	]);
+	expect(refused.status()).toBe(500);
+	expect(refused.request().postDataJSON()).toMatchObject({
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		contentHtml: expect.stringContaining(paragraph)
+	});
+	await expect(page.getByText(EN_DOCS.SAVE_ERROR, { exact: true })).toBeVisible();
+	await expect(editor.getByText(paragraph, { exact: true })).toBeVisible();
+	await page.getByRole('button', { name: EN_DOCS.PAGE_MENU, exact: true }).click();
+	const [file] = await Promise.all([
+		page.waitForEvent('download'),
+		page.getByRole('menuitem', { name: EN_DOCS.EXPORT_MARKDOWN, exact: true }).click()
+	]);
+	expect(file.suggestedFilename()).toBe(PAGE_NAME + '.md');
+	expect(new URL(file.url()).protocol).toBe('blob:');
+	const path = await file.path();
+	if (!path) throw new Error('The Markdown download has no local file');
+	const expected = ['# ' + PAGE_NAME, '', '## ' + TEXT.heading, '', paragraph, ''].join('\n');
+	expect(readFileSync(path)).toEqual(Buffer.from(expected, 'utf8'));
+	expect(saveStatuses.length).toBeGreaterThan(0);
+	expect(saveStatuses.every((status) => status === 500)).toBe(true);
+});
+
+test('downloading a document folder saves its Markdown pages together', async ({ page, fixture }) => {
+	const folder = {
+		...stubPageOf(fixture, { canWrite: true }),
+		id: PAGE_ID,
+		kind: 'FOLDER',
+		name: 'Field notes',
+		contentHtml: '',
+		contentJson: null
+	};
+	const children = ['Agenda', 'Minutes'].map((name, index) => ({
+		...stubPageOf(fixture, { canWrite: true }),
+		id: PAGE_ID + '-child-' + index,
+		name,
+		parentId: PAGE_ID,
+		index
+	}));
+	const folderPath = DOCS_BASE + '/' + PAGE_ID,
+		exportPath = folderPath + '/export/markdown';
+	// A ZIP containing Agenda.md and Minutes.md, with a different paragraph in each.
+	const archive = Buffer.from(
+		'UEsDBBQAAAAAAAAAIVzpiNGLHQAAAB0AAAAJAAAAQWdlbmRhLm1kIyBBZ2VuZGEKClRodXJzZGF5IHBsYW5uaW5nLgpQSwMEFAAAAAAAAAAhXM7p2rYdAAAAHQAAAAoAAABNaW51dGVzLm1kIyBNaW51dGVzCgpSZXZpZXcgdGhlIGRhdGVzLgpQSwECFAAUAAAAAAAAACFc6YjRix0AAAAdAAAACQAAAAAAAAAAAAAAgAEAAAAAQWdlbmRhLm1kUEsBAhQAFAAAAAAAAAAhXM7p2rYdAAAAHQAAAAoAAAAAAAAAAAAAAIABRAAAAE1pbnV0ZXMubWRQSwUGAAAAAAIAAgBvAAAAiQAAAAAA',
+		'base64'
+	);
+	const exports: URL[] = [],
+		writes: string[] = [],
+		downloads: string[] = [];
+	page.on('download', (download) => downloads.push(download.suggestedFilename()));
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname.startsWith(DOCS_PREFIX) &&
+			!['GET', 'OPTIONS'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + url.pathname);
+	});
+	await stubDocsPage(page, fixture, { canWrite: true });
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && [DOCS_BASE, folderPath, exportPath].includes(url.pathname),
+		async (route) => {
+			const req = route.request(),
+				url = new URL(req.url());
+			if (req.method() !== 'GET') return route.fallback();
+			if (url.pathname === folderPath) return route.fulfill({ headers: CORS_HEADERS, json: folder });
+			if (url.pathname === DOCS_BASE) {
+				const items = url.searchParams.get('archived') === 'only' ? [] : [folder, ...children];
+				return route.fulfill({ headers: CORS_HEADERS, json: { items, total: items.length } });
+			}
+			exports.push(url);
+			return route.fulfill({ headers: { ...CORS_HEADERS, 'content-type': 'application/zip' }, body: archive });
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const subpages = page.getByRole('region', { name: EN_DOCS.SUB_PAGES, exact: true });
+	for (const child of children) {
+		await expect(subpages.getByRole('link', { name: child.name, exact: true })).toHaveAttribute(
+			'href',
+			'/docs/' + child.id
+		);
+	}
+	const folderActions = page
+		.getByRole('button', { name: EN_DOCS.PAGE_MENU, exact: true })
+		.and(page.locator('button:not([role="tree"] button)'));
+	await folderActions.click();
+	const [download, response] = await Promise.all([
+		page.waitForEvent('download'),
+		page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'GET' &&
+				new URL(resp.url()).origin + new URL(resp.url()).pathname === MOCK_API_ORIGIN + exportPath
+		),
+		page.getByRole('menuitem', { name: EN_DOCS.EXPORT_FOLDER_ZIP, exact: true }).click()
+	]);
+	expect(response.status()).toBe(200);
+	expect(exports.map((url) => Object.fromEntries(url.searchParams))).toEqual([
+		{ organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA, subtree: 'true' }
+	]);
+	expect(downloads).toEqual(['Field notes.zip']);
+	const file = await download.path();
+	if (!file) throw new Error('The folder export has no local file');
+	expect(readFileSync(file)).toEqual(archive);
+	await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + PAGE_ID);
+	expect(writes).toEqual([]);
+});
+
+test('mentioning the same teammate twice in a document preserves both mentions and one recipient', async ({
+	page,
+	fixture
+}) => {
+	const { documentUrl, contentUrl, editor } = await openAutosavedDocument(page, fixture);
+	const id = fixture.ids.teammateEmployee;
+	const label = fixture.names.teammate;
+	const option = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText(label, { exact: true }) });
+	const rendered = editor.locator('span[data-type="mention"][data-id="' + id + '"]');
+	type Mention = { id?: string; label?: string };
+	type EditorNode = { type: string; attrs?: Mention; content?: EditorNode[] };
+	const mentionsOf = (node: EditorNode | null | undefined): Mention[] => {
+		if (node?.type === 'mention') return [{ id: node.attrs?.id, label: node.attrs?.label }];
+		return (node?.content ?? []).flatMap(mentionsOf);
+	};
+	await editor.getByText(TEXT.paragraph, { exact: true }).click();
+	await page.keyboard.press('End');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('@');
+	await option.click();
+	await expect(rendered).toHaveCount(1);
+	await page.keyboard.type('and @');
+	await expect(option).toBeVisible();
+	const [save] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'PUT' &&
+				resp.url().split('?')[0] === contentUrl &&
+				mentionsOf(resp.request().postDataJSON()?.contentJson).length === 2
+		),
+		option.click()
+	]);
+	expect(save.status()).toBe(200);
+	const saved = save.request().postDataJSON();
+	expect(saved).toMatchObject({
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		mentionEmployeeIds: [id]
+	});
+	const expected = [
+		{ id, label },
+		{ id, label }
+	];
+	expect(mentionsOf(saved.contentJson)).toEqual(expected);
+	await expect(rendered).toHaveText(['@' + label, '@' + label]);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === documentUrl
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect(mentionsOf((await read!.json()).contentJson)).toEqual(expected);
+	await expect(editor.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await expect(rendered).toHaveText(['@' + label, '@' + label]);
+});
+
+test('following a muted document restores its subscription after reload', async ({ page, fixture }) => {
+	const detailPath = DOCS_BASE + '/' + PAGE_ID;
+	const followPath = detailPath + '/follow';
+	const mutePath = detailPath + '/mute';
+	const followed = { following: true, muted: false };
+	const muted = { following: false, muted: true };
+	let preference = followed;
+	const writes = docsWritesSent(page);
+	await page.route(
+		(url) =>
+			url.origin === MOCK_API_ORIGIN &&
+			[DOCS_BASE + '/count', DOCS_BASE + '/spaces', followPath, mutePath].includes(url.pathname),
+		async (route) => {
+			const req = route.request();
+			const path = new URL(req.url()).pathname;
+			if (req.method() === 'GET') {
+				if (path === DOCS_BASE + '/count') return route.fulfill({ headers: CORS_HEADERS, json: 1 });
+				if (path === DOCS_BASE + '/spaces')
+					return route.fulfill({
+						headers: CORS_HEADERS,
+						json: [{ kind: 'organization', name: 'Workspace', documentCount: 1 }]
+					});
+				if (path === followPath) return route.fulfill({ headers: CORS_HEADERS, json: preference });
+			}
+			if (req.method() === 'POST' && (path === followPath || path === mutePath)) {
+				preference = path === mutePath ? muted : followed;
+				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: preference });
+			}
+			return route.fallback();
+		}
+	);
+	await openDocsPage(page, fixture, { canWrite: false });
+	const menu = page.getByRole('button', { name: EN_DOCS.PAGE_MENU, exact: true });
+	const item = (name: string) => page.getByRole('menuitem', { name, exact: true });
+	await menu.click();
+	await expect(item(EN_DOCS.UNFOLLOW)).toBeVisible();
+	const change = async (label: string, path: string, expected: typeof followed) => {
+		const [response] = await Promise.all([
+			page.waitForResponse(
+				(resp) =>
+					resp.request().frame() === page.mainFrame() &&
+					resp.request().method() === 'POST' &&
+					resp.url() === MOCK_API_ORIGIN + path
+			),
+			item(label).click()
+		]);
+		expect(response.status()).toBe(201);
+		expect(response.request().postDataJSON()).toEqual({
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		expect(await response.json()).toEqual(expected);
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url() === MOCK_API_ORIGIN + followPath
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const fresh = await (await read).response();
+		expect(fresh?.status()).toBe(200);
+		expect(await fresh!.json()).toEqual(expected);
+		await menu.click();
+	};
+	await change(EN_DOCS.MUTE, mutePath, muted);
+	await expect(item(EN_DOCS.UNMUTE)).toBeVisible();
+	await change(EN_DOCS.FOLLOW, followPath, followed);
+	await expect(item(EN_DOCS.UNFOLLOW)).toBeVisible();
+	await expect(item(EN_DOCS.MUTE)).toBeVisible();
+	expect(writes).toEqual([
+		{ method: 'POST', path: mutePath },
+		{ method: 'POST', path: followPath }
+	]);
+});
+
+test('correcting a document comment keeps it on the original paragraph after reload', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const rootId = 'ff300000-0000-4000-8000-000000000341';
+	const otherId = 'ff300000-0000-4000-8000-000000000342';
+	const prefix = '[[block:' + BLOCK_PARAGRAPH + ']]\n';
+	const oldText = 'Please check the delivery date';
+	const revised = 'Please confirm the revised delivery date';
+	const root = {
+		id: rootId,
+		entity: 'Document',
+		entityId: PAGE_ID,
+		comment: prefix + oldText,
+		employeeId: ids.employee,
+		createdByUserId: ids.user,
+		parentId: null,
+		createdAt: '2026-03-10T12:00:00Z'
+	};
+	const sibling = {
+		...root,
+		id: otherId,
+		comment: 'Ready for the weekly review',
+		employeeId: ids.teammateEmployee,
+		createdByUserId: ids.teammateUser
+	};
+	const path = '/api/comment';
+	const isList = (url: URL) =>
+		url.origin === MOCK_API_ORIGIN &&
+		url.pathname === path &&
+		url.searchParams.get('where[entity]') === 'Document' &&
+		url.searchParams.get('where[entityId]') === PAGE_ID &&
+		url.searchParams.get('where[tenantId]') === ids.tenantA &&
+		url.searchParams.get('where[organizationId]') === ids.organizationA;
+	const writes: Array<{ method: string; path: string; body: unknown }> = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && (url.pathname === path || url.pathname.startsWith(path + '/')),
+		async (route) => {
+			const req = route.request(),
+				method = req.method(),
+				url = new URL(req.url());
+			if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (method === 'GET') {
+				if (!isList(url)) return route.fallback();
+				return route.fulfill({ headers: CORS_HEADERS, json: { items: [root, sibling], total: 2 } });
+			}
+			const body = req.postDataJSON();
+			writes.push({ method, path: url.pathname, body });
+			if (method !== 'PUT' || url.pathname !== path + '/' + rootId || typeof body?.comment !== 'string')
+				return route.fallback();
+			root.comment = body.comment;
+			return route.fulfill({ headers: CORS_HEADERS, json: root });
+		}
+	);
+	await openDocsPage(page, fixture, { canWrite: true });
+	const button = page.getByRole('button', { name: EN_DOCS.COMMENTS, exact: true });
+	const panel = page.getByRole('complementary', { name: EN_DOCS.COMMENTS, exact: true });
+	const thread = panel.locator(`[data-thread-id="${rootId}"]`);
+	const other = panel.locator(`[data-thread-id="${otherId}"]`);
+	await button.click();
+	await expect(thread.getByText(oldText, { exact: true })).toBeVisible();
+	await expect(thread.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await thread.getByRole('button', { name: EN_DOCS.COMMENT_MENU, exact: true }).click();
+	await page.getByRole('menuitem', { name: EN_DOCS.COMMENT_EDIT, exact: true }).click();
+	const editor = thread.getByRole('textbox');
+	await expect(editor).toHaveValue(oldText);
+	await editor.fill(revised);
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.frame() === page.mainFrame() &&
+				resp.request().method() === 'PUT' &&
+				resp.url().split('?')[0] === MOCK_API_ORIGIN + path + '/' + rootId
+		),
+		thread.getByRole('button', { name: EN_DOCS.SAVE, exact: true }).click()
+	]);
+	expect(saved.status()).toBe(200);
+	expect(await saved.json()).toMatchObject({ id: rootId, comment: prefix + revised });
+	await expect(thread.getByText(revised, { exact: true })).toBeVisible();
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && isList(new URL(req.url()))
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await button.click();
+	const response = await (await fresh).response();
+	expect(response?.status()).toBe(200);
+	expect((await response!.json()).items).toEqual([
+		expect.objectContaining({ id: rootId, comment: prefix + revised }),
+		sibling
+	]);
+	await expect(thread.getByText(revised, { exact: true })).toBeVisible();
+	await expect(thread.getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await expect(other.getByText(sibling.comment, { exact: true })).toBeVisible();
+	expect(writes).toEqual([
+		{
+			method: 'PUT',
+			path: path + '/' + rootId,
+			body: { comment: prefix + revised, tenantId: ids.tenantA, organizationId: ids.organizationA }
+		}
+	]);
+});
+
+test('reloading a document locked during editing replaces the unsaved draft with its locked text', async ({
+	page,
+	fixture
+}) => {
+	const documentUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	const saveUrl = documentUrl + '/content';
+	const initial = stubPageOf(fixture, { canWrite: true });
+	const publishedText = 'Published plan.';
+	const locked = {
+		...initial,
+		canWrite: false,
+		isLocked: true,
+		updatedAt: '2026-01-06T09:00:00.000Z',
+		version: 2,
+		contentHtml: '<p>' + publishedText + '</p>',
+		contentJson: {
+			type: 'doc',
+			content: [
+				{
+					type: 'paragraph',
+					attrs: { blockId: BLOCK_PARAGRAPH },
+					content: [{ type: 'text', text: publishedText }]
+				}
+			]
+		}
+	};
+	await stubDocsPage(page, fixture, { canWrite: true });
+	let remoteLocked = false;
+	const changes = docsWritesSent(page);
+	await page.route(
+		(url) => [documentUrl, saveUrl].includes(url.origin + url.pathname),
+		async (route) => {
+			const req = route.request();
+			const url = new URL(req.url());
+			if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (url.origin + url.pathname === documentUrl && req.method() === 'GET')
+				return route.fulfill({ headers: CORS_HEADERS, json: remoteLocked ? locked : initial });
+			if (url.origin + url.pathname === saveUrl && req.method() === 'PUT' && remoteLocked)
+				return route.fulfill({
+					status: 423,
+					headers: CORS_HEADERS,
+					json: { statusCode: 423, message: 'Document locked' }
+				});
+			return route.fallback();
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const editor = editableEditor(page);
+	await editor.getByText(TEXT.paragraph, { exact: true }).click();
+	remoteLocked = true;
+	await page.keyboard.press('End');
+	const suffix = ' Draft revision.';
+	const draft = TEXT.paragraph + suffix;
+	const [refused] = await Promise.all([
+		page.waitForResponse((resp) => resp.url() === saveUrl && resp.request().method() === 'PUT'),
+		page.keyboard.insertText(suffix)
+	]);
+	expect(refused.status()).toBe(423);
+	const body = refused.request().postDataJSON();
+	expect(body.contentHtml).toContain(draft);
+	expect(body.contentJson.content).toContainEqual(
+		expect.objectContaining({ type: 'paragraph', content: [{ type: 'text', text: draft }] })
+	);
+	const warning = page.getByRole('alert').filter({ hasText: EN_DOCS.LOCKED_WHILE_EDITING });
+	await expect(warning).toBeVisible();
+	await expect(editor.getByText(draft, { exact: true })).toBeVisible();
+	const [read] = await Promise.all([
+		page.waitForRequest((req) => {
+			const url = new URL(req.url());
+			return (
+				req.frame() === page.mainFrame() && req.method() === 'GET' && url.origin + url.pathname === documentUrl
+			);
+		}),
+		warning.getByRole('button', { name: EN_DOCS.RELOAD, exact: true }).click()
+	]);
+	const response = await read.response();
+	expect(response?.status()).toBe(200);
+	expect(await response?.json()).toEqual(locked);
+	await expect(notice(page, 'note', TEXT.locked)).toBeVisible();
+	await expect(page.locator('article').getByText(publishedText, { exact: true })).toBeVisible();
+	await expect(page.locator('article').getByText(draft, { exact: true })).toHaveCount(0);
+	await expect(editor).toHaveCount(0);
+	expect(changes).toEqual([{ method: 'PUT', path: DOCS_BASE + '/' + PAGE_ID + '/content' }]);
 });

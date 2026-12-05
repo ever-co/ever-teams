@@ -1,4 +1,5 @@
 // cspell:ignore assertable Chromeever Codework workdiary
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -8,6 +9,7 @@ import moment from 'moment-timezone';
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import { hardVisit, mockReset, signInAndVisit } from '../../helpers';
 import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
+import { reloadAndReadTimerStatus } from '../../timer-status';
 
 /**
  * What a signed-in member sees on **My work › Work diary** (`/work-diary`,
@@ -206,7 +208,7 @@ const SH = copyTable(
 );
 const ED = copyTable(
 	EN.dashboard.timesheets.SHEET.EDIT,
-	['SHOW_ENTRIES', 'CELL_INPUT', 'EMPTY_HINT'],
+	['SHOW_ENTRIES', 'CELL_INPUT', 'EMPTY_HINT', 'INVALID_TITLE', 'INVALID', 'ADD_ROW', 'LOCK_APPROVED'],
 	'dashboard.timesheets.SHEET.EDIT'
 );
 const CAL = copyTable(
@@ -810,6 +812,19 @@ async function serveDiaryApi(page: Page, store: DiaryStore, profileTimeZone: str
 				return true;
 			};
 
+			if (method === 'GET' && path === `${LOGS_PATH}/conflict`) {
+				const ignored = queryValuesOf(params, 'ignoreId');
+				const conflicts = store.logs.filter(
+					(log) =>
+						log.employeeId === params.employeeId &&
+						log.organizationId === params.organizationId &&
+						!ignored.includes(log.id) &&
+						Date.parse(log.startedAt) < Date.parse(to) &&
+						Date.parse(log.stoppedAt) > Date.parse(from)
+				);
+				return route.fulfill({ status: 200, headers: jsonHeaders, json: conflicts });
+			}
+
 			if (method === 'GET' && path === LOGS_PATH) {
 				return route.fulfill({
 					status: 200,
@@ -876,7 +891,7 @@ async function serveDiaryApi(page: Page, store: DiaryStore, profileTimeZone: str
 				// `task`/`project`/`employee`, and the sheet then files the entry under another row.
 				const wantedTaskId = String(body?.taskId ?? '');
 				const template = store.logs.find((log) => String(log.taskId ?? '') === wantedTaskId) ?? store.logs[0];
-				const id = `served-new-${store.logs.length + 1}`;
+				const id = randomUUID();
 				const startedAt = String(body?.startedAt ?? '');
 				const stoppedAt = String(body?.stoppedAt ?? '');
 				const created = {
@@ -1300,6 +1315,66 @@ test('2 · the reads the day sends, each range as sent, computed in the zone the
 });
 
 /* ------------------------------------------------------------------ 3. a slot's own sheet */
+
+test('choosing the second diary screenshot changes the full image and switching back restores the first', async ({
+	page,
+	fixture
+}) => {
+	const store = newStore(fixture);
+	await serveDiaryApi(page, store);
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`);
+
+	const own = fixture.ids.employee;
+	const ownSlots = store.slots.filter((slot) => slot.employeeId === own);
+	const first = ownSlots[0];
+	const shots = shotsRegionOf(page);
+	const sheet = page.getByRole('dialog');
+	const slotButtonOf = (slot: typeof first) =>
+		`button[aria-label="${copy(D.SLOT_LABEL, {
+			start: clockOf(new Date(slot.startedAt)),
+			end: clockOf(new Date(slot.stoppedAt))
+		})}"]`;
+
+	await shots.locator(slotButtonOf(first)).first().click({ timeout: 15_000 });
+	await expect(sheet.first()).toBeVisible({ timeout: 15_000 });
+	await expect.poll(() => sheet.count()).toBe(1);
+
+	const firstShot = copy(D.SHOT_OF, { index: 1, count: 2 });
+	const secondShot = copy(D.SHOT_OF, { index: 2, count: 2 });
+	const firstFull = shotAddress('slot-a-1', 'full');
+	const secondFull = shotAddress('slot-a-2', 'full');
+
+	const firstButton = sheet.getByRole('button', { name: firstShot, exact: true });
+	const secondButton = sheet.getByRole('button', { name: secondShot, exact: true });
+	const fullSizeLink = sheet.getByRole('link').filter({ hasText: D.OPEN_FULL });
+
+	await expect(firstButton).toHaveAttribute('aria-pressed', 'true');
+	await expect(secondButton).toHaveAttribute('aria-pressed', 'false');
+	await expect(fullSizeLink).toHaveAttribute('href', firstFull);
+	await expect
+		.poll(() => imagesOf(fullSizeLink))
+		.toContainEqual(expect.stringContaining(encodeURIComponent(firstFull)));
+
+	await secondButton.focus();
+	await page.keyboard.press('Space');
+
+	await expect(secondButton).toHaveAttribute('aria-pressed', 'true');
+	await expect(firstButton).toHaveAttribute('aria-pressed', 'false');
+	await expect(fullSizeLink).toHaveAttribute('href', secondFull);
+	await expect
+		.poll(() => imagesOf(fullSizeLink))
+		.toContainEqual(expect.stringContaining(encodeURIComponent(secondFull)));
+
+	await firstButton.focus();
+	await page.keyboard.press('Space');
+
+	await expect(firstButton).toHaveAttribute('aria-pressed', 'true');
+	await expect(secondButton).toHaveAttribute('aria-pressed', 'false');
+	await expect(fullSizeLink).toHaveAttribute('href', firstFull);
+	await expect
+		.poll(() => imagesOf(fullSizeLink))
+		.toContainEqual(expect.stringContaining(encodeURIComponent(firstFull)));
+});
 
 test('3 · a slot card opens its own sheet, and the sheet closes', async ({ page, fixture, shield }) => {
 	const store = newStore(fixture);
@@ -1876,6 +1951,40 @@ test('8 · deleting one entry out of the week sheet, with the permission for it'
 	expect(shield.pageErrors()).toEqual([]);
 });
 
+test('canceling an entry deletion keeps its duration and day total after reload', async ({ page, fixture, shield }) => {
+	const store = newStore(fixture);
+	const api = await serveDiaryApi(page, store);
+	const target = store.logs.find((log) => log.id === 'diary-task-b');
+	if (!target) throw new Error('Missing fixture entry diary-task-b');
+	const day = new Date(target.startedAt);
+	const header = copy(SH.DAY_HEADER, { day: sheetDayLabelOf(day), total: durationOf(DAY_SECONDS) });
+	const range = `${entryClockOf(day)} – ${entryClockOf(new Date(target.stoppedAt))}`;
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(day)}&view=week`, {
+		scenario: weekSheetTests.scenarioForWrites
+	});
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const panel = await openEntriesPanel(page, sheet);
+	await expect(panel.getByRole('listitem')).toContainText(range);
+	await panel.getByRole('button', { name: C.DELETE, exact: true }).click();
+	const confirmation = page
+		.getByRole('dialog')
+		.filter({ has: page.getByRole('heading', { name: C.DELETE_CONFIRMATION, exact: true }) });
+	await expect(confirmation.getByText(C.IRREVERSIBLE_ACTION_WARNING, { exact: true })).toBeVisible();
+	await confirmation.getByRole('button', { name: C.CANCEL, exact: true }).click();
+	await expect(confirmation).toHaveCount(0);
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(header);
+	const reloaded = await openEntriesPanel(page, sheet);
+	const entry = reloaded.getByRole('listitem');
+	await expect(entry).toHaveCount(1);
+	await expect(entry).toContainText(range);
+	await expect(entry).toContainText(durationOf(target.duration));
+	expect(api.writes().filter((call) => call.path === LOGS_PATH)).toEqual([]);
+	expect(consoleFindings(shield)).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+});
+
 test('9 · the entries of a cell this role may not delete', async ({ page, fixture, shield }) => {
 	const store = newStore(fixture);
 	const api = await serveDiaryApi(page, store);
@@ -1978,6 +2087,221 @@ test('10 · typing a time into an empty cell writes exactly that log', async ({ 
 	expect(created.source).toBe('TEAMS');
 	await expect(page.getByText(TOASTS.MUTATION_FAILED)).toHaveCount(0);
 
+	expect(consoleFindings(shield)).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+});
+
+test('continuing a diary task starts work with its latest entry notes and billable choice', async ({
+	page,
+	fixture
+}) => {
+	const ids = fixture.ids;
+	const log = (id: string, startHour: number, seconds: number, description: string, isBillable: boolean) => ({
+		...logOf({
+			id,
+			startHour,
+			seconds,
+			employeeId: ids.employee,
+			userId: ids.user,
+			fullName: fixture.names.user,
+			taskId: ids.task,
+			taskTitle: fixture.names.task,
+			offset: DAY,
+			fixture
+		}),
+		description,
+		isBillable
+	});
+	const morning = log('diary-morning', 9, 600, 'Planning', false);
+	const latest = log('diary-latest', 15, 1800, 'Review with the client', true);
+	const midday = log('diary-midday', 12, 1200, 'Draft preparation', false);
+	const history = [morning, latest, midday];
+	await serveDiaryApi(page, newStore(fixture, { logs: structuredClone(history) }));
+	const origin = new URL(MOCK_ORIGIN).origin;
+	const startPath = '/api/timesheet/timer/start';
+	const starts: unknown[] = [];
+	const entryWrites: string[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (url.origin !== origin || ['GET', 'OPTIONS'].includes(req.method())) return;
+		if (url.pathname === startPath && req.method() === 'POST') starts.push(req.postDataJSON());
+		if (url.pathname === LOGS_PATH || url.pathname.startsWith(LOGS_PATH + '/'))
+			entryWrites.push(req.method() + ' ' + url.pathname);
+	});
+	await page.setViewportSize({ width: 1280, height: 1100 });
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+	const row = tasksRegionOf(page)
+		.getByRole('listitem')
+		.filter({ has: page.getByRole('link', { name: fixture.names.task, exact: true }) });
+	await expect(row).toContainText(durationOf(3600));
+	await expect(page.getByRole('button', { name: 'Billable', exact: true })).toHaveAttribute('aria-pressed', 'false');
+	await row.getByRole('button', { name: 'Actions for ' + fixture.names.task, exact: true }).click();
+	const [started] = await Promise.all([
+		page.waitForResponse((res) => res.request().method() === 'POST' && res.url() === origin + startPath),
+		page.getByRole('menuitem', { name: 'Continue', exact: true }).click()
+	]);
+	expect(started.ok()).toBe(true);
+	const expected = expect.objectContaining({
+		taskId: ids.task,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		organizationTeamId: ids.teamA,
+		source: 'TEAMS',
+		logType: 'TRACKED',
+		description: latest.description,
+		isBillable: true
+	});
+	expect(starts).toEqual([expected]);
+	const stop = page.getByRole('button', { name: 'Stop timer', exact: true });
+	await expect(stop).toBeVisible();
+	const historyRead = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === origin &&
+					url.pathname === LOGS_PATH &&
+					url.searchParams.get('employeeIds[0]') === ids.employee &&
+					Date.parse(url.searchParams.get('startDate') ?? '') <= Date.parse(morning.startedAt) &&
+					Date.parse(url.searchParams.get('endDate') ?? '') >= Date.parse(latest.stoppedAt)
+				);
+			})
+		);
+	const status = await reloadAndReadTimerStatus(page);
+	expect(status).toMatchObject({ running: true, lastLog: { taskId: ids.task } });
+	const response = await (await historyRead).response();
+	expect(response?.ok()).toBe(true);
+	expect(await response!.json()).toEqual(history);
+	await expect(stop).toBeVisible();
+	await expect(row).toContainText(durationOf(3600));
+	expect(starts).toEqual([expected]);
+	expect(entryWrites).toEqual([]);
+});
+
+test('duplicates a task’s whole diary day with the latest entry’s notes and billing choice', async ({
+	page,
+	fixture
+}) => {
+	const store = newStore(fixture);
+	const late = {
+		...logOf({
+			id: 'diary-afternoon-entry',
+			offset: DAY,
+			startHour: 15,
+			seconds: 1800,
+			employeeId: fixture.ids.employee,
+			userId: fixture.ids.user,
+			fullName: fixture.names.user,
+			taskId: fixture.ids.task,
+			taskTitle: fixture.names.task,
+			fixture
+		}),
+		description: 'Reviewed invoices',
+		isBillable: false
+	};
+	store.logs.unshift(late);
+	const api = await serveDiaryApi(page, store);
+	await page.setViewportSize({ width: 1280, height: 1100 });
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+	await page.clock.setFixedTime(at(0, 18));
+	const row = tasksRegionOf(page)
+		.getByRole('listitem')
+		.filter({ has: page.getByRole('link', { name: fixture.names.task, exact: true }) });
+	await expect(row).toContainText(durationOf(9000));
+	await row.getByRole('button', { name: `Actions for ${fixture.names.task}`, exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Duplicate', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'Add time', exact: true });
+	await expect(dialog.getByRole('textbox', { name: /Description/ })).toHaveValue(late.description);
+	await expect(dialog.getByRole('switch', { name: 'Billable' })).not.toBeChecked();
+	await expect(dialog.getByRole('textbox', { name: 'Duration', exact: true })).toHaveValue(durationOf(9000));
+	await dialog.getByRole('button', { name: 'Add time', exact: true }).click();
+	await expect(dialog).toHaveCount(0);
+
+	const creates = api.writes().filter((call) => call.method === 'POST' && call.path === LOGS_PATH);
+	expect(creates).toHaveLength(1);
+	const body = creates[0].body ?? {};
+	expect(body).toMatchObject({
+		employeeId: fixture.ids.employee,
+		taskId: fixture.ids.task,
+		isBillable: false,
+		description: late.description,
+		logType: 'MANUAL'
+	});
+	expect(Date.parse(String(body.stoppedAt)) - Date.parse(String(body.startedAt))).toBe(9000_000);
+	expect(api.served()).toContainEqual(
+		expect.objectContaining({
+			method: 'GET',
+			path: `${LOGS_PATH}/conflict`,
+			params: expect.objectContaining({
+				employeeId: fixture.ids.employee,
+				organizationId: fixture.ids.organizationA,
+				startDate: body.startedAt,
+				endDate: body.stoppedAt
+			})
+		})
+	);
+	await page.getByRole('button', { name: C.TODAY, exact: true }).click();
+	await expect.poll(() => paramsOfUrl(page).date).toBeNull();
+	await expect(tasksRegionOf(page).getByRole('listitem')).toHaveCount(1);
+	await expect(row).toContainText(durationOf(9000));
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(row).toContainText(durationOf(9000));
+	await expect(row).toContainText(late.description);
+});
+
+test('correcting an invalid diary duration saves the entry once and restores the day total on reload', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const api = await serveDiaryApi(page, newStore(fixture));
+	const loggedDay = localDay(DAY);
+	// The seeded logs are all on yesterday. Pick an empty, editable day within that same Monday-start week.
+	const day = addDaysOf(loggedDay, loggedDay.getDay() === 1 ? 1 : -1);
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(loggedDay)}&view=week`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const dayLabel = sheetDayLabelOf(day);
+	const label = copy(ED.CELL_INPUT, { task: fixture.names.task, day: dayLabel });
+	const box = sheet.getByRole('textbox', { name: label, exact: true });
+	const logWrites = () =>
+		api.writes().filter((call) => call.path === LOGS_PATH || call.path.startsWith(`${LOGS_PATH}/`));
+	await expect(box).toHaveValue('');
+	await box.fill('abc');
+	await box.press('Enter');
+	await expect(page.getByText(ED.INVALID_TITLE, { exact: true })).toBeVisible();
+	await expect(page.getByText(ED.INVALID, { exact: true })).toBeVisible();
+	await expect(box).toHaveValue('');
+	expect(logWrites()).toEqual([]);
+
+	await box.fill('1:15');
+	await box.press('Enter');
+	const duration = durationOf(75 * 60);
+	await expect(box).toHaveValue(duration);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(box).toHaveValue(duration, { timeout: 20_000 });
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(copy(SH.DAY_HEADER, { day: dayLabel, total: duration }));
+	const start = new Date(day);
+	start.setHours(PLACEMENT_START_HOUR, 0, 0, 0);
+	expect(logWrites()).toMatchObject([
+		{
+			method: 'POST',
+			path: LOGS_PATH,
+			body: {
+				taskId: fixture.ids.task,
+				startedAt: isoOf(start),
+				stoppedAt: isoOf(new Date(start.getTime() + 75 * 60_000))
+			}
+		}
+	]);
 	expect(consoleFindings(shield)).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
 });
@@ -2202,6 +2526,58 @@ test('13 · a refused delete keeps every row it was asked to remove', async ({ p
 
 /* ------------------------------------------------------------------ a malformed address */
 
+test('retrying a refused entry deletion updates the day total and survives reload', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const key = `DELETE ${LOGS_PATH}`;
+	const store = newStore(fixture, { refusals: { [key]: 500 } });
+	const api = await serveDiaryApi(page, store);
+	const target = store.logs.find((log) => log.id === 'diary-task-b');
+	if (!target) throw new Error('Missing fixture entry diary-task-b');
+	const day = new Date(target.startedAt);
+	const headerFor = (seconds: number) =>
+		copy(SH.DAY_HEADER, { day: sheetDayLabelOf(day), total: durationOf(seconds) });
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(day)}&view=week`, {
+		scenario: weekSheetTests.scenarioForWrites
+	});
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const row = sheet.getByRole('rowheader', { name: /Probe afternoon task/ });
+	const removeEntry = async () => {
+		const panel = await openEntriesPanel(page, sheet);
+		await expect(panel.getByRole('listitem')).toContainText(durationOf(target.duration));
+		await panel.getByRole('button', { name: C.DELETE, exact: true }).click();
+		const confirm = page
+			.getByRole('dialog')
+			.filter({ has: page.getByRole('heading', { name: C.DELETE_CONFIRMATION, exact: true }) });
+		await confirm.getByRole('button', { name: C.DELETE, exact: true }).click();
+	};
+	await removeEntry();
+	await expect(page.getByText(TOASTS.MUTATION_FAILED, { exact: true })).toBeVisible();
+	await expect(row).toBeVisible();
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(headerFor(DAY_SECONDS));
+
+	delete store.refusals[key];
+	await removeEntry();
+	await expect(page.getByText(TOAST_TIME.LOG_DELETED, { exact: true })).toBeVisible();
+	const reducedTotal = headerFor(DAY_SECONDS - target.duration);
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(reducedTotal);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => columnLabelsOf(sheet)).toContain(reducedTotal);
+	await expect(row).toHaveCount(0);
+	await expect(sheet.getByRole('rowheader', { name: fixture.names.task, exact: false })).toBeVisible();
+	expect(store.logs.map((log) => log.id)).toEqual(['diary-task-a', 'diary-untasked', 'diary-teammate']);
+	const writes = api.writes().filter((call) => call.path === LOGS_PATH);
+	expect(writes.map((call) => [call.method, queryValuesOf(call.params, 'logIds')])).toEqual([
+		['DELETE', [target.id]],
+		['DELETE', [target.id]]
+	]);
+	const armed = armedHttpErrorPattern('DELETE', LOGS_PATH.replace('/api', ''), 500);
+	expect(consoleFindings(shield, [armed], [MUTATION_TOASTER, ...DELETE_HOOK_LOGS])).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+});
+
 test('14 · a malformed ?date= or ?view= falls back, and the address keeps what was typed', async ({
 	page,
 	fixture,
@@ -2243,4 +2619,588 @@ test('14 · a malformed ?date= or ?view= falls back, and the address keeps what 
 
 	expect(consoleFindings(shield)).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
+});
+
+test('booking the first time in an empty diary week shows it on the selected day', async ({ page, fixture }) => {
+	const day = localDay(-15);
+	const store = newStore(fixture);
+	const api = await serveDiaryApi(page, store);
+
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${dayKeyOf(day)}&view=week`, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+
+	await expect(sheet).toBeVisible();
+	await expect(sheet.getByText(ED.EMPTY_HINT)).toBeVisible();
+
+	await sheet.getByRole('button', { name: ED.ADD_ROW }).click();
+	await page.getByRole('option').filter({ hasText: fixture.names.task }).click();
+
+	const cellInput = page.getByRole('textbox', {
+		name: copy(ED.CELL_INPUT, {
+			task: fixture.names.task,
+			day: sheetDayLabelOf(day)
+		})
+	});
+
+	const responsePromise = page.waitForResponse((response) => {
+		return response.request().method() === 'POST' && response.url().split('?')[0] === MOCK_ORIGIN + LOGS_PATH;
+	});
+
+	await cellInput.fill('1:15');
+	await cellInput.press('Enter');
+
+	const response = await responsePromise;
+
+	expect(response.status()).toBe(201);
+	const started = new Date(day);
+	started.setHours(PLACEMENT_START_HOUR, 0, 0, 0);
+	const expected = {
+		employeeId: fixture.ids.employee,
+		organizationTeamId: fixture.ids.teamA,
+		taskId: fixture.ids.task,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		startedAt: isoOf(started),
+		stoppedAt: isoOf(new Date(started.getTime() + 4500_000)),
+		logType: 'MANUAL'
+	};
+	expect(response.request().postDataJSON()).toMatchObject(expected);
+	const created = await response.json();
+	expect(created).toMatchObject({ ...expected, id: expect.any(String), duration: 4500 });
+	await expect(cellInput).toHaveValue(durationOf(4500));
+	await page.getByRole('tab', { name: VIEWS.DAY, exact: true }).click();
+	await expect.poll(() => paramsOfUrl(page)).toEqual({ date: dayKeyOf(day), view: null });
+	const task = tasksRegionOf(page).getByRole('listitem');
+	const assertDay = async () => {
+		await expect(task).toHaveCount(1);
+		await expect(task).toContainText(fixture.names.task);
+		await expect(task).toContainText(durationOf(4500));
+	};
+	await assertDay();
+	const week = weekOfLocalDay(day);
+	const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+	const range = zoneRangeOf(dayKeyOf(addDaysOf(week[0], -1)), dayKeyOf(addDaysOf(week[6], 1)), zone);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === LOGS_PATH &&
+					url.searchParams.get('startDate') === range.start &&
+					url.searchParams.get('endDate') === range.end &&
+					url.searchParams.get('employeeIds[0]') === fixture.ids.employee
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect(await read!.json()).toContainEqual(expect.objectContaining({ ...expected, id: created.id, duration: 4500 }));
+	await assertDay();
+	expect(
+		api
+			.writes()
+			.filter((call) => call.path === LOGS_PATH || call.path.startsWith(LOGS_PATH + '/'))
+			.map((call) => [call.method, call.path])
+	).toEqual([['POST', LOGS_PATH]]);
+});
+
+test('an approved diary day keeps its entries while another day accepts time', async ({ page, fixture }) => {
+	const offset = -8;
+	const day = localDay(offset);
+	const week = weekOfLocalDay(day);
+	const other = week.find((candidate) => dayKeyOf(candidate) !== dayKeyOf(day))!;
+	const approved = logOf({
+		id: 'a2480000-0000-4000-8000-000000000001',
+		fixture,
+		employeeId: fixture.ids.employee,
+		userId: fixture.ids.user,
+		fullName: fixture.names.user,
+		taskId: fixture.ids.task,
+		taskTitle: fixture.names.task,
+		offset,
+		startHour: 10,
+		seconds: 3600
+	});
+	approved.timesheet.status = 'APPROVED';
+	const store = newStore(fixture, { logs: [approved] });
+	const api = await serveDiaryApi(page, store);
+	await signInAndVisit(page, fixture, DIARY_PATH + '?date=' + dayKeyOf(day) + '&view=week', {
+		scenario: weekSheetTests.scenarioForWrites
+	});
+	const sheet = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const button = sheet.getByRole('button').and(sheet.getByTitle(ED.LOCK_APPROVED, { exact: true }));
+	await expect(button).toHaveText(durationOf(approved.duration));
+	await button.click();
+	const panel = page.getByRole('dialog', { name: SH.ENTRIES_LABEL, exact: true });
+	const range = entryClockOf(new Date(approved.startedAt)) + ' – ' + entryClockOf(new Date(approved.stoppedAt));
+	await expect(panel.getByRole('listitem')).toContainText(range);
+	await expect(panel.getByRole('button', { name: C.DELETE, exact: true })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	await expect(panel).toBeHidden();
+	const box = sheet.getByRole('textbox', {
+		name: copy(ED.CELL_INPUT, { task: fixture.names.task, day: sheetDayLabelOf(other) }),
+		exact: true
+	});
+	await expect(box).toHaveValue('');
+	await box.fill('0:45');
+	const save = page.waitForResponse(
+		(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_ORIGIN + LOGS_PATH
+	);
+	await box.press('Enter');
+	const response = await save;
+	expect(response.status()).toBe(201);
+	const start = new Date(other);
+	start.setHours(PLACEMENT_START_HOUR, 0, 0, 0);
+	const expected = {
+		taskId: fixture.ids.task,
+		employeeId: fixture.ids.employee,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA,
+		startedAt: isoOf(start),
+		stoppedAt: isoOf(new Date(start.getTime() + 45 * 60_000))
+	};
+	expect(response.request().postDataJSON()).toMatchObject(expected);
+	const created = await response.json();
+	expect(created).toMatchObject({ ...expected, duration: 2700 });
+	await expect(box).toHaveValue(durationOf(2700));
+	const read = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin + url.pathname === MOCK_ORIGIN + LOGS_PATH &&
+					url.searchParams.get('employeeIds[0]') === fixture.ids.employee
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const refreshed = await (await read).response();
+	expect(refreshed?.status()).toBe(200);
+	expect(await refreshed!.json()).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				id: approved.id,
+				startedAt: approved.startedAt,
+				stoppedAt: approved.stoppedAt,
+				duration: 3600,
+				timesheet: expect.objectContaining({ status: 'APPROVED' })
+			}),
+			expect.objectContaining({ ...expected, id: created.id, duration: 2700 })
+		])
+	);
+	await expect(box).toHaveValue(durationOf(2700));
+	await expect(button).toHaveText(durationOf(approved.duration));
+	expect(
+		api
+			.writes()
+			.filter((call) => call.path === LOGS_PATH || call.path.startsWith(LOGS_PATH + '/'))
+			.map((call) => [call.method, call.path])
+	).toEqual([['POST', LOGS_PATH]]);
+});
+
+test('the next day shows its screenshot after the previous day’s thumbnail failed', async ({ page, fixture }) => {
+	const monday = -7 - ((localDay(0).getDay() + 6) % 7);
+	const slots = [monday, monday + 1].map((offset, index) =>
+		slotOf({
+			id: 'day-shot-' + index,
+			offset,
+			startHour: 9,
+			startMinute: 0,
+			shots: 1,
+			employeeId: fixture.ids.employee,
+			fixture
+		})
+	);
+	const store = newStore(fixture, { slots, logs: [], activities: [] });
+	await serveDiaryApi(page, store);
+	const [first, second] = slots;
+	const firstThumb = first.screenshots[0].thumbUrl;
+	const secondThumb = second.screenshots[0].thumbUrl;
+	const optimizerFor = (url: URL, thumb: string) =>
+		url.origin === APP_ORIGIN && isShotOptimizerCall(url) && url.searchParams.get('url') === thumb;
+	await page.route(
+		(url) => optimizerFor(url, firstThumb),
+		(route) => route.fulfill({ status: 404, contentType: 'text/plain', body: 'Image unavailable' })
+	);
+	const failed = page.waitForResponse(
+		(resp) => optimizerFor(new URL(resp.url()), firstThumb) && resp.request().method() === 'GET'
+	);
+	await signInAndVisit(page, fixture, DIARY_PATH + '?date=' + localDayKey(monday));
+	const slot = shotsRegionOf(page).getByRole('button', {
+		name: copy(D.SLOT_LABEL, {
+			start: clockOf(new Date(first.startedAt)),
+			end: clockOf(new Date(first.stoppedAt))
+		}),
+		exact: true
+	});
+	await expect(slot).toBeVisible();
+	await slot.scrollIntoViewIfNeeded();
+	expect((await failed).status()).toBe(404);
+	await expect(slot.getByRole('img')).toHaveCount(0);
+	const secondDay = page.getByRole('button', { name: stripLabelOf(localDay(monday + 1), false), exact: true });
+	const imageLoaded = page.waitForResponse(
+		(resp) => optimizerFor(new URL(resp.url()), secondThumb) && resp.request().method() === 'GET'
+	);
+	await secondDay.click();
+	await expect(secondDay).toHaveAttribute('aria-pressed', 'true');
+	await slot.scrollIntoViewIfNeeded();
+	expect((await imageLoaded).status()).toBe(200);
+	const image = slot.getByRole('img');
+	await expect(image).toBeVisible();
+	await expect
+		.poll(() =>
+			image.evaluate(
+				(node) =>
+					node instanceof HTMLImageElement &&
+					node.complete &&
+					node.naturalWidth > 0 &&
+					new URL(node.currentSrc).searchParams.get('url')
+			)
+		)
+		.toBe(secondThumb);
+	await slot.click();
+	await expect(page.getByRole('dialog').getByRole('link').filter({ hasText: D.OPEN_FULL })).toHaveAttribute(
+		'href',
+		second.screenshots[0].fullUrl
+	);
+});
+
+test.describe('Work Diary with a profile a day ahead of the browser', () => {
+	test.use({ timezoneId: 'America/New_York' });
+	test('Today returns to the profile day when the browser is still on Saturday', async ({ page, fixture }) => {
+		const zone = 'Asia/Tokyo';
+		const base = newStore(fixture).logs[0];
+		const entry = (id: string, startedAt: string, minutes: number): ServedLog => {
+			const stoppedAt = new Date(Date.parse(startedAt) + minutes * 60_000).toISOString();
+			return {
+				...base,
+				id,
+				startedAt,
+				stoppedAt,
+				duration: minutes * 60,
+				timesheetId: 'sheet-' + id,
+				timesheet: { ...base.timesheet, id: 'sheet-' + id, startedAt, stoppedAt }
+			};
+		};
+		const store = newStore(fixture, {
+			logs: [
+				entry('planning', '2026-11-21T17:00:00.000Z', 44),
+				entry('review', '2026-11-22T01:00:00.000Z', 6),
+				entry('previous', '2026-11-21T08:00:00.000Z', 20)
+			],
+			slots: [],
+			activities: []
+		});
+		await serveDiaryApi(page, store, zone);
+		await signInAndVisit(page, fixture, '/team/tasks');
+		await page.clock.setFixedTime(new Date('2026-11-22T03:00:00.000Z'));
+		expect(await page.evaluate(() => [new Date().getDate(), new Date().getHours()])).toEqual([21, 22]);
+		const reads = recordMockCalls(page);
+		await page.goto(APP_ORIGIN + DIARY_PATH, { waitUntil: 'domcontentloaded' });
+		const todayButton = page.getByRole('button', { name: C.TODAY, exact: true });
+		const task = tasksRegionOf(page).getByRole('listitem').filter({ hasText: fixture.names.task });
+		const saturday = new Date(2026, 10, 21, 12),
+			sunday = new Date(2026, 10, 22, 12);
+		await expect.poll(() => dayMetaOf(page)).toBe(longDayOf(sunday));
+		await expect(task).toContainText(durationOf(50 * 60));
+		await expect(todayButton).toBeDisabled();
+		const dayScope = {
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			'employeeIds[0]': fixture.ids.employee
+		};
+		expect(reads).toContainEqual(
+			expect.objectContaining({
+				method: 'GET',
+				path: LOGS_PATH,
+				params: expect.objectContaining({ ...dayScope, timeZone: zone })
+			})
+		);
+		const slotFor = (start: string, end: string) =>
+			expect.objectContaining({
+				method: 'GET',
+				path: SLOTS_PATH,
+				params: expect.objectContaining({ todayStart: start, todayEnd: end, startDate: start, endDate: end })
+			});
+		await expect.poll(() => reads).toContainEqual(slotFor('2026-11-21T15:00:00.000Z', '2026-11-22T14:59:59.999Z'));
+		await stripOf(page)
+			.getByRole('button', { name: stripLabelOf(saturday, true), exact: true })
+			.click();
+		await expect(page).toHaveURL(APP_ORIGIN + DIARY_PATH + '?date=2026-11-21');
+		await expect.poll(() => dayMetaOf(page)).toBe(longDayOf(saturday));
+		await expect(task).toContainText(durationOf(20 * 60));
+		await expect.poll(() => reads).toContainEqual(slotFor('2026-11-20T15:00:00.000Z', '2026-11-21T14:59:59.999Z'));
+		await todayButton.click();
+		await expect(page).toHaveURL(APP_ORIGIN + DIARY_PATH);
+		await expect.poll(() => dayMetaOf(page)).toBe(longDayOf(sunday));
+		await expect(task).toContainText(durationOf(50 * 60));
+		await expect(todayButton).toBeDisabled();
+	});
+});
+
+test('adding time from Command on a teammate profile books the time to the signed-in member', async ({
+	page,
+	fixture
+}) => {
+	const store = newStore(fixture);
+	// Retain the task and employee relations used when the diary returns the newly booked entry.
+	store.logs = store.logs.filter(
+		(log) =>
+			log.taskId === fixture.ids.task &&
+			log.employeeId === fixture.ids.employee &&
+			!log.startedAt.startsWith(dayKeyOf(new Date()))
+	);
+	const api = await serveDiaryApi(page, store);
+	const profile = '/profile/' + fixture.ids.teammateUser;
+	await signInAndVisit(page, fixture, profile + '?name=' + encodeURIComponent(fixture.names.teammate), {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] }
+	});
+	await expect(page).toHaveURL((url) => url.pathname === profile);
+	await expect(page.getByRole('tab', { name: /^Unassigned/ }).first()).toBeVisible();
+	const afternoon = await page.evaluate(() => new Date().setHours(14, 0, 0, 0));
+	await page.clock.setFixedTime(new Date(afternoon));
+	await page.getByRole('button', { name: 'Command', exact: true }).click();
+	const search = page.getByPlaceholder('Type a command or search');
+	await search.fill('Add time');
+	await page
+		.getByRole('option')
+		.filter({ has: page.getByText('Add time', { exact: true }) })
+		.click();
+	await expect(search).toBeHidden();
+	const dialog = page.getByRole('dialog', { name: 'Add time', exact: true });
+	await dialog.getByRole('textbox', { name: /Duration/ }).fill('0:15');
+	await dialog.getByRole('textbox', { name: /Start time/ }).fill('8:00 AM');
+	await dialog.getByRole('textbox', { name: /End time/ }).fill('8:15 AM');
+	const note = 'Reviewed the team agenda';
+	await dialog.getByRole('textbox', { name: /Description/ }).fill(note);
+	const [created] = await Promise.all([
+		page.waitForResponse(
+			(resp) => resp.request().method() === 'POST' && resp.url().split('?')[0] === MOCK_ORIGIN + LOGS_PATH
+		),
+		dialog.getByRole('button', { name: 'Add time', exact: true }).click()
+	]);
+	expect(created.status()).toBe(201);
+	const body = created.request().postDataJSON();
+	expect(body).toMatchObject({
+		employeeId: fixture.ids.employee,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA,
+		organizationTeamId: fixture.ids.teamA,
+		taskId: fixture.ids.task,
+		description: note,
+		logType: 'MANUAL',
+		source: 'BROWSER'
+	});
+	expect(Date.parse(body.stoppedAt) - Date.parse(body.startedAt)).toBe(900_000);
+	const result = await created.json();
+	expect(result).toMatchObject({
+		id: expect.any(String),
+		employeeId: fixture.ids.employee,
+		taskId: fixture.ids.task,
+		description: note,
+		duration: 900
+	});
+	expect(api.served()).toContainEqual(
+		expect.objectContaining({
+			method: 'GET',
+			path: LOGS_PATH + '/conflict',
+			params: expect.objectContaining({
+				employeeId: fixture.ids.employee,
+				organizationId: fixture.ids.organizationA,
+				startDate: body.startedAt,
+				endDate: body.stoppedAt
+			})
+		})
+	);
+	await expect(dialog).toBeHidden();
+	await expect(page).toHaveURL((url) => url.pathname === profile);
+	const read = page.waitForResponse(
+		(resp) =>
+			new URL(page.url()).pathname === DIARY_PATH &&
+			resp.request().method() === 'GET' &&
+			resp.url().split('?')[0] === MOCK_ORIGIN + LOGS_PATH &&
+			new URL(resp.url()).searchParams.has('startDate')
+	);
+	await page.goto(new URL(DIARY_PATH + '?date=' + dayKeyOf(new Date(body.startedAt)), page.url()).href, {
+		waitUntil: 'domcontentloaded'
+	});
+	const response = await read;
+	expect(response.status()).toBe(200);
+	const logs = await response.json();
+	expect(logs).toContainEqual(
+		expect.objectContaining({ id: result.id, employeeId: fixture.ids.employee, description: note, duration: 900 })
+	);
+	const task = tasksRegionOf(page).getByRole('listitem').filter({ hasText: fixture.names.task });
+	await expect(task).toContainText(durationOf(900));
+	expect(api.served().filter((call) => call.method === 'POST' && call.path === LOGS_PATH)).toHaveLength(1);
+});
+
+test('a diary week waiting for its entries hides the previous week’s hours', async ({ page, fixture }) => {
+	const member = {
+		fixture,
+		employeeId: fixture.ids.employee,
+		userId: fixture.ids.user,
+		fullName: fixture.names.user,
+		startHour: 10
+	};
+	const recentTitle = 'Review this week’s invoices';
+	const earlierTitle = 'Prepare the earlier estimate';
+	const recent = logOf({
+		...member,
+		id: randomUUID(),
+		offset: DAY,
+		seconds: 7200,
+		taskId: fixture.ids.task,
+		taskTitle: recentTitle
+	});
+	const earlier = logOf({
+		...member,
+		id: randomUUID(),
+		offset: DAY - 7,
+		seconds: 2700,
+		taskId: randomUUID(),
+		taskTitle: earlierTitle
+	});
+	const api = await serveDiaryApi(page, newStore(fixture, { logs: [recent, earlier] }));
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}&view=week`);
+	const week = page.getByRole('region', { name: W.WEEK_TITLE, exact: true });
+	const sheet = week.getByLabel(copy(SH.TABLE_LABEL, { name: fixture.names.user }));
+	const taskRow = (title: string) => sheet.getByRole('rowheader').filter({ hasText: title });
+	const hours = (offset: number, seconds: number) =>
+		sheet.getByRole('columnheader', {
+			name: copy(SH.DAY_HEADER, { day: sheetDayLabelOf(localDay(offset)), total: durationOf(seconds) }),
+			exact: true
+		});
+	await expect(taskRow(recentTitle)).toBeVisible();
+	await expect(hours(DAY, 7200)).toBeVisible();
+	const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+	const days = weekOfLocalDay(localDay(DAY - 7));
+	const bounds = zoneRangeOf(dayKeyOf(days[0]), dayKeyOf(days[6]), zone);
+	const exactWeek = (url: URL) =>
+		url.origin + url.pathname === MOCK_ORIGIN + LOGS_PATH &&
+		url.searchParams.get('startDate') === bounds.start &&
+		url.searchParams.get('endDate') === bounds.end &&
+		url.searchParams.get('employeeIds[0]') === fixture.ids.employee &&
+		url.searchParams.get('tenantId') === fixture.ids.tenantA &&
+		url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+		url.searchParams.get('timeZone') === zone;
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(exactWeek, async (route) => {
+		if (route.request().method() === 'GET') await gate;
+		await route.fallback();
+	});
+	const read = page.waitForRequest(
+		(req) => req.method() === 'GET' && req.frame() === page.mainFrame() && exactWeek(new URL(req.url()))
+	);
+	try {
+		await page.getByRole('button', { name: D.PREVIOUS_WEEK, exact: true }).click();
+		const request = await read;
+		await expect.poll(() => paramsOfUrl(page)).toEqual({ date: localDayKey(DAY - 7), view: 'week' });
+		await expect(week).toBeVisible();
+		await expect(sheet).toBeHidden();
+		await expect(hours(DAY, 7200)).toBeHidden();
+		await expect(week.getByText(recentTitle, { exact: true })).toBeHidden();
+		release();
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([
+			expect.objectContaining({ id: earlier.id, duration: 2700, taskId: earlier.taskId })
+		]);
+		await expect(taskRow(earlierTitle)).toBeVisible();
+		await expect(hours(DAY - 7, 2700)).toBeVisible();
+		await expect(taskRow(recentTitle)).toHaveCount(0);
+		expect(api.writes().filter((call) => call.path === LOGS_PATH || call.path.startsWith(LOGS_PATH + '/'))).toEqual(
+			[]
+		);
+	} finally {
+		release();
+	}
+});
+
+test('comparing diary slots groups repeated app activity within each slot', async ({ page, fixture }) => {
+	const own = fixture.ids.employee;
+	const store = newStore(fixture);
+	const [first, second] = store.slots.filter((slot) => slot.employeeId === own);
+	const activity = (
+		id: string,
+		slot: ServedSlot,
+		minute: number,
+		title: string,
+		description: string,
+		seconds: number
+	) =>
+		activityOf({
+			id,
+			employeeId: own,
+			timeSlotId: slot.id,
+			offset: DAY,
+			startHour: 9,
+			startMinute: minute,
+			title,
+			description,
+			seconds,
+			fixture
+		});
+	store.activities = [
+		activity('editor-scratch', first, 0, 'Editor', 'Scratch notes', 60),
+		activity('editor-review', first, 1, 'Editor', 'Review plan', 180),
+		activity('browser-search', first, 4, 'Browser', 'Project search', 120),
+		activity('browser-guide', second, 10, 'Browser', 'Member guide', 300)
+	];
+	await serveDiaryApi(page, store);
+	const activityRead = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return (
+			response.request().method() === 'GET' &&
+			url.origin === MOCK_ORIGIN &&
+			url.pathname === ACTIVITY_PATH &&
+			url.searchParams.get('employeeIds[0]') === own &&
+			url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+			url.searchParams.get('tenantId') === fixture.ids.tenantA
+		);
+	});
+	await signInAndVisit(page, fixture, `${DIARY_PATH}?date=${localDayKey(DAY)}`);
+	const response = await activityRead;
+	expect(response.status()).toBe(200);
+	expect(await response.json()).toEqual(store.activities);
+
+	const shots = shotsRegionOf(page);
+	const openSlot = (slot: ServedSlot) =>
+		shots
+			.getByRole('button', {
+				name: copy(D.SLOT_LABEL, {
+					start: clockOf(new Date(slot.startedAt)),
+					end: clockOf(new Date(slot.stoppedAt))
+				}),
+				exact: true
+			})
+			.first()
+			.click();
+	const sheet = page.getByRole('dialog');
+	const rows = sheet
+		.locator('section')
+		.filter({ has: page.getByRole('heading', { name: D.APPS, exact: true }) })
+		.getByRole('listitem');
+	await openSlot(first);
+	await expect(sheet).toBeVisible();
+	await expect(rows).toHaveText(['67%EditorReview plan0h 4m', '33%BrowserProject search0h 2m']);
+	await page.keyboard.press('Escape');
+	await expect(sheet).toHaveCount(0);
+	await openSlot(second);
+	await expect(sheet).toBeVisible();
+	await expect(rows).toHaveText(['100%BrowserMember guide0h 5m']);
 });

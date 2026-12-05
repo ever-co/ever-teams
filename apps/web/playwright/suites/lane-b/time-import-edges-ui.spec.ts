@@ -960,6 +960,48 @@ test.describe('time import edges ui', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('reviewing left out rows before importing', async ({ page, fixture }) => {
+		const served = await serveTimeImportEdges(page, fixture, {});
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+		const section = page.locator('#time-import');
+		const day = dayBack(2);
+		await pickFile(page, 'people.csv', offerFile(day));
+		const tabs = section.getByRole('tablist', { name: msg('timeImport.filter.LABEL'), exact: true });
+		await tabs.getByRole('tab', { name: /^Left out\s*3$/i }).click();
+		await expect(rowItemOf(section, 2)).toBeHidden();
+		const excluded = [
+			[3, GHOST_ROW_1, msg('timeImport.problems.MEMBER_UNKNOWN')],
+			[4, OTHER_ROW, msg('timeImport.problems.MEMBER_UNKNOWN')],
+			[5, NAMED_ROW, msg('timeImport.mapping.problems.MEMBER_NAME_UNKNOWN')]
+		] as const;
+		for (const [row, cells, reason] of excluded) {
+			const item = rowItemOf(section, row);
+			await expect(item.getByText(typedDetailsOf(cells), { exact: true })).toBeVisible();
+			await expect(item.getByText(reason, { exact: true })).toBeVisible();
+		}
+		const import1 = section.getByRole('button', {
+			name: msg('timeImport.IMPORT_ACTION', { count: 1 }),
+			exact: true
+		});
+		await expect(import1).toBeVisible({ timeout: 45_000 });
+		await import1.click();
+		await expect(
+			section.getByRole('heading', { level: 2, name: msg('timeImport.REPORT_TITLE'), exact: true })
+		).toBeVisible({ timeout: 60_000 });
+		expect(served.placeholderWrites()).toEqual([]);
+		expect(served.posts.map((post) => post.body)).toEqual([
+			expectedPostOf(fixture, fixture.ids.employee, day, OWN_ROW)
+		]);
+		await tabs.getByRole('tab', { name: /^All\s*4$/i }).click();
+		for (const [row, cells, reason] of excluded) {
+			const item = rowItemOf(section, row);
+			await expect(item.getByText(typedDetailsOf(cells), { exact: true })).toBeVisible();
+			await expect(item.getByText(reason, { exact: true })).toBeVisible();
+			await expect(item.locator('[data-slot="badge"]')).toHaveText(msg('timeImport.status.LEFT_OUT'));
+		}
+		await expect(rowItemOf(section, 2).locator('[data-slot="badge"]')).toHaveText(msg('timeImport.status.SAVED'));
+	});
+
 	test('declining the offer imports only the rows the team can hold', async ({ page, fixture, shield }) => {
 		const served = await serveTimeImportEdges(page, fixture, {});
 		await signInAndVisit(page, fixture, PAGE, allowedOnly);
@@ -1682,5 +1724,118 @@ test.describe('time import edges ui', () => {
 			`POST ${TIME_LOG_ROUTE}`
 		]);
 		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('leaving a time import while the next row is checked keeps only the saved entry', async ({
+		page,
+		fixture
+	}) => {
+		const served = await serveTimeImportEdges(page, fixture, {});
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+
+		const section = page.locator('#time-import');
+		await expect(section).toBeVisible();
+
+		const day = dayBack(2);
+		const rows = [
+			{ clock: '09:00', notes: 'entry one', billable: 'yes' },
+			{ clock: '11:00', notes: 'entry two', billable: 'no' }
+		];
+
+		await pickFile(page, 'held.csv', rowsFile(day, rows));
+
+		const importButton = section.getByRole('button', {
+			name: msg('timeImport.IMPORT_ACTION', { count: 2 }),
+			exact: true
+		});
+		await expect(importButton).toBeVisible({ timeout: 45_000 });
+
+		await expect.poll(() => served.conflictReads()).toBe(1);
+
+		const gates = [
+			served.holdNextConflictRead(), // confirmation
+			served.holdNextConflictRead(), // first row check
+			served.holdNextConflictRead() // second row check
+		];
+		const [releaseConfirm, releaseRow1] = gates;
+		const releaseAll = () => gates.forEach((releaseGate) => releaseGate());
+
+		try {
+			await importButton.click();
+
+			await expect.poll(() => served.conflictReads(), { timeout: 30_000 }).toBe(2);
+			expect(served.openCalls(CONFLICT_ROUTE)).toHaveLength(1);
+			releaseConfirm();
+
+			await expect.poll(() => served.conflictReads(), { timeout: 30_000 }).toBe(3);
+			expect(served.openCalls(CONFLICT_ROUTE)).toHaveLength(1);
+
+			const firstResponsePromise = page.waitForResponse((response) => {
+				return (
+					response.request().method() === 'POST' &&
+					response.url().split('?')[0] === MOCK_API_ORIGIN + TIME_LOG_ROUTE
+				);
+			});
+
+			const secondRowRead = page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.method() === 'GET' &&
+					req.frame() === page.mainFrame() &&
+					url.origin + url.pathname === MOCK_API_ORIGIN + CONFLICT_ROUTE &&
+					url.searchParams.get('employeeId') === fixture.ids.employee
+				);
+			});
+			releaseRow1();
+
+			const firstResponse = await firstResponsePromise;
+			expect(firstResponse.status()).toBe(201);
+			expect(firstResponse.url()).toBe(`${MOCK_API_ORIGIN}${TIME_LOG_ROUTE}`);
+
+			const first = (await firstResponse.json()) as ServedConflict;
+			expect(first).toMatchObject({ employeeId: fixture.ids.employee, isRunning: false, id: expect.any(String) });
+			expect(firstResponse.request().postDataJSON().description).toBe(rows[0].notes);
+			served.setConflicts([first]);
+
+			await expect.poll(() => served.conflictReads(), { timeout: 30_000 }).toBe(4);
+			expect(served.openCalls(CONFLICT_ROUTE)).toHaveLength(1);
+
+			const settingsNav = page.getByRole('navigation', { name: 'Settings' });
+			const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+
+			await settingsNav.locator('a[href$="/settings/personal/preferences"]').click();
+
+			await expect(page).toHaveURL(/\/settings\/personal\/preferences\/?$/);
+			expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+			await expect(section).toHaveCount(0);
+
+			const heldRequest = await secondRowRead;
+			releaseAll();
+			expect((await heldRequest.response())?.status()).toBe(200);
+			expect(served.posts.map((post) => post.body.description)).toEqual([rows[0].notes]);
+
+			await settingsNav.locator('a[href$="/settings/team/import"]').click();
+			await expect(section).toBeVisible({ timeout: 45_000 });
+			expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+
+			await pickFile(page, 'held.csv', rowsFile(day, rows));
+
+			const importOneButton = section.getByRole('button', {
+				name: msg('timeImport.IMPORT_ACTION', { count: 1 }),
+				exact: true
+			});
+			await expect(importOneButton).toBeVisible({ timeout: 45_000 });
+			await expect(importButton).toBeHidden();
+
+			await expect(rowItemOf(section, 2).locator('[data-slot="badge"]')).toHaveText(
+				msg('timeImport.status.LEFT_OUT')
+			);
+			await expect(rowItemOf(section, 3).locator('[data-slot="badge"]')).toHaveText(
+				msg('timeImport.status.READY')
+			);
+			expect(served.posts.map((post) => post.body.description)).toEqual([rows[0].notes]);
+		} finally {
+			releaseAll();
+		}
 	});
 });

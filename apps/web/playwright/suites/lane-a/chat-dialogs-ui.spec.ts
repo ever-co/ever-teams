@@ -148,7 +148,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * (`suites/lane-a/chat-list-unreads-threads-ui.spec.ts`); attachments and the files pane; the `send-task-to-chat` dialog
  * (`send-task-to-chat-dialog.tsx`); the keyboard shortcuts and the command palette (including the palette's
  * `?new=message` request, `chat-page.tsx:108-129`); the category sections (this file serves no categories); the task
- * card's own status / priority / assignee menus (they write `PATCH /chat/messages/<id>/tasks/<id>`, out of this brief);
+ * card's status and priority menus (the assignee case below exercises the shared PATCH route);
  * `CHAT_GROUP_MAX_MEMBERS`'s cap (50 people would have to be served to reach it); and the task card's own read of a task
  * the team's list does not hold (`use-chat-task-card.ts:81-94` — this file points every card at `fixture.ids.task`, which
  * the team's list holds).
@@ -1255,6 +1255,58 @@ test.describe('lane-a chat dialogs', () => {
 		).toEqual([]);
 	});
 
+	test('the command palette starts a direct chat and reopens the same conversation', async ({ page, fixture }) => {
+		const served = await serveChat(page, servedStore(fixture));
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const person = fixture.names.teammate;
+		const trigger = page.getByRole('button', { name: 'Command', exact: true });
+		const search = page.getByPlaceholder('Type a command or search');
+		const openSearch = async () => {
+			await trigger.click();
+			await search.fill(person);
+		};
+		const people = page.getByRole('group', { name: 'People', exact: true });
+		const conversations = page.getByRole('group', { name: 'Conversations', exact: true });
+		const personOption = people
+			.getByRole('option')
+			.filter({ has: page.getByText('Message ' + person, { exact: true }) });
+		const conversationOption = conversations
+			.getByRole('option')
+			.filter({ has: page.getByText(person, { exact: true }) });
+		const directPosts = () =>
+			served.writesFrom(0).filter((call) => call.method === 'POST' && call.path === '/api/chat/direct');
+		await openSearch();
+		await expect(personOption).toBeVisible();
+		await expect(conversationOption).toHaveCount(0);
+		const created = page.waitForResponse(
+			(response) =>
+				new URL(response.url()).pathname === '/api/chat/direct' && response.request().method() === 'POST'
+		);
+		await personOption.click();
+		const response = await created;
+		expect(response.status()).toBe(201);
+		expect(response.request().postDataJSON()).toEqual({ employeeIds: [fixture.ids.teammateEmployee] });
+		const { conversation } = (await response.json()) as { conversation: { id: string; kind: string } };
+		expect(conversation.kind).toBe('direct');
+		await expect(page).toHaveURL(APP_ORIGIN + '/chat/' + conversation.id);
+		const directRow = listPane(page).getByRole('link', { name: person });
+		await expect(directRow).toHaveAttribute('aria-current', 'page');
+		await expect(chatPane(page)).toContainText(filled('START_OF_DIRECT', { name: person }));
+		await listPane(page).locator(`a[href="/chat/${ID_RANDOM}"]`).click();
+		await expect(page).toHaveURL(APP_ORIGIN + '/chat/' + ID_RANDOM);
+		await openSearch();
+		await expect(conversationOption).toBeVisible();
+		await expect(personOption).toHaveCount(0);
+		await conversationOption.click();
+		await expect(page).toHaveURL(APP_ORIGIN + '/chat/' + conversation.id);
+		await expect(directRow).toHaveAttribute('aria-current', 'page');
+		await expect(chatPane(page)).toContainText(filled('START_OF_DIRECT', { name: person }));
+		expect(directPosts()).toHaveLength(1);
+		expect(
+			served.writesFrom(0).filter((call) => call.method === 'POST' && call.path.endsWith('/messages'))
+		).toEqual([]);
+	});
+
 	test('New direct: the picker, Start, the write, and the conversation it opens', async ({
 		page,
 		fixture,
@@ -1577,6 +1629,39 @@ test.describe('lane-a chat dialogs', () => {
 		).toEqual([]);
 	});
 
+	test('dismissing a mention suggestion sends the typed text without tagging a teammate', async ({
+		page,
+		fixture
+	}) => {
+		const served = await serveChat(page, servedStore(fixture));
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const field = composerOf(page, NAME_RANDOM);
+		await expect(field).toBeVisible();
+
+		const typed = `ping @${fixture.names.teammate.slice(0, 3)}`;
+		await field.pressSequentially(typed, { delay: 25 });
+		await expect(page.getByRole('option', { name: fixture.names.teammate }).first()).toBeVisible();
+
+		const messagePath = `/api/chat/conversations/${ID_RANDOM}/messages`;
+		const messageWrites = () => served.calls.filter((call) => call.method === 'POST' && call.path === messagePath);
+		await field.press('Escape');
+		await expect(field).toHaveValue(typed);
+		await expect(page.getByRole('listbox', { name: T.MENTION_SOMEONE })).toBeHidden();
+		expect(messageWrites()).toEqual([]);
+		const message = typed + ' hello';
+		await field.pressSequentially(' hello');
+		await expect(field).toHaveValue(message);
+		await expect(page.getByRole('listbox', { name: T.MENTION_SOMEONE })).toBeHidden();
+		await field.press('Enter');
+		const sent = chatPane(page).locator('[data-message-id]').filter({ hasText: message });
+		await expect(sent).toHaveCount(1);
+		await expect(sent.getByText(message, { exact: true })).toBeVisible();
+		await expect(sent.locator('[data-employee-id]')).toHaveCount(0);
+		const writes = messageWrites();
+		expect(writes).toHaveLength(1);
+		expect(JSON.parse(String(writes[0].body))).toMatchObject({ body: message, mentionEmployeeIds: [] });
+	});
+
 	test('@ mentions: the suggestions, the token they put in the field, and the mention payload', async ({
 		page,
 		fixture,
@@ -1754,5 +1839,202 @@ test.describe('lane-a chat dialogs', () => {
 		expect(served.writesFrom(beforeRetry)).toEqual([]);
 		// The refused reads this test armed, excused by their own lines (their count is not pinned, retries vary).
 		expect(consoleFindings(shield, [armedHttpError('GET', '/chat/conversations', 500)])).toEqual([]);
+	});
+
+	test('assigning a teammate from a chat task card keeps the original assignee after reload', async ({
+		page,
+		fixture
+	}) => {
+		const { ids, names } = fixture;
+		const script = servedStore(fixture);
+		const message = script.messages.find((item) => item.id === MSG_TASK)!;
+		message.taskReferences = [{ messageId: MSG_TASK, taskId: ids.task, kind: 'created' }];
+		await serveChat(page, script);
+		const taskPath = '/api/tasks/' + ids.task;
+		const teamTasks = '/api/tasks/team';
+		const editPath = '/api/chat/messages/' + MSG_TASK + '/tasks/' + ids.task;
+		type Employee = { id: string; fullName: string };
+		type TaskWithMembers = { id: string; members: Employee[] };
+		let directory: Employee[] = [];
+		let savedIds: string[] | undefined;
+		const writes: unknown[] = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === editPath,
+			async (route) => {
+				const request = route.request();
+				if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (request.method() !== 'PATCH') return route.fallback();
+				const body = request.postDataJSON();
+				writes.push(body);
+				savedIds = body.assigneeEmployeeIds;
+				return route.fulfill({ headers: CORS_HEADERS, json: { task: { id: ids.task }, events: [] } });
+			}
+		);
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [taskPath, teamTasks].includes(url.pathname),
+			async (route) => {
+				if (route.request().method() !== 'GET' || !savedIds) return route.fallback();
+				const members = savedIds
+					.map((id) => directory.find((employee) => employee.id === id))
+					.filter((employee): employee is Employee => !!employee);
+				const response = await route.fetch();
+				const data = await response.json();
+				const applyMembers = (task: TaskWithMembers) => (task.id === ids.task ? { ...task, members } : task);
+				const json =
+					new URL(route.request().url()).pathname === teamTasks
+						? { ...data, items: data.items.map(applyMembers) }
+						: applyMembers(data);
+				return route.fulfill({ response, json });
+			}
+		);
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const teamResponse = await page.request.get(MOCK_API_ORIGIN + '/api/organization-team/' + ids.teamA);
+		expect(teamResponse.ok()).toBe(true);
+		const team = (await teamResponse.json()) as { members: { employee: Employee }[] };
+		directory = team.members.map((member) => member.employee);
+		const card = rowOf(page, MSG_TASK).locator(`[data-task-id="${ids.task}"]`);
+		const trigger = card.getByRole('button', { name: new RegExp('^' + T.TASK_ASSIGNEES + ':') });
+		await expect(trigger).toHaveAccessibleName(T.TASK_ASSIGNEES + ': ' + names.user);
+		await trigger.click();
+		const menu = page.getByRole('listbox');
+		const option = (name: string) =>
+			menu.getByRole('option').filter({ has: page.getByText(name, { exact: true }) });
+		await expect(option(names.user)).toHaveAttribute('aria-selected', 'true');
+		await expect(option(names.teammate)).toHaveAttribute('aria-selected', 'false');
+		const changed = page.waitForResponse(
+			(response) => response.url() === MOCK_API_ORIGIN + editPath && response.request().method() === 'PATCH'
+		);
+		await option(names.teammate).click();
+		expect((await changed).ok()).toBe(true);
+		const expected = {
+			assigneeEmployeeIds: [ids.employee, ids.teammateEmployee],
+			tenantId: ids.tenantA,
+			organizationId: ids.organizationA
+		};
+		expect(writes).toEqual([expected]);
+		const reloadedRead = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === teamTasks &&
+						url.searchParams.get('where[teams][0]') === ids.teamA
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await reloadedRead).response();
+		expect(response?.ok()).toBe(true);
+		const { items } = (await response!.json()) as { items: TaskWithMembers[] };
+		expect(items.find((task) => task.id === ids.task)?.members.map((member) => member.id)).toEqual(
+			expected.assigneeEmployeeIds
+		);
+		await expect(trigger).toHaveAccessibleName(T.TASK_ASSIGNEES + ': ' + names.user + ', ' + names.teammate);
+		await trigger.click();
+		await expect(option(names.user)).toHaveAttribute('aria-selected', 'true');
+		await expect(option(names.teammate)).toHaveAttribute('aria-selected', 'true');
+		expect(writes).toEqual([expected]);
+	});
+
+	test('correcting a duplicate private channel name keeps its topic and invited teammate', async ({
+		page,
+		fixture
+	}) => {
+		const served = await serveChat(page, { ...servedStore(fixture), refuse: { create: 409 } });
+		const topic = 'Release notes';
+		const correctedName = 'Release planning';
+		const channels = '/api/chat/conversations';
+		const form = appDialog(page, T.NEW_CHANNEL);
+		const nameField = form.getByRole('textbox', { name: T.CHANNEL_NAME });
+		const topicField = form.getByRole('textbox', { name: T.CHANNEL_TOPIC });
+		const privateBox = form.getByRole('checkbox', { name: T.PRIVATE_CHANNEL });
+		const teammate = form.getByRole('button', { name: NAME_THIRD });
+		const submit = form.getByRole('button', { name: T.CREATE, exact: true });
+		const nextCreateResponse = () =>
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === channels &&
+					response.request().method() === 'POST'
+				);
+			});
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		await expect(listPane(page).locator(`a[href="/chat/${ID_GENERAL}"]`)).toContainText(NAME_GENERAL);
+		await listPane(page).getByRole('button', { name: T.NEW_CHANNEL }).click();
+		await nameField.fill(NAME_GENERAL);
+		await topicField.fill(topic);
+		await privateBox.check();
+		await teammate.click();
+		const fields = { topic, visibility: 'private', memberEmployeeIds: [EMP_THIRD] };
+		const [refused] = await Promise.all([nextCreateResponse(), submit.click()]);
+		expect(refused.status()).toBe(409);
+		expect(refused.request().postDataJSON()).toEqual({ name: NAME_GENERAL, ...fields });
+		await expect.poll(() => toastTexts(page)).toContainEqual(expect.stringContaining(T.UPDATE_FAILED));
+		await expect(submit).toBeEnabled();
+		await expect(nameField).toHaveValue(NAME_GENERAL);
+		await expect(topicField).toHaveValue(topic);
+		await expect(privateBox).toBeChecked();
+		await expect(teammate).toHaveAttribute('aria-pressed', 'true');
+		await nameField.fill(correctedName);
+		served.script.refuse = {};
+		const [created] = await Promise.all([nextCreateResponse(), submit.click()]);
+		expect(created.status()).toBe(201);
+		expect(created.request().postDataJSON()).toEqual({ name: correctedName, ...fields });
+		const { conversation } = (await created.json()) as { conversation: { id: string } };
+		expect(conversation).toMatchObject({
+			id: expect.any(String),
+			name: correctedName,
+			topic,
+			visibility: 'private'
+		});
+		expect(conversation.id.length).toBeGreaterThan(0);
+		const path = `/chat/${conversation.id}`;
+		await expect(page).toHaveURL(APP_ORIGIN + path);
+		await expect(form).toBeHidden();
+		await expect(chatPane(page)).toContainText(filled('START_OF_CHANNEL', { name: correctedName }));
+		const freshList = page
+			.waitForEvent(
+				'framenavigated',
+				(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname === path
+			)
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === channels
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await freshList).response();
+		expect(response?.status()).toBe(200);
+		const { conversations } = (await response!.json()) as { conversations: { id: string; name: string }[] };
+		expect(conversations.map((channel) => channel.id).sort()).toEqual(
+			[ID_GENERAL, ID_RANDOM, conversation.id].sort()
+		);
+		expect(conversations).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: ID_GENERAL, name: NAME_GENERAL }),
+				expect.objectContaining({
+					id: conversation.id,
+					name: correctedName,
+					topic,
+					visibility: 'private',
+					memberCount: 2
+				})
+			])
+		);
+		await expect(listPane(page).locator(`a[href="${path}"]`)).toHaveAttribute('aria-current', 'page');
+		await expect(chatPane(page)).toContainText(filled('START_OF_CHANNEL', { name: correctedName }));
+		await expect(chatPane(page)).toContainText(T.PRIVATE_CHANNEL);
+		expect(served.calls.filter((call) => call.method === 'POST' && call.path === channels)).toHaveLength(2);
 	});
 });

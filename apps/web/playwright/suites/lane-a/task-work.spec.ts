@@ -191,6 +191,54 @@ test.describe('a task edited in its own page', () => {
 		).toBe(0);
 	});
 
+	test('clearing the saved task estimate persists an empty estimate after reload', async ({ app, fixture }) => {
+		const page = await app(`/task/${fixture.ids.task}`);
+		const taskPath = `/api/tasks/${fixture.ids.task}`;
+		const writes: Record<string, unknown>[] = [];
+		// The loopback task GET normally returns the original seed. Replay the accepted PUT body on later reads.
+		let saved: Record<string, unknown> | undefined;
+		await page.route(
+			(url) => url.origin === new URL(MOCK_ORIGIN).origin && url.pathname === taskPath,
+			async (route) => {
+				const request = route.request();
+				if (request.method() === 'PUT') {
+					const response = await route.fetch();
+					if (response.ok()) saved = await response.json();
+					writes.push(request.postDataJSON());
+					return route.fulfill({ response });
+				}
+				if (request.method() === 'GET' && saved) {
+					const response = await route.fetch();
+					return route.fulfill({ response, json: saved });
+				}
+				return route.fallback();
+			}
+		);
+		await page.getByRole('button', { name: 'Estimate: 1h', exact: true }).click();
+		const [cleared] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === taskPath &&
+					response.request().method() === 'PUT'
+				);
+			}),
+			page.getByRole('button', { name: 'Clear', exact: true }).click()
+		]);
+		expect(cleared.ok()).toBe(true);
+		const empty = page.getByRole('button', { name: 'Estimate', exact: true });
+		await expect(empty).toBeVisible();
+		expect(writes).toEqual([expect.objectContaining({ estimate: 0, estimateHours: 0, estimateMinutes: 0 })]);
+		expect(saved).toMatchObject({ id: fixture.ids.task, estimate: 0 });
+		await page.reload();
+		await empty.click();
+		await expect(page.getByRole('textbox', { name: 'Hours', exact: true })).toHaveValue(/^0*$/);
+		await expect(page.getByRole('textbox', { name: 'Minutes', exact: true })).toHaveValue(/^0*$/);
+		await expect(page.getByRole('button', { name: 'Clear', exact: true })).toHaveCount(0);
+		expect(writes).toHaveLength(1);
+	});
+
 	test('picking an estimate preset writes it as seconds', async ({ app, mock, fixture }) => {
 		const page = await app(`/task/${fixture.ids.task}`);
 		const writes = recordTaskWrites(page);

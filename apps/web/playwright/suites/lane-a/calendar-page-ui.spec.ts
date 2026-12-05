@@ -375,7 +375,7 @@ type ServedState = {
 	/** `"<method> <path>"` → the status to answer with; armed and changed mid-test. */
 	refusals: Record<string, number>;
 	/** `'offered'`: the split route exists (its empty-body probe is refused by validation). `'missing'`: 404 `Cannot POST …`. */
-	splitMode: 'offered' | 'missing';
+	splitMode: 'offered' | 'missing' | 'lose-first-response';
 };
 type ServedApi = {
 	state: ServedState;
@@ -475,6 +475,7 @@ const CORS_HEADERS = {
  */
 async function serveCalendarApi(page: Page, state: ServedState): Promise<ServedApi> {
 	const calls: ServedCall[] = [];
+	const lostSplitReplies = new Map<string, string>();
 	const jsonHeaders = { ...CORS_HEADERS, 'content-type': 'application/json' };
 
 	await page.route(
@@ -551,6 +552,11 @@ async function serveCalendarApi(page: Page, state: ServedState): Promise<ServedA
 					});
 				}
 				const splitAt = String(body['splitAt']);
+				const splitKey = JSON.stringify([path, body]);
+				const savedReply = lostSplitReplies.get(splitKey);
+				if (savedReply) {
+					return route.fulfill({ status: 201, headers: jsonHeaders, body: savedReply });
+				}
 				const first = { ...log, stoppedAt: splitAt };
 				const second = {
 					...log,
@@ -571,11 +577,16 @@ async function serveCalendarApi(page: Page, state: ServedState): Promise<ServedA
 					String(candidate.id) === id ? withDuration(first) : candidate
 				);
 				state.logs = [...state.logs, withDuration(second)];
-				return route.fulfill({
-					status: 201,
-					headers: jsonHeaders,
-					body: JSON.stringify({ first: withDuration(first), second: withDuration(second) })
-				});
+				const reply = JSON.stringify({ first: withDuration(first), second: withDuration(second) });
+				if (state.splitMode === 'lose-first-response') {
+					lostSplitReplies.set(splitKey, reply);
+					return route.fulfill({
+						status: 503,
+						headers: jsonHeaders,
+						json: { message: 'Split response unavailable' }
+					});
+				}
+				return route.fulfill({ status: 201, headers: jsonHeaders, body: reply });
 			}
 
 			if (method === 'PUT' && path.startsWith(`${LOGS_PATH}/`)) {
@@ -1565,6 +1576,137 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		);
 	});
 
+	test('retrying a refused calendar label removal updates only the selected entry', async ({ page, fixture }) => {
+		const ids = fixture.ids;
+		const state = servedFor(fixture);
+		const log = state.logs.find((entry) => entry.id === 'own-manual')!;
+		const keep = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000ec7', name: 'Client visit', color: '#118844' };
+		const drop = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000ec8', name: 'Follow-up', color: '#4466aa' };
+		const labels = [keep, drop];
+		log.tags = [...labels];
+		await serveCalendarApi(page, state);
+		const origin = MOCK_API_ORIGIN;
+		const listPath = '/api/task-metadata/bootstrap';
+		const suffix = '/tags';
+		const entryPath = LOGS_PATH + '/' + log.id + suffix;
+		const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+		const writes: Array<{ path: string; body: unknown }> = [];
+		await page.route(
+			(url) =>
+				url.origin === origin &&
+				(url.pathname === listPath ||
+					(url.pathname.startsWith(LOGS_PATH + '/') && url.pathname.endsWith(suffix))),
+			async (route) => {
+				const req = route.request();
+				const url = new URL(req.url());
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() === 'GET' && url.pathname === listPath) {
+					const q = url.searchParams;
+					const matches =
+						q.get('organizationId') === ids.organizationA &&
+						q.get('organizationTeamId') === ids.teamA &&
+						q.get('include')?.split(',').includes('taskLabels');
+					if (!matches) return route.fallback();
+					const response = await route.fetch();
+					const metadata = await response.json();
+					return route.fulfill({
+						response,
+						json: {
+							...metadata,
+							taskLabels: {
+								items: labels.map((label) => ({ ...label, ...scope, organizationTeamId: ids.teamA })),
+								total: labels.length
+							}
+						}
+					});
+				}
+				if (req.method() !== 'PUT') return route.fallback();
+				const body = req.postDataJSON();
+				writes.push({ path: url.pathname, body });
+				if (url.pathname !== entryPath || !Array.isArray(body.tags))
+					return route.fulfill({ status: 400, headers: CORS_HEADERS, json: {} });
+				if (writes.length === 1)
+					return route.fulfill({
+						status: 409,
+						headers: CORS_HEADERS,
+						json: { message: 'The entry changed' }
+					});
+				log.tags = labels.filter((label) => body.tags.includes(label.id));
+				return route.fulfill({ status: 200, headers: CORS_HEADERS, json: log });
+			}
+		);
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await weekView(page);
+		const details = popoverOf(page);
+		await entryOf(page, fixture.names.task).click();
+		const chooser = details.getByRole('button', { name: LABELS.LABELS, exact: true });
+		await expect(chooser).toContainText(keep.name);
+		await expect(chooser).toContainText(drop.name);
+		await chooser.click();
+		const choices = page.getByRole('list', { name: LABELS.LABELS, exact: true });
+		const check = (name: string) =>
+			choices
+				.getByRole('listitem')
+				.filter({ has: page.getByText(name, { exact: true }) })
+				.getByRole('checkbox');
+		const kept = check(keep.name);
+		const removed = check(drop.name);
+		await expect(kept).toBeChecked();
+		await expect(removed).toBeChecked();
+		const toggle = () =>
+			Promise.all([
+				page.waitForResponse((res) => res.request().method() === 'PUT' && res.url() === origin + entryPath),
+				removed.click()
+			]);
+		const [refused] = await toggle();
+		expect(refused.status()).toBe(409);
+		await expect(page.locator('[data-sonner-toast]').filter({ hasText: LABELS.SAVE_FAILED })).toBeVisible();
+		await expect(removed).toBeChecked();
+		await expect(kept).toBeChecked();
+		const expected = { path: entryPath, body: { tags: [keep.id], ...scope } };
+		expect(writes).toEqual([expected]);
+		const isOwnEntriesRead = (req: import('@playwright/test').Request) => {
+			const url = new URL(req.url());
+			return (
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				url.origin === origin &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('employeeIds[0]') === ids.employee &&
+				url.searchParams.get('organizationId') === ids.organizationA &&
+				url.searchParams.get('tenantId') === ids.tenantA
+			);
+		};
+		const readAfterRetry = page.waitForRequest((req) => writes.length === 2 && isOwnEntriesRead(req));
+		const [saved] = await toggle();
+		expect(saved.ok()).toBe(true);
+		expect(await saved.json()).toMatchObject({ id: log.id, tags: [keep] });
+		const expectedRead = expect.arrayContaining([expect.objectContaining({ id: log.id, tags: [keep] })]);
+		const refreshed = await (await readAfterRetry).response();
+		expect(refreshed?.ok()).toBe(true);
+		expect(await refreshed!.json()).toEqual(expectedRead);
+		await expect(removed).not.toBeChecked();
+		await expect(kept).toBeChecked();
+		await page.keyboard.press('Escape');
+		await expect(choices).toBeHidden();
+		await expect(chooser).toContainText(keep.name);
+		await expect(chooser).not.toContainText(drop.name);
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() => page.waitForRequest(isOwnEntriesRead));
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await read).response();
+		expect(response?.ok()).toBe(true);
+		expect(await response!.json()).toEqual(expectedRead);
+		await entryOf(page, fixture.names.task).click();
+		await expect(chooser).toContainText(keep.name);
+		await expect(chooser).not.toContainText(drop.name);
+		expect(writes).toEqual([expected, expected]);
+		await page.unrouteAll({ behavior: 'wait' });
+	});
+
 	test('4 · an entry under a click: the details the block opens, and the dialog its Edit button opens', async ({
 		page,
 		fixture
@@ -1878,6 +2020,112 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('resizing the end of a calendar entry keeps its start and the neighboring entry', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const day = dragDayOffset();
+		const api = await serveCalendarApi(page, dragServedFor(fixture));
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await showWeekOf(page, day);
+		const title = fixture.names.task;
+		const start = at(day, 10, 0);
+		const end = at(day, 12, 30);
+		const entry = entryOf(page, title);
+		const later = entryOf(page, 'Suite later task');
+		const laterLabel = entryLabelOf('Suite later task', at(day, 14, 0), at(day, 15, 0), 3600);
+		await expect(entry).toHaveAccessibleName(entryLabelOf(title, start, at(day, 12, 0), 7200));
+		await expect(later).toHaveAccessibleName(laterLabel);
+
+		const handle = entry.locator('span.bottom-0[aria-hidden="true"]');
+		await handle.scrollIntoViewIfNeeded();
+		const edge = await handle.boundingBox();
+		if (!edge) throw new Error('The calendar entry has no visible end handle');
+		const geometry = await blockGeometry(page, title, 120);
+		const x = edge.x + edge.width / 2;
+		await dragTo(page, { x, y: edge.y + edge.height / 2 }, { x, y: edge.y + edge.height + geometry.pxPerHour / 2 });
+		const updated = entryLabelOf(title, start, end, 9000);
+		await expect(entry).toHaveAccessibleName(updated);
+		await expect(later).toHaveAccessibleName(laterLabel);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await showWeekOf(page, day);
+		await expect(entry).toHaveAccessibleName(updated);
+		await expect(later).toHaveAccessibleName(laterLabel);
+		expect(api.writes()).toMatchObject([
+			{
+				method: 'PUT',
+				path: `${LOGS_PATH}/${DRAG_MANUAL_ID}`,
+				body: { startedAt: start.toISOString(), stoppedAt: end.toISOString(), employeeId: fixture.ids.employee }
+			}
+		]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('a calendar move discovers time saved since the grid was opened', async ({ page, fixture }) => {
+		const day = dragDayOffset();
+		const state = dragServedFor(fixture, { onlyMovable: true });
+		const api = await serveCalendarApi(page, state);
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await showWeekOf(page, day);
+
+		const title = fixture.names.task;
+		const original = entryLabelOf(title, at(day, 10, 0), at(day, 12, 0), 7200);
+		const otherTitle = 'Client review';
+		const otherLabel = entryLabelOf(otherTitle, at(day, 12, 15), at(day, 12, 45), 1800);
+		await expect.poll(() => entryLabels(page)).toEqual([original]);
+
+		// The grid is already drawn when another session saves 12:15–12:45 for this employee.
+		const otherLog = logOf({
+			id: '6b30c9c3-5f5e-4f16-bd1d-92b05010e961',
+			employeeId: fixture.ids.employee,
+			userId: fixture.ids.user,
+			fullName: fixture.names.user,
+			offset: day,
+			startHour: 12,
+			startMinute: 15,
+			seconds: 1800,
+			status: 'PENDING',
+			isBillable: true,
+			taskId: '7a9d361e-6c1c-43e4-9c01-06a21a741c7b',
+			taskTitle: otherTitle,
+			fixture
+		});
+		state.logs.push(otherLog);
+		state.conflicts.push(otherLog);
+		expect(api.reads(CONFLICT_PATH)).toEqual([]);
+		const box = await blockGeometry(page, title, 120);
+		await dragTo(page, { x: box.centerX, y: box.centerY }, { x: box.centerX, y: box.centerY + box.pxPerHour });
+		await toastSays(page, 'move onto newly recorded time', CAL.DRAG.REFUSED_TITLE, CAL.DRAG.OVERLAP);
+
+		const conflicts = api.reads(CONFLICT_PATH);
+		expect(conflicts).toHaveLength(1);
+		expect(conflicts[0].params).toEqual({
+			organizationId: fixture.ids.organizationA,
+			employeeId: fixture.ids.employee,
+			startDate: at(day, 11, 0).toISOString(),
+			endDate: at(day, 13, 0).toISOString(),
+			'relations[0]': 'task',
+			'relations[1]': 'project',
+			'ignoreId[0]': DRAG_MANUAL_ID
+		});
+		const expected = [original, otherLabel].sort();
+		const gridLabels = async () => (await entryLabels(page)).sort();
+		await expect.poll(gridLabels).toEqual(expected);
+		const weekReads = () => weekReadsOf(api, mondayOffset() - 7).length;
+		const beforeReload = weekReads();
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await showWeekOf(page, day);
+		await expect.poll(weekReads).toBeGreaterThan(beforeReload);
+		await expect.poll(gridLabels).toEqual(expected);
+		expect(api.writes()).toEqual([]);
+	});
+
 	test('7 · a move the server refuses: what the page says, and that the entry is back where it was', async ({
 		page,
 		fixture,
@@ -1942,6 +2190,8 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		await openSplitOn(page, title);
 
 		/* the dialog: the entry it was opened on, and the two parts it is about to make */
+		const splitTime = dialogOf(page).getByRole('textbox', { name: CAL.SPLIT.TIME_LABEL, exact: true });
+		await expect(splitTime).toHaveValue(clockOf(middle));
 		const opened = await textOf(dialogOf(page));
 		measure('split dialog', opened);
 		expect(opened).toContain(CAL.SPLIT.TITLE);
@@ -1953,12 +2203,6 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 			`${CAL.SPLIT.FIRST_PART}${rangeTextOf(startedAt, middle)}${durationOf(3600)}${title}`,
 			`${CAL.SPLIT.SECOND_PART}${rangeTextOf(middle, stoppedAt)}${durationOf(3600)}${title}`
 		]);
-		// the field's own value: the middle of the entry, on a whole minute (`defaultSplitTimeOf`, `calendar-split.ts:119-137`)
-		const fieldValues = await page
-			.locator('[role=dialog] input[type=text]')
-			.evaluateAll((nodes: Element[]) => nodes.map((node) => (node as HTMLInputElement).value));
-		measure('split at field', fieldValues);
-		expect(fieldValues).toContain(clockOf(middle));
 
 		/* `use-calendar-menu.ts:87-91` asks the route once, with a body its validation must refuse */
 		const probeCalls = api.callsTo(SPLIT_PATH_OF(DRAG_MANUAL_ID));
@@ -2298,10 +2542,9 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		measure('first hour 8', late);
 		expect(late.styleTop).toBe('144px');
 		expect(late.styleHeight).toBe('144px');
-		const gutter = await textOf(rowHeadersOf(page).first());
-		measure('hour gutter', gutter);
-		expect(gutter).toContain(hourLabelOf(dayOfEntry, 8));
-		expect(gutter).not.toContain(hourLabelOf(dayOfEntry, 0));
+		const gutter = rowHeadersOf(page).first();
+		await expect(gutter.getByText(hourLabelOf(dayOfEntry, 8), { exact: true })).toBeVisible();
+		await expect(gutter.getByText(hourLabelOf(dayOfEntry, 0), { exact: true })).toHaveCount(0);
 
 		/* Reset puts all four settings back and then hides itself */
 		await popoverOf(page).getByRole('button', { name: CAL.SETTINGS.RESET, exact: true }).click({ timeout: 15_000 });
@@ -2570,6 +2813,150 @@ test.describe('lane-a · Calendar: what a signed-in manager sees and what the br
 		expect(api.writes().map(({ method, path: endpoint, body }) => [method, endpoint, body])).toEqual([
 			['POST', path, scope],
 			['POST', path, { ...scope, splitAt: splitAt.toISOString() }]
+		]);
+		expect(consoleFindingsWithout(shield, LOGGED_SPLIT_OF(DRAG_MANUAL_ID), 400)).toEqual([]);
+	});
+
+	test('retrying a calendar split with a lost response keeps the original two parts', async ({ fixture, page }) => {
+		const day = dragDayOffset();
+		const start = at(day, 10, 0);
+		const cut = at(day, 10, 20);
+		const end = at(day, 12, 0);
+		const title = fixture.names.task;
+		const path = SPLIT_PATH_OF(DRAG_MANUAL_ID);
+		const api = await serveCalendarApi(page, { ...splitServedFor(fixture), splitMode: 'lose-first-response' });
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await showWeekOf(page, day);
+		await openSplitOn(page, title);
+		const dialog = dialogOf(page);
+		const time = dialog.getByRole('textbox', { name: CAL.SPLIT.TIME_LABEL, exact: true });
+		const task = dialog.getByRole('button', { name: CAL.SPLIT.TASK_LABEL.replace('{task}', title), exact: true });
+		await time.fill(clockOf(cut));
+		await time.press('Tab');
+		const splitResponse = () =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' &&
+					response.url() === MOCK_API_ORIGIN + path &&
+					response.request().postDataJSON()?.splitAt
+			);
+		const [lost] = await Promise.all([splitResponse(), clickDialogButton(page, CAL.SPLIT.ACTION)]);
+		expect(lost.status()).toBe(503);
+		await expect(dialog.getByText(CAL.SPLIT.FAILED_RETRY, { exact: true })).toBeVisible();
+		await expect(time).toBeDisabled();
+		await expect(time).toHaveValue(clockOf(cut));
+		await expect(task).toBeDisabled();
+		await expect(dialog.getByRole('button', { name: CAL.SPLIT.ACTION, exact: true })).toBeEnabled();
+
+		const isMemberRead = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === LOGS_PATH &&
+			url.searchParams.get('employeeIds[0]') === fixture.ids.employee;
+		const retryRequests: string[] = [];
+		page.on('request', (request) => {
+			const url = new URL(request.url());
+			if (request.method() === 'GET' && isMemberRead(url)) retryRequests.push('read');
+			if (request.method() === 'POST' && url.origin === MOCK_API_ORIGIN && url.pathname === path)
+				retryRequests.push('split');
+		});
+		page.on('response', (response) => {
+			if (response.request().method() === 'GET' && isMemberRead(new URL(response.url()))) {
+				retryRequests.push('read response');
+			}
+		});
+		const [read, replay] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'GET' && isMemberRead(new URL(response.url()))
+			),
+			splitResponse(),
+			saveSplit(page)
+		]);
+		expect(retryRequests.slice(0, 3)).toEqual(['read', 'read response', 'split']);
+		expect(read.ok()).toBe(true);
+		const firstPart = {
+			id: DRAG_MANUAL_ID,
+			startedAt: start.toISOString(),
+			stoppedAt: cut.toISOString(),
+			duration: 1200
+		};
+		expect(replay.status()).toBe(201);
+		const parts = await replay.json();
+		expect(parts.first).toMatchObject(firstPart);
+		expect(parts.second).toMatchObject({
+			id: expect.any(String),
+			startedAt: cut.toISOString(),
+			stoppedAt: end.toISOString(),
+			duration: 6000
+		});
+		expect(parts.second.id).not.toBe(parts.first.id);
+		expect(parts.first.duration + parts.second.duration).toBe(7200);
+		expect(await read.json()).toEqual(
+			expect.arrayContaining([expect.objectContaining(parts.first), expect.objectContaining(parts.second)])
+		);
+
+		const labels = () => labelsOf(entryBlocksOf(page).filter({ hasText: title })).then((items) => items.sort());
+		const expected = [entryLabelOf(title, start, cut, 1200), entryLabelOf(title, cut, end, 6000)].sort();
+		await expect.poll(labels).toEqual(expected);
+		const weekReads = () => weekReadsOf(api, mondayOffset() - 7).length;
+		const previous = weekReads();
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await showWeekOf(page, day);
+		await expect.poll(weekReads).toBeGreaterThan(previous);
+		await expect.poll(labels).toEqual(expected);
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		const splitBody = { ...scope, splitAt: cut.toISOString() };
+		expect(api.writes().map((call) => [call.method, call.path, call.body])).toEqual([
+			['POST', path, scope],
+			['POST', path, splitBody],
+			['POST', path, splitBody]
+		]);
+	});
+
+	test('canceling a custom Calendar split restores the original entry and midpoint', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const day = dragDayOffset();
+		const start = at(day, 10, 0);
+		const end = at(day, 12, 0);
+		const midpoint = at(day, 11, 0);
+		const draft = at(day, 10, 30);
+		const title = fixture.names.task;
+		const api = await serveCalendarApi(page, splitServedFor(fixture));
+		await signInAndVisit(page, fixture, PAGE_PATH, {
+			scenario: { extraPermissions: [MANUAL_TIME_PERMISSION, MODIFY_TIME_PERMISSION] }
+		});
+		await showWeekOf(page, day);
+		await openSplitOn(page, title);
+		const field = dialogOf(page).getByRole('textbox', { name: CAL.SPLIT.TIME_LABEL, exact: true });
+		await expect(field).toHaveValue(clockOf(midpoint));
+		await field.fill(clockOf(draft));
+		await field.press('Tab');
+		await expect
+			.poll(() => splitPartsOf(page))
+			.toEqual([
+				`${CAL.SPLIT.FIRST_PART}${rangeTextOf(start, draft)}${durationOf(1800)}${title}`,
+				`${CAL.SPLIT.SECOND_PART}${rangeTextOf(draft, end)}${durationOf(5400)}${title}`
+			]);
+		await clickDialogButton(page, C.CANCEL);
+		await expect(dialogOf(page)).toHaveCount(0);
+		await expect
+			.poll(() => labelsOf(entryBlocksOf(page).filter({ hasText: title })))
+			.toEqual([entryLabelOf(title, start, end, 7200)]);
+		await openSplitOn(page, title);
+		await expect(field).toHaveValue(clockOf(midpoint));
+		await expect
+			.poll(() => splitPartsOf(page))
+			.toEqual([
+				`${CAL.SPLIT.FIRST_PART}${rangeTextOf(start, midpoint)}${durationOf(3600)}${title}`,
+				`${CAL.SPLIT.SECOND_PART}${rangeTextOf(midpoint, end)}${durationOf(3600)}${title}`
+			]);
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		expect(api.writes().map(({ method, path, body }) => [method, path, body])).toEqual([
+			['POST', SPLIT_PATH_OF(DRAG_MANUAL_ID), scope]
 		]);
 		expect(consoleFindingsWithout(shield, LOGGED_SPLIT_OF(DRAG_MANUAL_ID), 400)).toEqual([]);
 	});

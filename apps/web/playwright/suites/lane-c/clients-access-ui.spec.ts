@@ -303,7 +303,7 @@ const createButton = (page: Page): Locator => byRole(page, 'button', TEXT.newCli
 const menuTrigger = (page: Page): Locator => byRole(page, 'button', TEXT.actionsFor);
 
 /**
- * Opens the actions menu and returns its panel. Read, never used: no row is clicked, so nothing is written to the mock.
+ * Opens the client actions menu and returns its panel.
  */
 async function openActionsMenu(page: Page): Promise<Locator> {
 	const trigger = menuTrigger(page);
@@ -592,6 +592,79 @@ test.describe('lane-c · one stubbed client in the list (clients-list.tsx:192-20
 		await expect(createButton(page), `and no "${TEXT.newClient}" button either`).toHaveCount(0);
 	});
 
+	test('starting an invoice from a client card selects that client and reads only their project time', async ({
+		page,
+		fixture
+	}) => {
+		const projectId = fixture.ids.project;
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/organization-projects',
+			(route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const base = {
+					code: null,
+					public: true,
+					owner: null,
+					currency: 'USD',
+					tenantId: fixture.ids.tenantA,
+					organizationId: fixture.ids.organizationA
+				};
+				const items = [
+					{
+						...base,
+						id: projectId,
+						name: 'Client project',
+						organizationContactId: CLIENT_ID,
+						organizationContact: { id: CLIENT_ID, name: CLIENT_NAME }
+					},
+					{
+						...base,
+						id: '9ed6c831-f04a-423b-8f66-43535d59b535',
+						name: 'Unrelated project',
+						organizationContactId: 'other-client'
+					}
+				];
+				return route.fulfill({ headers: CORS_HEADERS, json: { items, total: items.length } });
+			}
+		);
+		await openClients(page, fixture, {
+			permissions: [P_VIEW, P_EDIT, ...INVOICE_CREATE_PERMISSIONS],
+			withClient: true
+		});
+		await page.getByRole('tab', { name: 'Cards', exact: true }).click();
+		const link = byRole(page, 'link', TEXT.newInvoice);
+		await expect(link).toHaveAttribute('href', NEW_INVOICE_HREF);
+		const writes: string[] = [];
+		page.on('request', (req) => {
+			const url = new URL(req.url());
+			if (
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname.startsWith('/api/invoices') &&
+				!['GET', 'OPTIONS'].includes(req.method())
+			)
+				writes.push(req.method() + ' ' + url.pathname);
+		});
+		const [read] = await Promise.all([
+			page.waitForRequest(
+				(req) =>
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + '/api/timesheet/time-log' &&
+					new URL(req.url()).searchParams.has('billableOnly')
+			),
+			link.click()
+		]);
+		await expect(page).toHaveURL(APP_ORIGIN + NEW_INVOICE_HREF);
+		await expect(page.getByRole('button', { name: 'Client', exact: true }).first()).toContainText(CLIENT_NAME);
+		const query = new URL(read.url()).searchParams;
+		expect([...query].filter(([key]) => key.startsWith('projectIds'))).toEqual([['projectIds[0]', projectId]]);
+		expect(query.get('billableOnly')).toBe('true');
+		expect(query.get('notInvoiced')).toBe('true');
+		expect(query.get('organizationId')).toBe(fixture.ids.organizationA);
+		expect(query.get('tenantId')).toBe(fixture.ids.tenantA);
+		expect((await read.response())?.status()).toBe(200);
+		expect(writes).toEqual([]);
+	});
+
 	test('D4 · + the invoice create permissions: a new-invoice entry with its href, in the menu and on the card', async ({
 		page,
 		fixture,
@@ -745,6 +818,55 @@ test.describe('lane-c · the client page of the same stubbed client (detail/page
 		const menu = await openActionsMenu(page);
 		await expectMenuRows(menu, [TEXT.copyLink]);
 		await page.keyboard.press('Escape');
+	});
+
+	test('opening a copied client link in a second tab shows the same client', async ({ context, page, fixture }) => {
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		const writes: string[] = [];
+		context.on('request', (request) => {
+			const url = new URL(request.url());
+			if (
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname.startsWith('/api/organization-contact') &&
+				['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())
+			)
+				writes.push(request.method() + ' ' + url.pathname);
+		});
+		await openClients(page, fixture, { permissions: [P_VIEW], withClient: true, path: detailPath });
+		await expect(byRole(page, 'link', CLIENT_NAME)).toBeVisible();
+		const menu = await openActionsMenu(page);
+		await menu.getByRole('menuitem', { name: TEXT.copyLink, exact: true }).click();
+		await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(APP_ORIGIN + detailPath);
+		const copied = await page.evaluate(() => navigator.clipboard.readText());
+		expect(copied).toBe(APP_ORIGIN + detailPath);
+		const reader = await context.newPage();
+		await stubClientsRead(reader, fixture);
+		const [response] = await Promise.all([
+			reader.waitForResponse(
+				(r) =>
+					r.request().method() === 'GET' &&
+					new URL(r.url()).origin === MOCK_API_ORIGIN &&
+					new URL(r.url()).pathname === READ_PATH
+			),
+			reader.goto(copied)
+		]);
+		expect(response.status()).toBe(200);
+		const params = new URL(response.url()).searchParams;
+		expect(params.get('where[organizationId]')).toBe(fixture.ids.organizationA);
+		expect(params.get('where[tenantId]')).toBe(fixture.ids.tenantA);
+		expect((await response.json()).items).toContainEqual(
+			expect.objectContaining({
+				id: CLIENT_ID,
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA,
+				name: CLIENT_NAME
+			})
+		);
+		await expect(reader).toHaveURL(copied);
+		await expect(byRole(reader, 'link', CLIENT_NAME)).toBeVisible();
+		await expect(byText(reader, TEXT.noNotes)).toBeVisible();
+		await expect(byRole(page, 'link', CLIENT_NAME)).toBeVisible();
+		expect(writes).toEqual([]);
 	});
 
 	test('F2 · ORG_CONTACT_VIEW + ORG_CONTACT_EDIT: the Edit button and the three pencils', async ({

@@ -241,6 +241,7 @@ type ServedNotification = {
 
 type InboxScript = {
 	items: ServedItem[];
+	now?: () => Date;
 	/** Answer every `GET /inbox/items/counts` with this status (404 → the bell-only path). */
 	countsRefusal?: number;
 	/** Answer every list read with this status until the field is cleared mid-test. */
@@ -313,7 +314,7 @@ async function serveInbox(page: Page, script: InboxScript): Promise<InboxHarness
 
 			if (path === `${INBOX_API}/items` && method === 'GET') {
 				if (script.listRefusal) return refuse(script.listRefusal);
-				const now = new Date();
+				const now = script.now?.() ?? new Date();
 				const tab = url.searchParams.get('tab') ?? 'all';
 				let items = store.filter((item) => {
 					if (tab === 'archived') return isArchivedItem(item);
@@ -901,6 +902,90 @@ test.describe('lane-c inbox', () => {
 		expect(consoleFindings(shield, [])).toEqual([]);
 	});
 
+	test('only the reminder for the running entry can stop work from the inbox', async ({ page, fixture, mock }) => {
+		const activeId = 'd9f6f1b8-7f2a-4f3c-9c2a-1b2c3d4e5f60';
+		const oldId = 'e1a2b3c4-d5e6-4f70-8a1b-c2d3e4f5a6b0';
+		const staleTitle = 'Your timer is still running after 16 hours';
+		const currentTitle = 'Your timer has been running for 8 hours';
+		const currentMessage = 'Stop it if you are done, or keep it running.';
+		await mock.scenario({
+			manager: false,
+			timerRunning: true,
+			timerLogId: activeId,
+			timerStartedAt: hoursAgo(9),
+			notifications: [
+				{
+					id: 'bbbbbbbb-0000-4000-8000-000000005022',
+					type: 'TimerReminder',
+					entity: 'TimeLog',
+					entityId: activeId,
+					title: currentTitle,
+					message: currentMessage,
+					isRead: true,
+					isArchived: false,
+					createdAt: hoursAgo(1)
+				}
+			]
+		});
+		await serveInbox(page, {
+			items: [
+				notice('old-reminder', {
+					type: 'TimerReminder',
+					title: staleTitle,
+					entity: 'TimeLog',
+					entityId: oldId,
+					taskId: fixture.ids.task,
+					createdAt: hoursAgo(30)
+				}),
+				notice('current-reminder', {
+					type: 'TimerReminder',
+					title: currentTitle,
+					body: currentMessage,
+					entity: 'TimeLog',
+					entityId: activeId,
+					createdAt: hoursAgo(1)
+				})
+			]
+		});
+		const stopPath = '/api/timesheet/timer/stop';
+		const statusUrl = MOCK_ORIGIN + '/api/timesheet/timer/status';
+		await openInbox(page, fixture);
+		const detail = aside(page);
+		const open = detail.getByRole('button', { name: 'Open timer', exact: true });
+		const stop = detail.getByRole('button', { name: 'Stop timer', exact: true });
+		await rowButton(page, 'old-reminder').click();
+		await expect(detail).toContainText(staleTitle);
+		await expect(open).toBeVisible();
+		await expect(stop).toHaveCount(0);
+		const before = await page.request.get(statusUrl);
+		expect(before.ok()).toBe(true);
+		expect(await before.json()).toMatchObject({ running: true, lastLog: { id: activeId } });
+		expect((await mock.calls(stopPath)).filter((req) => req.method === 'POST')).toHaveLength(0);
+
+		await rowButton(page, 'current-reminder').click();
+		await expect(detail).toContainText(currentTitle);
+		await expect(stop).toBeVisible();
+		const [stopped] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.url() === MOCK_ORIGIN + stopPath && response.request().method() === 'POST'
+			),
+			stop.click()
+		]);
+		expect(stopped.status()).toBe(200);
+		expect(stopped.request().postDataJSON()).toMatchObject({
+			taskId: fixture.ids.task,
+			source: 'TEAMS',
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		await expect(stop).toHaveCount(0);
+		await expect(open).toBeVisible();
+		const status = await page.request.get(statusUrl);
+		expect(status.ok()).toBe(true);
+		expect(await status.json()).toMatchObject({ running: false, lastLog: { id: activeId } });
+		expect((await mock.calls(stopPath)).filter((req) => req.method === 'POST')).toHaveLength(1);
+	});
+
 	test('opening a row: the detail pane, and the read it sends', async ({ page, fixture, shield }) => {
 		const harness = await serveInbox(page, { items: servedItems() });
 		await openInbox(page, fixture);
@@ -1326,6 +1411,37 @@ test.describe('lane-c inbox', () => {
 		await expect(shield.pageErrors()).toEqual([]);
 	});
 
+	test('following a notification email opens its assignment and Back returns to the signed-in home page', async ({
+		page,
+		fixture
+	}) => {
+		const harness = await serveInbox(page, { items: servedItems() });
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INBOX_ENABLED: 'true' });
+		await signInAndVisit(page, fixture, '/');
+		const homeTask = page.getByRole('textbox', { name: 'What are you working on?' });
+		await expect(homeTask).toHaveValue(fixture.names.task);
+		await page.goto(APP_ORIGIN + '/#/pages/inbox?item=probe-assignment');
+		await expect(page).toHaveURL(APP_ORIGIN + '/inbox?item=probe-assignment');
+		await expect(aside(page)).toContainText('Probe task title');
+		await expect(badge(page)).toHaveText(unreadText(5));
+		const changes = () =>
+			harness.writes().map((call) => ({ method: call.method, path: call.path, body: parseBody(call) }));
+		const expected = [
+			{
+				method: 'PATCH',
+				path: INBOX_API + '/items/probe-assignment/state',
+				body: { isRead: true, organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+			}
+		];
+		expect(changes()).toEqual(expected);
+		expect(harness.items().find((item) => item.id === 'probe-assignment')?.recipient?.isRead).toBe(true);
+		expect(harness.items().find((item) => item.id === 'probe-mention')?.recipient?.isRead).toBe(false);
+		await page.goBack();
+		await expect(page).toHaveURL(APP_ORIGIN + '/');
+		await expect(homeTask).toHaveValue(fixture.names.task);
+		expect(changes()).toEqual(expected);
+	});
+
 	test('?item= deep link: an entry in the list opens in the pane; an entry outside it is fetched on its own', async ({
 		page,
 		fixture,
@@ -1373,6 +1489,58 @@ test.describe('lane-c inbox', () => {
 			reads: sortedReads(harness.reads()).filter((r) => r.includes('probe-offpage'))
 		});
 		await expect(consoleFindings(shield, [])).toEqual([]);
+	});
+
+	test('the Done keyboard shortcut persists after reload and the row action restores the assignment', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const id = 'probe-assignment';
+		const harness = await serveInbox(page, { items: servedItems() });
+		await openInbox(page, fixture);
+		const row = rowButton(page, id);
+		await expect(row).toBeVisible({ timeout: 30_000 });
+		await row.press('d');
+		await expect(toastWith(page, 'Marked as done')).toBeVisible();
+		await expect(row).toHaveCount(0);
+
+		await barButton(page, T.FILTERS.MORE).click();
+		await page.getByRole('menuitem', { name: T.FILTERS.DONE, exact: true }).click();
+		await expect(page).toHaveURL((url) => url.searchParams.get('tab') === 'done');
+		await expect(row).toBeVisible();
+		const doneListAfterNavigation = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_ORIGIN &&
+						url.pathname === `${INBOX_API}/items` &&
+						url.searchParams.get('tab') === 'done'
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const doneList = await (await doneListAfterNavigation).response();
+		if (!doneList) throw new Error('The reloaded Done list request received no response');
+		expect(doneList.status()).toBe(200);
+		expect((await doneList.json()).items).toContainEqual(
+			expect.objectContaining({ id, recipient: expect.objectContaining({ isDone: true }) })
+		);
+		await expect(row).toBeVisible();
+		await rowAction(page, id, T.ACTIONS.NOT_DONE);
+		await expect(row).toHaveCount(0);
+		await page.getByRole('tab', { name: 'All', exact: true }).click();
+		await expect(row).toBeVisible();
+		expect(harness.writes().map((call) => [call.method, call.path, parseBody(call).isDone])).toEqual([
+			['PATCH', `${INBOX_API}/items/${id}/state`, true],
+			['PATCH', `${INBOX_API}/items/${id}/state`, false]
+		]);
+		expect(consoleFindings(shield, [])).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
 	});
 
 	test('the keyboard layer: J/K move, U reads, X selects, E archives — and typing in the search sends none of that', async ({
@@ -1459,7 +1627,16 @@ test.describe('lane-c inbox', () => {
 			}
 		]);
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INBOX_ENABLED: 'true' });
+		// hardVisit opens Home first. Each document owns a separate availability probe.
+		const beforeInbox = page
+			.waitForEvent(
+				'framenavigated',
+				(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname === INBOX_PATH
+			)
+			.then(() => inbox.reads().length);
 		await signInAndVisit(page, fixture, INBOX_PATH);
+		const bootstrapCount = await beforeInbox;
+		expect(bootstrapCount).toBeLessThanOrEqual(1);
 
 		await expect(rowButton(page, 'bell-mention')).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByText(T.LEGACY_NOTICE, { exact: true })).toBeVisible(); // `inbox-page.tsx:726`
@@ -1480,7 +1657,6 @@ test.describe('lane-c inbox', () => {
 			)
 		).toBe(true);
 		expect(params.some((p) => p.get('take') === '1' && p.get('where[isRead]') === 'false')).toBe(true);
-		expect(inbox.reads().length).toBe(1); // the availability probe ran once, got 404, and the extension was never used again
 		// the extension controls are not rendered on this path (`inbox-page.tsx:636-666,676-698`, `inbox-row.tsx` canTriage):
 		await expect(page.getByRole('button', { name: T.ACTIONS.SNOOZE, exact: true })).toHaveCount(0);
 		await expect(page.getByRole('button', { name: T.ACTIONS.DONE, exact: true })).toHaveCount(0);
@@ -1549,6 +1725,11 @@ test.describe('lane-c inbox', () => {
 			bellWrites: bell.writes().map((c) => `${c.method} ${c.path} ${c.body}`),
 			rowText: await rowText(page, 'bell-mention')
 		});
+		const countsPath = INBOX_API + '/items/counts';
+		expect(inbox.reads().map((call) => call.path + call.search)).toEqual(
+			bootstrapCount ? [countsPath, countsPath] : [countsPath]
+		);
+		expect(inbox.writes()).toEqual([]);
 		// only the counts probe this file refused is excused
 		await expect(
 			consoleFindings(shield, [
@@ -1557,4 +1738,642 @@ test.describe('lane-c inbox', () => {
 		).toEqual([]);
 		await expect(shield.pageErrors()).toEqual([]);
 	});
+
+	test('closing a phone Inbox detail with Escape returns the keyboard to the opened row', async ({
+		page,
+		fixture
+	}) => {
+		await page.setViewportSize({ width: 390, height: 844 });
+		const harness = await serveInbox(page, { items: servedItems() });
+		await openInbox(page, fixture);
+		const inboxUrl = page.url();
+		const mention = rowButton(page, 'probe-mention');
+		const next = rowButton(page, 'probe-message');
+		await expect(mention).toBeVisible();
+		await mention.focus();
+		await expect(mention).toBeFocused();
+		const path = INBOX_API + '/items/probe-mention/state';
+		const marked = page.waitForResponse(
+			(response) => response.request().method() === 'PATCH' && response.url() === MOCK_ORIGIN + path
+		);
+		await page.keyboard.press('Enter');
+		const sheet = page.getByRole('dialog', { name: T.DETAIL.SHEET_LABEL, exact: true });
+		await expect(sheet).toBeFocused();
+		await expect(sheet).toContainText('Probe mention subject');
+		expect((await marked).ok()).toBe(true);
+		await page.keyboard.press('Escape');
+		await expect(sheet).toHaveCount(0);
+		await expect(mention).toBeFocused();
+		await page.keyboard.press('j');
+		await expect(next).toBeFocused();
+		await expect(page).toHaveURL(inboxUrl);
+		const mutations = harness.calls
+			.filter((call) => call.method !== 'GET')
+			.map((call) => ({ method: call.method, path: call.path, body: parseBody(call) }));
+		expect(mutations).toEqual([
+			{
+				method: 'PATCH',
+				path,
+				body: { isRead: true, organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+			}
+		]);
+	});
+});
+
+test('a member can answer an open Inbox question in their own words', async ({ page, fixture }) => {
+	const id = 'probe-own-words';
+	const question = notice(id, {
+		kind: 'QUESTION',
+		source: 'SYSTEM',
+		externalSource: null,
+		title: 'What should we improve first?',
+		requireReason: false,
+		options: [],
+		createdAt: hoursAgo(1),
+		recipient: { isRead: true }
+	});
+	const harness = await serveInbox(page, { items: [question] });
+	await openInbox(page, fixture);
+	const row = rowButton(page, id);
+	await row.click({ timeout: 30000 });
+	const panel = aside(page);
+	const field = panel.getByLabel(T.DECISION.ANSWER_LABEL);
+	const submit = panel.getByRole('button', { name: T.DECISION.SEND, exact: true });
+	await expect(field).toBeVisible();
+	await expect(panel.getByRole('radio')).toHaveCount(0);
+	const replyPath = INBOX_API + '/items/' + id + '/reply';
+	const posts = () => harness.calls.filter((c) => c.method === 'POST');
+	await field.fill('  ');
+	await submit.click();
+	await expect(panel.getByText(T.DECISION.MISSING_ANSWER, { exact: true })).toBeVisible();
+	expect(posts()).toEqual([]);
+	const answer = 'Start the review on Friday.\nSend the summary on Monday.';
+	await field.fill('  ' + answer + '  ');
+	const accepted = page.waitForResponse(
+		(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_ORIGIN + replyPath
+	);
+	await submit.click();
+	const response = await accepted;
+	expect(response.status()).toBe(200);
+	expect(response.request().postDataJSON()).toEqual({ text: answer });
+	const saved = { id, status: 'ANSWERED', response: expect.objectContaining({ text: answer, optionId: null }) };
+	expect(await response.json()).toMatchObject(saved);
+	const answered = panel.locator('[data-test="inbox-decision-answered"]');
+	await expect(answered.getByText(T.DECISION.ANSWERED, { exact: true })).toBeVisible();
+	await expect(answered.locator('p').nth(1)).toHaveJSProperty('textContent', answer);
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_ORIGIN + INBOX_API + '/items'
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	expect((await read!.json()).items).toContainEqual(expect.objectContaining(saved));
+	await row.click({ timeout: 30000 });
+	await expect(answered).toBeVisible();
+	await expect(answered.locator('p').nth(1)).toHaveJSProperty('textContent', answer);
+	await expect(submit).toHaveCount(0);
+	expect(posts().map((call) => [call.path, parseBody(call)])).toEqual([[replyPath, { text: answer }]]);
+});
+
+test('a narrowed Inbox keeps the answer on Escape and returns to the question after sending', async ({
+	page,
+	fixture
+}) => {
+	const id = 'probe-tablet-question';
+	const title = 'Which part is ready for review?';
+	const question = notice(id, {
+		kind: 'QUESTION',
+		source: 'SYSTEM',
+		externalSource: null,
+		title,
+		requireReason: false,
+		options: [],
+		createdAt: hoursAgo(1),
+		recipient: { isRead: true }
+	});
+	await page.setViewportSize({ width: 1280, height: 800 });
+	const harness = await serveInbox(page, { items: [question] });
+	await openInbox(page, fixture);
+	const row = rowButton(page, id);
+	await row.focus();
+	await page.keyboard.press('Enter');
+	await expect(aside(page).getByLabel(T.DECISION.ANSWER_LABEL)).toBeVisible();
+	await expect(row).toBeFocused();
+	await page.setViewportSize({ width: 820, height: 980 });
+	await expect(aside(page)).toBeHidden();
+	const sheet = page.getByRole('dialog', { name: T.DETAIL.SHEET_LABEL, exact: true });
+	await expect(sheet).toBeFocused();
+	await expect(sheet).toContainText(title);
+	const field = sheet.getByRole('textbox', { name: T.DECISION.ANSWER_LABEL, exact: true });
+	await field.click();
+	const draft = 'The weekly summary';
+	await page.keyboard.type(draft);
+	await page.keyboard.press('Escape');
+	await expect(sheet).toBeVisible();
+	await expect(field).toBeFocused();
+	await expect(field).toHaveValue(draft);
+	const replyPath = INBOX_API + '/items/' + id + '/reply';
+	const posts = () => harness.calls.filter((call) => call.method === 'POST' && call.path === replyPath);
+	expect(posts()).toHaveLength(0);
+	const suffix = ' is ready.';
+	await page.keyboard.type(suffix);
+	const text = draft + suffix;
+	const accepted = page.waitForResponse(
+		(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_ORIGIN + replyPath
+	);
+	await page.keyboard.press('Tab');
+	await expect(sheet.getByRole('button', { name: T.DECISION.SEND, exact: true })).toBeFocused();
+	await page.keyboard.press('Enter');
+	const response = await accepted;
+	expect(response.status()).toBe(200);
+	expect(response.request().postDataJSON()).toEqual({ text });
+	expect(await response.json()).toMatchObject({ id, status: 'ANSWERED', response: { text } });
+	const answered = sheet.locator('[data-test="inbox-decision-answered"]');
+	await expect(answered.getByText(text, { exact: true })).toBeVisible();
+	await sheet.getByRole('button', { name: T.DETAIL.CLOSE, exact: true }).click();
+	await expect(sheet).toBeHidden();
+	await expect(row).toBeVisible();
+	await expect(row).toBeFocused();
+	expect(posts().map((call) => parseBody(call))).toEqual([{ text }]);
+});
+
+test('an open meeting invitation offers Join when the meeting opens and removes it when the meeting ends', async ({
+	page,
+	fixture
+}) => {
+	const id = 'weekly-planning-invitation';
+	const title = 'Weekly planning';
+	const start = Date.now();
+	const minute = 60_000;
+	const appointment = {
+		id: 'weekly-planning-appointment',
+		agenda: title,
+		startDateTime: new Date(start + 15 * minute).toISOString(),
+		endDateTime: new Date(start + 45 * minute).toISOString(),
+		location:
+			APP_ORIGIN +
+			'/meet/jitsi?' +
+			new URLSearchParams({ room: Buffer.from('weekly-planning').toString('base64') }),
+		host: { name: fixture.names.teammate }
+	};
+	const invitedUrl = MOCK_ORIGIN + '/api/employee-appointment/invited';
+	await page.route(
+		(url) => url.origin + url.pathname === invitedUrl,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: [appointment] });
+		}
+	);
+	const harness = await serveInbox(page, {
+		items: [
+			notice(id, {
+				type: 'Meeting',
+				title: 'You are invited to "' + title + '"',
+				entity: 'EmployeeAppointment',
+				entityId: appointment.id,
+				metadata: { sentByEmployeeId: fixture.ids.teammateEmployee },
+				recipient: { isRead: true }
+			})
+		]
+	});
+	const read = page.waitForResponse(
+		(response) => response.request().method() === 'GET' && response.url().split('?')[0] === invitedUrl
+	);
+	await openInbox(page, fixture);
+	const row = rowButton(page, id);
+	await expect(row).toBeVisible();
+	await page.clock.install({ time: new Date(start) });
+	await row.click();
+	const response = await read;
+	expect(response.ok()).toBe(true);
+	expect(await response.json()).toEqual([appointment]);
+	const detail = aside(page);
+	const meetings = detail.getByRole('button', { name: 'Open meetings', exact: true });
+	const join = detail.getByRole('button', { name: 'Join ' + title, exact: true });
+	await expect(meetings).toBeVisible();
+	await expect(detail.getByText(title, { exact: true })).toBeVisible();
+	await expect(join).toHaveCount(0);
+	await page.clock.fastForward(6 * minute);
+	await expect(join).toBeVisible();
+	await expect(join).toBeEnabled();
+	await page.clock.fastForward(40 * minute);
+	await expect(join).toHaveCount(0);
+	await expect(meetings).toBeVisible();
+	await expect(page).toHaveURL(APP_ORIGIN + INBOX_PATH);
+	expect(harness.calls.filter((call) => call.method !== 'GET')).toEqual([]);
+});
+
+test('marking all unread task notifications as read and undoing restores only those tasks', async ({
+	page,
+	fixture
+}) => {
+	const assignment = notice('first-assignment', { type: 'Assignment', title: 'Review the first draft' });
+	const second = notice('second-assignment', { type: 'Assignment', title: 'Review the second draft' });
+	const read = notice('read-assignment', {
+		type: 'Assignment',
+		title: 'Check the finished draft',
+		recipient: { isRead: true }
+	});
+	const message = notice('unread-message', { type: 'Message', title: 'A new team message' });
+	const harness = await serveInbox(page, { items: [assignment, second, read, message] });
+	await openInbox(page, fixture);
+	const unreadTabButton = page.getByRole('tab', { name: unreadTab(3), exact: true });
+	await unreadTabButton.click();
+	await expect(unreadTabButton).toHaveAttribute('aria-selected', 'true');
+	await expect(page).toHaveURL((url) => url.searchParams.get('tab') === 'unread');
+	await expect.poll(async () => (await rowIds(page)).sort()).toEqual([assignment.id, second.id, message.id].sort());
+	const source = barButton(page, T.SOURCES.LABEL);
+	await source.click();
+	await page.getByRole('menuitemradio', { name: T.SOURCES.TASKS, exact: true }).click();
+	const visibleIds = async () => (await rowIds(page)).sort();
+	const changed = [assignment.id, second.id].sort();
+	await expect.poll(visibleIds).toEqual(changed);
+	const before = harness.calls.length;
+	const changes = () =>
+		harness
+			.callsSince(before)
+			.filter((c) => c.method !== 'GET')
+			.map((c) => ({ method: c.method, path: c.path, body: parseBody(c) }));
+	const expected = (isRead: boolean) =>
+		changed.map((id) => ({
+			method: 'PATCH',
+			path: INBOX_API + '/items/' + id + '/state',
+			body: { isRead, tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA }
+		}));
+	const listing = page.waitForResponse((resp) => {
+		const url = new URL(resp.url());
+		return (
+			resp.request().method() === 'GET' &&
+			url.origin === MOCK_ORIGIN &&
+			url.pathname === INBOX_API + '/items' &&
+			url.searchParams.get('limit') === '100' &&
+			url.searchParams.get('unread') === 'true'
+		);
+	});
+	await barButton(page, T.ACTIONS.MARK_ALL_READ).click();
+	const list = await listing;
+	expect(list.status()).toBe(200);
+	expect(Object.fromEntries(new URL(list.url()).searchParams)).toEqual({ tab: 'all', unread: 'true', limit: '100' });
+	const unread = (await list.json()) as { items: ServedItem[] };
+	expect(unread.items.map((item) => item.id).sort()).toEqual([...changed, message.id].sort());
+	const toast = toastWith(page, '2 notifications marked read');
+	await expect(toast).toBeVisible();
+	await expect(badge(page)).toHaveText(unreadText(1));
+	await expect(page.getByText(T.EMPTY.UNREAD_TITLE, { exact: true })).toBeVisible();
+
+	expect(changes()).toHaveLength(2);
+	expect(changes()).toEqual(expect.arrayContaining(expected(true)));
+	await toast.getByRole('button', { name: T.TOASTS.UNDO, exact: true }).click();
+	await expect.poll(visibleIds).toEqual(changed);
+	await expect(badge(page)).toHaveText(unreadText(3));
+	await expect.poll(changes).toHaveLength(4);
+	expect(changes()).toEqual(expect.arrayContaining([...expected(true), ...expected(false)]));
+	let reloaded = false;
+	page.on('framenavigated', (frame) => {
+		if (frame === page.mainFrame()) reloaded = true;
+	});
+	const asked = page.waitForRequest((req) => {
+		const url = new URL(req.url());
+		return (
+			reloaded &&
+			req.frame() === page.mainFrame() &&
+			req.method() === 'GET' &&
+			url.origin === MOCK_ORIGIN &&
+			url.pathname === INBOX_API + '/items' &&
+			url.searchParams.get('tab') === 'all' &&
+			url.searchParams.get('unread') === 'true'
+		);
+	});
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const response = await (await asked).response();
+	expect(response?.status()).toBe(200);
+	const result = (await response!.json()) as { items: ServedItem[] };
+	expect(result.items.map((item) => item.id).sort()).toEqual([...changed, message.id].sort());
+	await expect(source).toHaveText(T.SOURCES.TASKS);
+	await expect.poll(visibleIds).toEqual(changed);
+	expect(changes()).toHaveLength(4);
+});
+
+test('answering another Inbox question keeps the first reply with its own question', async ({ page, fixture }) => {
+	const planId = 'weekly-review',
+		dateId = 'delivery-date';
+	const planTitle = 'What should the review cover?',
+		dateTitle = 'When can we deliver?';
+	const planAnswer = 'Review the revised schedule.',
+		dateAnswer = 'Friday afternoon.';
+	const question = (id: string, title: string) =>
+		notice(id, {
+			kind: 'QUESTION',
+			source: 'SYSTEM',
+			externalSource: null,
+			title,
+			requireReason: false,
+			options: [],
+			createdAt: hoursAgo(1),
+			recipient: { isRead: true }
+		});
+	const harness = await serveInbox(page, { items: [question(planId, planTitle), question(dateId, dateTitle)] });
+	const replyPath = (id: string) => INBOX_API + '/items/' + id + '/reply';
+	const replyUrl = (id: string) => MOCK_ORIGIN + replyPath(id);
+	const answered = (id: string, text: string) =>
+		expect.objectContaining({
+			id,
+			status: 'ANSWERED',
+			response: expect.objectContaining({ text, optionId: null })
+		});
+	const readItems = async () => {
+		const request = await page.waitForRequest(
+			(req) =>
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				req.url().split('?')[0] === MOCK_ORIGIN + INBOX_API + '/items'
+		);
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		return (await response!.json()).items;
+	};
+	let release = () => {};
+	const held = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	await page.route(replyUrl(planId), async (route) => {
+		if (route.request().method() === 'POST') await held;
+		await route.fallback();
+	});
+	await openInbox(page, fixture);
+	const panel = aside(page),
+		field = panel.getByLabel(T.DECISION.ANSWER_LABEL),
+		send = panel.getByRole('button', { name: T.DECISION.SEND, exact: true });
+	try {
+		await rowButton(page, planId).click();
+		await field.fill(planAnswer);
+		const [pending] = await Promise.all([
+			page.waitForRequest((req) => req.method() === 'POST' && req.url() === replyUrl(planId)),
+			send.click()
+		]);
+		expect(pending.postDataJSON()).toEqual({ text: planAnswer });
+		await rowButton(page, dateId).click();
+		await expect(panel).toContainText(dateTitle);
+		await expect(field).toHaveValue('');
+		await field.fill(dateAnswer);
+		const updated = pending.response().then(() => readItems());
+		release();
+		const result = await pending.response();
+		expect(result?.status()).toBe(200);
+		expect(await result!.json()).toEqual(answered(planId, planAnswer));
+		expect(await updated).toEqual(
+			expect.arrayContaining([
+				answered(planId, planAnswer),
+				expect.objectContaining({ id: dateId, status: 'OPEN' })
+			])
+		);
+		await expect(field).toBeEditable();
+		await expect(field).toHaveValue(dateAnswer);
+	} finally {
+		release();
+	}
+
+	const [accepted] = await Promise.all([
+		page.waitForResponse((resp) => resp.request().method() === 'POST' && resp.url() === replyUrl(dateId)),
+		send.click()
+	]);
+	expect(accepted.status()).toBe(200);
+	expect(await accepted.json()).toEqual(answered(dateId, dateAnswer));
+	const answer = panel.locator('[data-test="inbox-decision-answered"]');
+	await expect(answer.getByText(dateAnswer, { exact: true })).toBeVisible();
+	const fresh = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()).then(readItems);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	expect(await fresh).toEqual(expect.arrayContaining([answered(planId, planAnswer), answered(dateId, dateAnswer)]));
+	await rowButton(page, planId).click();
+	await expect(answer.getByText(planAnswer, { exact: true })).toBeVisible();
+	await rowButton(page, dateId).click();
+	await expect(answer.getByText(dateAnswer, { exact: true })).toBeVisible();
+	expect(
+		harness.calls
+			.filter((call) => call.method === 'POST' && call.path.endsWith('/reply'))
+			.map((call) => [call.path, parseBody(call)])
+	).toEqual([
+		[replyPath(planId), { text: planAnswer }],
+		[replyPath(dateId), { text: dateAnswer }]
+	]);
+});
+
+test('an expired snooze leaves the open Snoozed list and returns only that item to All', async ({ page, fixture }) => {
+	const start = Date.parse('2027-01-15T12:00:00Z');
+	let serverNow = start;
+	const soon = 'snoozed-assignment';
+	const later = 'snoozed-update';
+	const harness = await serveInbox(page, {
+		now: () => new Date(serverNow),
+		items: [
+			notice(soon, {
+				title: 'Review the assignment',
+				recipient: { isRead: true, snoozedUntil: new Date(start + 30_000).toISOString() }
+			}),
+			notice(later, {
+				title: 'Read the project update',
+				recipient: { isRead: true, snoozedUntil: new Date(start + 4 * 3_600_000).toISOString() }
+			})
+		]
+	});
+	await openInbox(page, fixture);
+	const listRead = (tab: string) =>
+		page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.frame() === page.mainFrame() &&
+				request.method() === 'GET' &&
+				url.origin === MOCK_ORIGIN &&
+				url.pathname === INBOX_API + '/items' &&
+				url.searchParams.get('tab') === tab
+			);
+		});
+	const idsFrom = async (request: Awaited<ReturnType<typeof listRead>>) => {
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		return (await response!.json()).items.map((item: { id: string }) => item.id).sort();
+	};
+	await expect(page.getByRole('tab', { name: 'All', exact: true })).toHaveAttribute('aria-selected', 'true');
+	await barButton(page, T.FILTERS.MORE).click();
+	await expect(page.getByRole('menuitem', { name: T.FILTERS.SNOOZED })).toBeVisible();
+	await page.clock.install({ time: new Date(start - 60_000) });
+	const [first] = await Promise.all([
+		listRead('snoozed'),
+		page.getByRole('menuitem', { name: T.FILTERS.SNOOZED }).click()
+	]);
+	expect(await idsFrom(first)).toEqual([soon, later].sort());
+	await expect(rowButton(page, soon)).toBeVisible();
+	await expect(rowButton(page, later)).toBeVisible();
+	await page.clock.pauseAt(new Date(start));
+	const href = page.url();
+	const documentStart = await page.evaluate(() => performance.timeOrigin);
+	const snoozedReads = () =>
+		harness
+			.reads()
+			.filter(
+				(call) =>
+					call.path === INBOX_API + '/items' && new URLSearchParams(call.search).get('tab') === 'snoozed'
+			).length;
+	const readsBeforeExpiry = snoozedReads();
+	serverNow = start + 30_000 - 1;
+	const untilJustBeforeExpiry = serverNow - (await page.evaluate(() => Date.now()));
+	expect(untilJustBeforeExpiry).toBeGreaterThan(0);
+	await page.clock.fastForward(untilJustBeforeExpiry);
+	await expect(rowButton(page, soon)).toBeVisible();
+	expect(snoozedReads()).toBe(readsBeforeExpiry);
+	serverNow = start + 31_000;
+	const [expired] = await Promise.all([listRead('snoozed'), page.clock.fastForward(1_001)]);
+	expect(await idsFrom(expired)).toEqual([later]);
+	await expect(rowButton(page, soon)).toHaveCount(0);
+	await expect(rowButton(page, later)).toBeVisible();
+	await expect(page).toHaveURL(href);
+	expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+	await page.clock.resume();
+	const [all] = await Promise.all([listRead('all'), page.getByRole('tab', { name: 'All', exact: true }).click()]);
+	expect(await idsFrom(all)).toEqual([soon]);
+	await expect(rowButton(page, soon)).toContainText('Review the assignment');
+	await expect(rowButton(page, later)).toHaveCount(0);
+	expect(harness.writes()).toEqual([]);
+});
+
+test('a teammate opens an incoming whiteboard invitation from the Inbox', async ({ page, fixture }) => {
+	const boardId = 'incoming-project-board';
+	const otherId = 'ordinary-team-invitation';
+	const shared = { type: 'Invitation', entity: 'OrganizationTeam', entityId: fixture.ids.teamA };
+	const sender = fixture.names.teammate;
+	const team = fixture.names.teamA;
+	const harness = await serveInbox(page, {
+		items: [
+			notice(boardId, { ...shared, title: `${sender} Invited you to a Board with the Team "${team}"` }),
+			notice(otherId, { ...shared, title: `${sender} Invited you to join the OrganizationTeam "${team}"` })
+		]
+	});
+	const landing = new URL('/shared-board', MOCK_ORIGIN);
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_INBOX_ENABLED: 'true', NEXT_PUBLIC_BOARD_APP_DOMAIN: landing.href });
+	landing.searchParams.set('origin', APP_ORIGIN);
+	await page.route(
+		(url) => url.origin === landing.origin && url.pathname === landing.pathname,
+		async (route) => {
+			if (!route.request().isNavigationRequest()) return route.fallback();
+			return route.fulfill({
+				contentType: 'text/html',
+				body: '<!doctype html><title>Shared whiteboard</title><h1>Shared whiteboard</h1>'
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, INBOX_PATH);
+	await expect(rowButton(page, otherId)).toBeVisible();
+	const statePath = INBOX_API + '/items/' + boardId + '/state';
+	const [marked] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'PATCH' &&
+				resp.url() === MOCK_ORIGIN + statePath
+		),
+		rowButton(page, boardId).click()
+	]);
+	expect(marked.status()).toBe(200);
+	expect(marked.request().postDataJSON()).toEqual({
+		isRead: true,
+		organizationId: fixture.ids.organizationA,
+		tenantId: fixture.ids.tenantA
+	});
+	await expect(aside(page)).toContainText('Invited you to a Board: open it to join them.');
+	await expect(badge(page)).toHaveText(unreadText(1));
+	await aside(page).getByRole('button', { name: T.DETAIL.OPEN, exact: true }).click();
+	await expect(page).toHaveURL(landing.href);
+	await expect(page.getByRole('heading', { name: 'Shared whiteboard' })).toBeVisible();
+	expect(harness.writes().map((call) => [call.method, call.path])).toEqual([['PATCH', statePath]]);
+	expect(harness.items().find((item) => item.id === otherId)?.recipient?.isRead).toBe(false);
+});
+
+test('joining a meeting from Inbox opens the invited room and its prejoin screen', async ({
+	page,
+	context,
+	fixture
+}) => {
+	await context.grantPermissions([], { origin: APP_ORIGIN });
+	const start = Date.now();
+	const meeting = (id: string, title: string, room: string) => ({
+		id,
+		agenda: title,
+		startDateTime: new Date(start - 60000).toISOString(),
+		endDateTime: new Date(start + 3600000).toISOString(),
+		location:
+			APP_ORIGIN + '/meet/jitsi?' + new URLSearchParams({ room: Buffer.from(room).toString('base64'), title }),
+		host: { name: fixture.names.teammate }
+	});
+	const room = 'weekly-design-review';
+	const first = meeting('planning-appointment', 'Release planning', 'release-planning');
+	const chosen = meeting('review-appointment', 'Design review', room);
+	const appointments = [first, chosen];
+	const invitedUrl = MOCK_ORIGIN + '/api/employee-appointment/invited';
+	await page.route(
+		(url) => url.origin + url.pathname === invitedUrl,
+		(route) =>
+			route.request().method() === 'GET'
+				? route.fulfill({ status: 200, headers: CORS_HEADERS, json: appointments })
+				: route.fallback()
+	);
+	const tokenRoomNames: Array<string | null> = [];
+	await page.route(
+		(url) => url.origin === APP_ORIGIN && url.pathname === '/api/livekit',
+		(route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			tokenRoomNames.push(new URL(route.request().url()).searchParams.get('roomName'));
+			return route.fulfill({ json: { token: 'synthetic-livekit-token' } });
+		}
+	);
+	const inbox = await serveInbox(page, {
+		items: appointments.map((item) =>
+			notice('invite-' + item.id, {
+				type: 'Meeting',
+				title: 'You are invited to "' + item.agenda + '"',
+				entity: 'EmployeeAppointment',
+				entityId: item.id,
+				metadata: { sentByEmployeeId: fixture.ids.teammateEmployee },
+				recipient: { isRead: true }
+			})
+		)
+	});
+	await openInbox(page, fixture);
+	await expect(rowButton(page, 'invite-' + first.id)).toBeVisible();
+	await rowButton(page, 'invite-' + chosen.id).click();
+	const join = aside(page).getByRole('button', { name: 'Join ' + chosen.agenda, exact: true });
+	await expect(join).toBeVisible();
+	expect(tokenRoomNames).toEqual([]);
+	const encodedRoom = Buffer.from(room).toString('base64');
+	const [token] = await Promise.all([
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().frame() === page.mainFrame() &&
+				response.request().method() === 'GET' &&
+				url.origin === APP_ORIGIN &&
+				url.pathname === '/api/livekit' &&
+				url.searchParams.get('roomName') === encodedRoom
+			);
+		}),
+		join.click()
+	]);
+	expect(token.ok()).toBe(true);
+	await expect(page).toHaveURL(
+		(url) =>
+			url.origin === APP_ORIGIN &&
+			url.pathname === '/meet/livekit' &&
+			url.searchParams.get('roomName') === encodedRoom &&
+			url.searchParams.get('title') === chosen.agenda
+	);
+	await expect(page.getByRole('heading', { name: chosen.agenda, exact: true })).toBeVisible();
+	await expect(page.getByTestId('meet-join-now')).toBeVisible();
+	expect([...new Set(tokenRoomNames)]).toEqual([encodedRoom]);
+	expect(inbox.writes()).toEqual([]);
 });

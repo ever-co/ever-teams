@@ -515,7 +515,14 @@ const servedLog = (log: Record<string, unknown>) => log;
  */
 async function serveChangedLogs(
 	page: Page,
-	script: { added?: unknown[]; edited?: unknown[]; refusal?: number; raw?: unknown; honourIds?: boolean }
+	script: {
+		added?: unknown[];
+		addedForPeriod?: (params: ServedCall['params']) => unknown[];
+		edited?: unknown[];
+		refusal?: number;
+		raw?: unknown;
+		honourIds?: boolean;
+	}
 ): Promise<ServedCall[]> {
 	const calls: ServedCall[] = [];
 	await page.route(
@@ -535,7 +542,9 @@ async function serveChangedLogs(
 				});
 			}
 			const isAdded = url.searchParams.get('logType[0]') === 'MANUAL';
-			let body: unknown = script.raw ?? (isAdded ? (script.added ?? []) : (script.edited ?? []));
+			let body: unknown =
+				script.raw ??
+				(isAdded ? (script.addedForPeriod?.(params) ?? script.added ?? []) : (script.edited ?? []));
 			if (script.honourIds && script.raw === undefined) {
 				const asked = employeeIdsOf({ method: 'GET', path: url.pathname, search: url.search, params });
 				body = (body as unknown[]).filter((row) => asked.includes((row as { employeeId: string }).employeeId));
@@ -2413,6 +2422,108 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 		report('junk-history', { calls: history.length, entries: await entriesOf(feedEntries(page)) });
 	});
 
+	test('exporting a time correction across midnight', async ({ page, fixture }) => {
+		const history = {
+			...historyRows(fixture)[1],
+			previousValues: [{ stoppedAt: isoOf(at(-2, 23, 30)) }, { duration: 3600 }],
+			updatedValues: [{ stoppedAt: isoOf(at(-1, 0, 30)) }, { duration: 7200 }]
+		};
+		const log = servedLog({
+			id: history.entityId,
+			editedAt: history.createdAt,
+			employeeId: fixture.ids.employee,
+			startedAt: isoOf(at(-2, 22, 30)),
+			stoppedAt: isoOf(at(-1, 0, 30)),
+			duration: 7200,
+			logType: 'MANUAL',
+			isBillable: true,
+			taskId: fixture.ids.task,
+			task: { id: fixture.ids.task, title: fixture.names.task },
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+
+		await serveChangedLogs(page, { edited: [log] });
+		await serveDailyReport(page, []);
+		const reads = await serveHistory(page, { raw: { items: [history], total: 1 } });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await openPreset(page, C.FILTER_LAST_7_DAYS);
+		const period = lastSevenDaysPeriod();
+		await expect
+			.poll(() =>
+				reads.some(
+					(call) => call.params.startDate === isoOf(period.from) && call.params.endDate === isoOf(period.to)
+				)
+			)
+			.toBe(true);
+		await expectEntries(page, 1, 'the midnight-correction entry is the only entry');
+		await expect(feedEntries(page)).toContainText(fixture.names.task);
+		await expect(feedEntries(page).getByRole('button', { name: M.SHOW_HISTORY, exact: true })).toBeVisible();
+
+		await exportButton(page).click();
+		const downloadEvent = page.waitForEvent('download');
+		await page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click();
+		const download = await downloadEvent;
+		expect(download.suggestedFilename()).toBe(
+			`manual-time-edits-${localDayKeyOf(period.from)}-${localDayKeyOf(period.to)}.csv`
+		);
+		const rows = readFileSync(await download.path(), 'utf8')
+			.trimEnd()
+			.split(/\r?\n/)
+			.slice(1);
+
+		const before = `"${SHEET.COLUMNS.END} ${csvDateTimeOf(at(-2, 23, 30))}; ${SHEET.COLUMNS.DURATION} ${csvDurationOf(3600)}"`;
+		const after = `"${SHEET.COLUMNS.END} ${csvDateTimeOf(at(-1, 0, 30))}; ${SHEET.COLUMNS.DURATION} ${csvDurationOf(7200)}"`;
+		expect(rows).toHaveLength(1);
+		expect(rows[0]).toContain(
+			`,${fixture.names.user},${SHEET.NO_PROJECT},${fixture.names.task},22:30,00:30,${csvDurationOf(7200)},`
+		);
+		expect(rows[0]).toContain(`,${before},${after},`);
+	});
+
+	test('exporting a project change labels its former private project in the CSV', async ({ page, fixture }) => {
+		const privateProjectId = 'project-client-x-redesign';
+		const row = historyRows(fixture)[1];
+		const change = {
+			...row,
+			entityId: 'suite-edited-1',
+			data: { employeeId: fixture.ids.teammateEmployee },
+			updatedFields: ['projectId'],
+			previousValues: [{ projectId: privateProjectId }],
+			updatedValues: [{ projectId: fixture.ids.project }],
+			previousEntities: [{ projectId: { id: privateProjectId, projectHidden: true } }],
+			updatedEntities: [{ projectId: { id: fixture.ids.project, name: 'Fixture Project' } }]
+		};
+
+		const project = { id: fixture.ids.project, name: 'Fixture Project' };
+		await serveChangedLogs(page, {
+			added: [],
+			edited: [{ ...editedLogs(fixture)[0], projectId: project.id, project }]
+		});
+		await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { raw: { items: [change], total: 1 } });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await openPreset(page, C.FILTER_LAST_7_DAYS);
+		await actionTab(page, M.EDITED).click();
+		await expectEntries(page, 1, 'Only the changed entry should be exported');
+		await expect(feedEntries(page)).toContainText(['Suite edited task']);
+		await exportButton(page).click();
+
+		const downloadEvent = page.waitForEvent('download');
+		await page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click();
+		const download = await downloadEvent;
+		const csv = readFileSync(await download.path(), 'utf8');
+
+		const lines = csv.trimEnd().split(/\r?\n/);
+		expect(lines).toHaveLength(2);
+		const headers = lines[0].split(',');
+		const columns = lines[1].split(',');
+		expect(columns[headers.indexOf(SHEET.COLUMNS.TASK)]).toBe('Suite edited task');
+		expect(columns[headers.indexOf(M.COLUMN_BEFORE)]).toBe(SHEET.COLUMNS.PROJECT + ' ' + C.PRIVATE_PROJECT);
+		expect(columns[headers.indexOf(M.COLUMN_AFTER)]).toBe(SHEET.COLUMNS.PROJECT + ' Fixture Project');
+		expect(csv).not.toContain(privateProjectId);
+	});
+
 	test('16 · exporting the Edited feed includes only its two matching entries', async ({ page, fixture }) => {
 		await serveChangedLogs(page, { added: addedLogs(fixture), edited: editedLogs(fixture) });
 		await serveDailyReport(page, dailyAnswer(fixture));
@@ -2437,5 +2548,360 @@ test.describe('lane-b · Reports › Manual time edits: what a manager sees, and
 			expect.stringContaining(`,${fixture.names.user},Fixture Project,${fixture.names.task},`),
 			expect.stringContaining(`,${fixture.names.teammate},${SHEET.NO_PROJECT},Suite edited task,`)
 		]);
+	});
+
+	test('deleting selected time corrections from the Edited feed preserves the hidden manual entry', async ({
+		page,
+		fixture
+	}) => {
+		const added = {
+			...addedLogs(fixture)[0],
+			id: '14820000-8888-4000-8000-000000000001',
+			startedAt: isoOf(at(0, 8)),
+			stoppedAt: isoOf(at(0, 10))
+		};
+		const edited = {
+			...editedLogs(fixture)[0],
+			id: '14820000-8888-4000-8000-000000000002',
+			employeeId: fixture.ids.employee,
+			startedAt: isoOf(at(0, 10)),
+			stoppedAt: isoOf(at(0, 12, 30)),
+			editedAt: isoOf(at(0, 13))
+		};
+		const store = { added: [added], edited: [edited], honourIds: true };
+		await serveChangedLogs(page, store);
+		await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { raw: { items: [], total: 0 } });
+		const deletes: string[][][] = [];
+		const atLogs = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === LOGS_PATH;
+		await page.route(atLogs, async (route) => {
+			const request = route.request();
+			if (request.method() !== 'DELETE') return route.fallback();
+			const params = new URL(request.url()).searchParams;
+			deletes.push([...params.entries()].sort());
+			const ids = [...params.entries()].filter(([key]) => /^logIds\[\d+\]$/.test(key)).map(([, id]) => id);
+			store.added = store.added.filter((log) => !ids.includes(log.id));
+			store.edited = store.edited.filter((log) => !ids.includes(log.id));
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: { success: true, message: 'Deleted' } });
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const manualRow = feedEntries(page).filter({ hasText: fixture.names.task });
+		const editedRow = feedEntries(page).filter({ hasText: 'Suite edited task' });
+		for (const row of [manualRow, editedRow]) {
+			await row.hover();
+			const pick = row.getByRole('checkbox');
+			await pick.click();
+			await expect(pick).toBeChecked();
+		}
+		await actionTab(page, M.EDITED).click();
+		await expect(manualRow).toHaveCount(0);
+		await expect(editedRow.getByRole('checkbox')).toBeChecked();
+		await feedRegion(page).getByRole('button', { name: C.DELETE, exact: true }).click();
+		const dialog = page
+			.getByRole('dialog')
+			.filter({ has: page.getByRole('heading', { name: C.DELETE_CONFIRMATION }) });
+		await expect(dialog.getByText('1', { exact: true })).toBeVisible();
+		expect(deletes).toEqual([]);
+		const removed = page.waitForResponse(
+			(response) => atLogs(new URL(response.url())) && response.request().method() === 'DELETE'
+		);
+		await dialog.getByRole('button', { name: C.DELETE, exact: true }).click();
+		expect((await removed).status()).toBe(200);
+		await expect(dialog).toBeHidden();
+		const expectedQuery = [
+			['logIds[0]', edited.id],
+			['organizationId', fixture.ids.organizationA],
+			['tenantId', fixture.ids.tenantA]
+		];
+		expect(deletes).toEqual([expectedQuery]);
+		const refreshed = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				Promise.all(
+					['logType[0]', 'isEdited'].map((key) =>
+						page.waitForRequest((request) => {
+							const url = new URL(request.url());
+							return (
+								request.frame() === page.mainFrame() &&
+								request.method() === 'GET' &&
+								atLogs(url) &&
+								url.searchParams.has(key)
+							);
+						})
+					)
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const [manualRead, editedRead] = await refreshed;
+		expect(await (await manualRead.response())?.json()).toEqual([expect.objectContaining({ id: added.id })]);
+		expect(await (await editedRead.response())?.json()).toEqual([]);
+		await expect(manualRow.getByRole('checkbox')).toBeVisible();
+		await expect(editedRow).toHaveCount(0);
+		expect(deletes).toEqual([expectedQuery]);
+	});
+
+	test('including time without a task explains the missing tracked share', async ({ page, fixture }) => {
+		const [assigned, withoutTask] = addedLogs(fixture);
+		await serveChangedLogs(page, { added: [assigned, withoutTask], edited: [] });
+		const daily = await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { pages: [{ items: [], total: 0 }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expectEntries(page, 2, 'both assigned and unassigned time is listed');
+		const lead = feedRegion(page).locator('p').first();
+		const taskShare = copy(richOf(M.LEAD_SHARE), { percent: '40%', entries: 1, members: 1 });
+		const noShare = railRegion(page).getByText(M.SHARE_NO_TASK_SPLIT, { exact: true });
+		const choose = async (name: string) => {
+			await filterButton(page).click();
+			await page
+				.getByRole('menuitem')
+				.filter({ has: page.getByText(C.TASKS, { exact: true }) })
+				.click();
+			await page.getByRole('menuitemcheckbox', { name, exact: true }).click();
+			await closeFilterMenu(page);
+		};
+		await choose(fixture.names.task);
+		await expectEntries(page, 1, 'only the two hours of assigned work remain');
+		await expect.poll(() => textOf(lead)).toBe(taskShare);
+		const picked = daily.find((call) => call.params['taskIds[0]'] === fixture.ids.task);
+		expect(picked).toMatchObject({
+			method: 'GET',
+			path: DAILY_PATH,
+			params: { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+		});
+		await choose(SHEET.NO_TASK);
+		await expectEntries(page, 2, 'adding No task restores the time for the unassigned teammate');
+		await expect(noShare).toBeVisible();
+		await expect(lead).not.toContainText('%');
+		const rail = await railFiguresOf(page);
+		expect(rail.dt.slice(0, 2)).toEqual([M.LEGEND_MANUAL, M.LEGEND_TRACKED]);
+		expect(rail.dd.slice(0, 2)).toEqual([durationOf(10800), '–']);
+		await filterChip(page, SHEET.NO_TASK).click();
+		await expectEntries(page, 1, 'removing No task restores the assigned entry alone');
+		await expect.poll(() => textOf(lead)).toBe(taskShare);
+		await expect(noShare).toHaveCount(0);
+		await expect(filterChip(page, fixture.names.task)).toBeVisible();
+		const trackedTaskIds = daily.flatMap((call) =>
+			Object.entries(call.params)
+				.filter(([key]) => key.startsWith('taskIds['))
+				.map(([, id]) => id)
+		);
+		expect([...new Set(trackedTaskIds)]).toEqual([fixture.ids.task]);
+	});
+
+	test('filtering corrections by the day they were edited separates entries worked on the same day', async ({
+		page,
+		fixture
+	}) => {
+		const corrected = (id: string, title: string, hour: number, editDay: Date) => ({
+			...editedLogs(fixture)[0],
+			id,
+			taskId: id + '-task',
+			task: { id: id + '-task', title },
+			startedAt: isoOf(at(-4, hour)),
+			stoppedAt: isoOf(at(-4, hour + 1)),
+			duration: 3600,
+			editedAt: isoOf(editDay)
+		});
+		const laterDay = at(-1, 12);
+		const first = corrected('first-correction', 'Review invoices', 9, at(-2, 12));
+		const second = corrected('second-correction', 'Prepare the agenda', 11, laterDay);
+		const added = {
+			...addedLogs(fixture)[0],
+			id: 'added-only',
+			taskId: 'added-task',
+			task: { id: 'added-task', title: 'Schedule calls' },
+			startedAt: isoOf(at(-4, 8)),
+			stoppedAt: isoOf(at(-4, 9)),
+			duration: 3600,
+			editedAt: null
+		};
+		const requests = await serveChangedLogs(page, { added: [added], edited: [first, second] });
+		await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { pages: [{ items: [], total: 0 }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await openPreset(page, C.FILTER_LAST_7_DAYS);
+		await expectEntries(page, 3, 'the two corrections and original manual entry are visible');
+		const entry = (title: string) => feedEntries(page).filter({ hasText: title });
+		for (const log of [added, first, second]) await expect(entry(log.task.title)).toBeVisible();
+		const label = formatWith({
+			weekday: 'short',
+			month: 'short',
+			day: 'numeric',
+			...(laterDay.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {})
+		}).format(laterDay);
+		await filterButton(page).click();
+		await page
+			.getByRole('menuitem')
+			.filter({ has: page.getByText(M.COLUMN_EDITED_AT, { exact: true }) })
+			.click();
+		await page.getByRole('menuitemcheckbox', { name: label, exact: true }).click();
+		await closeFilterMenu(page);
+		await expectEntries(page, 1, 'one correction was made on this day');
+		await expect(entry(second.task.title)).toBeVisible();
+		await expect(entry(first.task.title)).toHaveCount(0);
+		await expect(entry(added.task.title)).toHaveCount(0);
+		await filterChip(page, label).click();
+		await expectEntries(page, 3, 'clearing the edit date restores all three entries');
+		for (const log of [added, first, second]) await expect(entry(log.task.title)).toBeVisible();
+		expect(requests).toContainEqual(
+			expect.objectContaining({
+				method: 'GET',
+				path: LOGS_PATH,
+				params: expect.objectContaining({
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA,
+					isEdited: 'true'
+				})
+			})
+		);
+	});
+
+	test('removing a named task filter in the previous week reveals that week’s time correction', async ({
+		page,
+		fixture
+	}) => {
+		const week = weekPeriod();
+		const previous = { from: shiftDay(week.from, -7), to: shiftDay(week.to, -7) };
+		const current = addedLogs(fixture)[0];
+		const currentDate = shiftDay(week.from, 0);
+		currentDate.setHours(9);
+		const previousDate = shiftDay(currentDate, -7);
+		const lastTask = { id: '54426900-0000-4000-8000-000000000312', title: 'Review last week’s invoices' };
+		const logAt = (start: Date) => ({
+			startedAt: isoOf(start),
+			stoppedAt: isoOf(new Date(start.getTime() + 7_200_000))
+		});
+		const thisLog = { ...current, ...logAt(currentDate) };
+		const lastLog = {
+			...current,
+			...logAt(previousDate),
+			id: 'previous-manual-entry',
+			taskId: lastTask.id,
+			task: lastTask
+		};
+		await serveChangedLogs(page, {
+			addedForPeriod: ({ startDate, endDate }) => {
+				if (startDate === isoOf(previous.from) && endDate === isoOf(previous.to)) return [lastLog];
+				if (startDate === isoOf(week.from) && endDate === isoOf(week.to)) return [thisLog];
+				return [];
+			}
+		});
+		const daily = await serveDailyReport(page, []);
+		await serveHistory(page, { pages: [{ items: [], total: 0 }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const pickedName = fixture.names.task;
+		const entry = (title: string) => feedEntries(page).filter({ hasText: title });
+		await expect(entry(pickedName)).toBeVisible();
+		await filterButton(page).click();
+		const tasksCategory = page.getByRole('menuitem').filter({ has: page.getByText(C.TASKS, { exact: true }) });
+		await tasksCategory.click();
+		await page.getByRole('menuitemcheckbox', { name: pickedName, exact: true }).click();
+		await closeFilterMenu(page);
+		const remove = filterChip(page, pickedName);
+		await expect(remove).toBeVisible();
+		const previousRead = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				request.method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === LOGS_PATH &&
+				url.searchParams.get('startDate') === isoOf(previous.from) &&
+				url.searchParams.get('endDate') === isoOf(previous.to) &&
+				url.searchParams.get('logType[0]') === 'MANUAL'
+			);
+		});
+		await periodGroup(page).getByRole('button', { name: PERIOD.PREVIOUS, exact: true }).click();
+		const response = await (await previousRead).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([lastLog]);
+		await expect(feedRegion(page).getByText(M.NO_MATCH_TITLE, { exact: true })).toBeVisible();
+		await expect(remove.locator('..').getByText(pickedName, { exact: true })).toBeVisible();
+		await expect
+			.poll(() =>
+				daily.some(
+					(call) =>
+						call.params['taskIds[0]'] === fixture.ids.task &&
+						call.params.startDate === isoOf(previous.from) &&
+						call.params.endDate === isoOf(previous.to) &&
+						call.params.tenantId === fixture.ids.tenantA &&
+						call.params.organizationId === fixture.ids.organizationA
+				)
+			)
+			.toBe(true);
+		await remove.click();
+		await expect(remove).toHaveCount(0);
+		await expectEntries(page, 1, 'only the manual entry of the previous week remains');
+		await expect
+			.poll(() =>
+				daily.some(
+					({ params }) =>
+						params.startDate === isoOf(previous.from) &&
+						params.endDate === isoOf(previous.to) &&
+						!Object.keys(params).some((key) => key.startsWith('taskIds['))
+				)
+			)
+			.toBe(true);
+		await expect(entry(lastTask.title)).toBeVisible();
+		await expect(entry(pickedName)).toHaveCount(0);
+	});
+
+	test('filtering time corrections by a task in deletion history keeps its original entry', async ({
+		page,
+		fixture
+	}) => {
+		const name = 'Suite deleted task';
+		const id = 'suite-task-3';
+		const history = historyRows(fixture);
+		await serveChangedLogs(page, { added: addedLogs(fixture), edited: editedLogs(fixture) });
+		await serveDailyReport(page, dailyAnswer(fixture));
+		await serveHistory(page, { raw: { items: history, total: history.length } });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await openPreset(page, C.FILTER_LAST_7_DAYS);
+		await expectEntries(page, 5, 'the last seven days include the removed entry and live corrections');
+		const entries = feedEntries(page);
+		await expect(entries.filter({ hasText: fixture.names.task }).first()).toBeVisible();
+		await filterButton(page).click();
+		await page
+			.getByRole('menuitem')
+			.filter({ has: page.getByText(C.TASKS, { exact: true }) })
+			.click();
+		const period = lastSevenDaysPeriod();
+		const [read] = await Promise.all([
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === DAILY_PATH &&
+					url.searchParams.get('taskIds[0]') === id
+				);
+			}),
+			page.getByRole('menuitemcheckbox', { name, exact: true }).click()
+		]);
+		const url = new URL(read.url());
+		expect(Object.fromEntries(url.searchParams)).toMatchObject({
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			startDate: isoOf(period.from),
+			endDate: isoOf(period.to)
+		});
+		expect([...url.searchParams].filter(([key]) => key.startsWith('taskIds'))).toEqual([['taskIds[0]', id]]);
+		expect((await read.response())?.status()).toBe(200);
+		await closeFilterMenu(page);
+		const chip = filterChip(page, name);
+		await expect(chip).toBeVisible();
+		await expectEntries(page, 1, 'only the correction recorded against the chosen task remains');
+		await expect(entries).toContainText(name);
+		await expect(entries).toContainText(timeRangeOf(at(-2, 9), at(-2, 10, 30)));
+		await expect(entries).toContainText('Logged twice');
+		await expect(entries).toContainText(M.DELETED);
+		expect(await groupHeadersOf(feedGroups(page))).toEqual([
+			dayNameOf(localDay(-2)) + copy(M.ENTRIES_COUNT, { count: 1 }) + '·' + durationOf(0)
+		]);
+		await chip.click();
+		await expectEntries(page, 5, 'clearing the task filter restores the mixed feed');
+		await expect(entries.filter({ hasText: fixture.names.task }).first()).toBeVisible();
+		await expect(entries.filter({ hasText: name })).toBeVisible();
 	});
 });

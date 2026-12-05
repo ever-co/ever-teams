@@ -1145,6 +1145,73 @@ test.describe('lane-a · Settings › Team › General', () => {
 		// the clipboard grant belongs to this test only (`team-visibility-section.tsx:64-71` writes it on Copy)
 		test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
+		test('opening the public team link copied from settings', async ({ page, browser, fixture }) => {
+			const { ids, names } = fixture;
+			const store = newStore(ids, names, {
+				team: {
+					profile_link: fixture.profileLink
+				}
+			});
+
+			const served = await serveStore(page, ids, store);
+
+			await signInAndVisit(page, fixture, PAGE_PATH);
+			await expect(section(page, 'visibility')).toBeVisible({ timeout: 45_000 });
+
+			const expectedTeamUrl = `${APP_ORIGIN}/en/team/${ids.teamA}/${fixture.profileLink}`;
+			const publicApiPath = `/api/public/team/${fixture.profileLink}/${ids.teamA}`;
+			const linkField = page.getByRole('textbox', { name: S.SHARE_LINK_LABEL });
+			await expect(linkField).toHaveValue(expectedTeamUrl, { timeout: 15_000 });
+
+			const mark = served.calls.length;
+
+			const copyButton = section(page, 'visibility').getByRole('button', {
+				name: S.SHARE_LINK_COPY,
+				exact: true
+			});
+			await expect(copyButton).toBeVisible();
+			await copyButton.press('Enter');
+
+			await expect(
+				section(page, 'visibility').getByRole('button', { name: S.SHARE_LINK_COPIED, exact: true })
+			).toBeVisible({ timeout: 15_000 });
+
+			const clipboard = await page.evaluate(() => window.navigator.clipboard.readText());
+			expect(clipboard).toBe(expectedTeamUrl);
+
+			const publicContext = await browser.newContext();
+			try {
+				await publicContext.route('**/*', (route) => {
+					const origin = new URL(route.request().url()).origin;
+					return origin === APP_ORIGIN || origin === MOCK_API_ORIGIN ? route.continue() : route.abort();
+				});
+				const publicPage = await publicContext.newPage();
+				const [teamRead] = await Promise.all([
+					publicPage.waitForResponse((response) => {
+						const url = new URL(response.url());
+						return (
+							response.request().method() === 'GET' &&
+							url.origin === MOCK_API_ORIGIN &&
+							url.pathname === publicApiPath
+						);
+					}),
+					publicPage.goto(clipboard, { waitUntil: 'domcontentloaded' })
+				]);
+				expect(teamRead.status()).toBe(200);
+				await expect(
+					publicPage.getByRole('heading', { name: names.teamA, exact: true, level: 1 })
+				).toBeVisible();
+				await expect(publicPage.getByText('3 members', { exact: true }).first()).toBeVisible();
+				const cards = publicPage
+					.locator('div[class*="overflow-x-auto"] > ul > li')
+					.filter({ hasText: names.task, visible: true });
+				await expect(cards).toHaveCount(3);
+				expect(served.writesSince(mark)).toEqual([]);
+			} finally {
+				await publicContext.close();
+			}
+		});
+
 		test('7 private and back: each body, the link only while public, and Copy puts the printed link on the clipboard', async ({
 			page,
 			fixture,

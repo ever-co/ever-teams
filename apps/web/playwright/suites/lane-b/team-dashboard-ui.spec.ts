@@ -809,6 +809,17 @@ function taskOf(
 
 /* ------------------------------------------------------------------ locators ------------------------------------------------------------------ */
 
+function expectedTeamCsv() {
+	return [
+		`\ufeff${[T.export.DATE, T.table.MEMBER, T.export.PROJECT, T.export.TRACKED_HOURS, T.export.ACTIVITY_PERCENT].join(',')}`,
+		`${dayKey(2)},${SERVED_A.name},${EN.dashboard.NO_TEAM_GROUP},2:00,90`,
+		`${dayKey(2)},${SERVED_B.name},${T.projects.NONE},0:15,30`,
+		`${dayKey(1)},${SERVED_A.name},${PROJECT_ONE.name},0:30,50`,
+		`${dayKey(0)},${SERVED_A.name},${PROJECT_ONE.name},1:00,80`,
+		`${dayKey(0)},${SERVED_B.name},${PROJECT_TWO.name},1:30,40`
+	];
+}
+
 const pagePathOf = (teamId: string) => `/dashboard/team-dashboard/${teamId}`;
 
 const card = (page: Page, title: string) => page.locator(`section[aria-label="${title}"]`);
@@ -1167,6 +1178,68 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		expect((await tableOf(timeByDay)).caption).toBe(T.period.LABEL_MEMBER);
 
 		report('3 time by day', { memberCaption: memberView.caption, projectCaption: projectView.caption, legend });
+	});
+
+	test('switching the time split to clients includes work from an archived project', async ({ page, fixture }) => {
+		const client = {
+			id: '82dd206d-1cf3-4f2a-9bba-594fb5337048',
+			name: 'Harbor Design',
+			contactType: 'CLIENT',
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		};
+		const project = {
+			id: '9a84d986-e939-494d-a181-d903aef19e1f',
+			name: 'Completed site redesign',
+			public: true,
+			owner: null,
+			code: null,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			isArchived: true,
+			organizationContactId: client.id,
+			organizationContact: client,
+			teams: [],
+			members: [],
+			tags: []
+		};
+		const daily = dailyReportOf(
+			[{ ...SERVED_ROWS[0], project: { id: project.id, name: project.name }, seconds: 5 * 3600 }],
+			fixture
+		);
+		await serveReport(page, fixture, { daily });
+		const projectsPath = '/api/organization-projects';
+		await answer(page, projectsPath, { items: [], total: 0 });
+		await answer(page, '/api/organization-contact/pagination', { items: [client], total: 1 });
+		const archived = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === projectsPath &&
+			url.searchParams.get('where[isArchived]') === 'true';
+		await page.route(archived, async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: { items: [project], total: 1 } });
+		});
+		await signInAndVisit(page, fixture, pagePathOf(fixture.ids.teamA), {
+			scenario: { extraPermissions: ['ORG_CONTACT_VIEW'] }
+		});
+		const split = card(page, T.projects.TITLE);
+		const projects = ['100%' + project.name + '5h 0m'];
+		await expect.poll(() => cardRows(page, T.projects.TITLE)).toEqual(projects);
+		const read = page.waitForResponse((res) => res.request().method() === 'GET' && archived(new URL(res.url())));
+		await split.getByRole('tab', { name: 'By client', exact: true }).click();
+		const response = await read;
+		expect(response.status()).toBe(200);
+		expect(await response.json()).toMatchObject({
+			items: [{ id: project.id, isArchived: true, organizationContactId: client.id }],
+			total: 1
+		});
+		const params = new URL(response.url()).searchParams;
+		expect(params.get('where[organizationId]')).toBe(fixture.ids.organizationA);
+		expect(params.get('where[tenantId]')).toBe(fixture.ids.tenantA);
+		await expect.poll(() => cardRows(page, T.projects.TITLE)).toEqual(['100%' + client.name + '5h 0m']);
+		await expect(split).toContainText(EN.common.TOTAL + '5h 0m');
+		await split.getByRole('tab', { name: 'By project', exact: true }).click();
+		await expect.poll(() => cardRows(page, T.projects.TITLE)).toEqual(projects);
 	});
 
 	test('4 · Where the time went: the four groups, their whole-number shares and the total', async ({
@@ -1665,6 +1738,60 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		});
 	});
 
+	test('the team dashboard CSV follows the selected teammate and restores all rows after clearing', async ({
+		page,
+		fixture
+	}) => {
+		const clock = clockOf();
+		await serveReport(page, fixture);
+		const reads = recordReads(page, [DAILY]);
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === DAILY,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const ids = Array.from(new URL(route.request().url()).searchParams)
+					.filter(([key]) => /^employeeIds\[\d+\]$/.test(key))
+					.map(([, value]) => value);
+				if (!ids.length) return route.fallback();
+				const rows = SERVED_ROWS.filter((row) => ids.includes(fixture.ids[row.member]));
+				return route.fulfill({ headers: CORS_HEADERS, json: dailyReportOf(rows, fixture) });
+			}
+		);
+		await signInAndVisit(page, fixture, pagePathOf(fixture.ids.teamA));
+		const figure = card(page, T.figures.THIS_PERIOD);
+		await expect(figure).toContainText('5h 15m');
+		await filterTrigger(page).click();
+		await page.getByRole('menuitem', { name: EN.common.MEMBERS, exact: true }).first().hover();
+		await page.getByRole('menuitemcheckbox', { name: fixture.names.teammate }).first().click();
+		await closeFilterMenu(page);
+		await expect
+			.poll(() =>
+				Object.entries(reads.paramsOf(DAILY).at(-1) ?? {})
+					.filter(([key]) => key.startsWith('employeeIds'))
+					.map(([, id]) => id)
+			)
+			.toEqual([fixture.ids.teammateEmployee]);
+		await expect(figure).toContainText('1h 45m');
+		const downloadLines = async () => {
+			await exportButton(page).click();
+			const [download] = await Promise.all([
+				page.waitForEvent('download'),
+				page.getByRole('menuitem', { name: T.export.CSV, exact: true }).click()
+			]);
+			expect(download.suggestedFilename()).toBe(`team-report-${clock.fromKey}-${clock.todayKey}.csv`);
+			return readFileSync(await download.path(), 'utf8').split(/\r?\n/);
+		};
+		const [header, ...data] = expectedTeamCsv();
+		const teammateLines = data.filter((line) => line.split(',')[1] === SERVED_B.name);
+		expect(teammateLines).toHaveLength(2);
+		expect(await downloadLines()).toEqual([header, ...teammateLines]);
+		await page.keyboard.press('Escape');
+		await page.getByRole('button', { name: EN.common.CLEAR_FILTERS, exact: true }).first().click();
+		await expect.poll(() => chipsOf(page)).toEqual([]);
+		await expect(figure).toContainText('5h 15m');
+		expect(await downloadLines()).toEqual([header, ...data]);
+	});
+
 	test('13 · export: the CSV name, its header and its rows, and the PDF name', async ({ page, fixture }) => {
 		test.setTimeout(120_000);
 		const clock = clockOf();
@@ -1681,17 +1808,7 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		expect(csv.suggestedFilename()).toBe(`team-report-${clock.fromKey}-${clock.todayKey}.csv`);
 
 		const lines = readFileSync(await csv.path(), 'utf8').split(/\r?\n/);
-		expect(lines[0]).toBe(
-			`\ufeff${[T.export.DATE, T.table.MEMBER, T.export.PROJECT, T.export.TRACKED_HOURS, T.export.ACTIVITY_PERCENT].join(',')}`
-		);
-		expect(lines.length).toBe(6);
-		expect(lines.slice(1)).toEqual([
-			`${dayKey(2)},${SERVED_A.name},${EN.dashboard.NO_TEAM_GROUP},2:00,90`,
-			`${dayKey(2)},${SERVED_B.name},${T.projects.NONE},0:15,30`,
-			`${dayKey(1)},${SERVED_A.name},${PROJECT_ONE.name},0:30,50`,
-			`${dayKey(0)},${SERVED_A.name},${PROJECT_ONE.name},1:00,80`,
-			`${dayKey(0)},${SERVED_B.name},${PROJECT_TWO.name},1:30,40`
-		]);
+		expect(lines).toEqual(expectedTeamCsv());
 
 		await page.keyboard.press('Escape');
 		await exportButton(page).click();
@@ -1926,4 +2043,126 @@ test.describe('Team dashboard UI (lane-b)', () => {
 		const roster = [fixture.ids.employee, fixture.ids.teammateEmployee, fixture.ids.deniedEmployee].sort();
 		await expect.poll(() => previousScope(LOGS, beforeClear)).toEqual({ ...logsPeriod, members: roster });
 	});
+});
+
+test.describe('team dashboard on a phone', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+	test('sorting members by tracked time on a phone opens the chosen teammate’s figures', async ({
+		page,
+		fixture
+	}) => {
+		await serveReport(page, fixture);
+		await signInAndVisit(page, fixture, pagePathOf(fixture.ids.teamA));
+		const card = page.locator('#team-members');
+		const trigger = (column: string) =>
+			card.getByRole('button', { name: msg('dashboard.team.table.SORT_BY', { column }), exact: true });
+		const option = (text: string) =>
+			page.getByRole('menuitem').filter({ has: page.getByText(text, { exact: true }) });
+		const open = (name: string) => msg('dashboard.team.table.OPEN_MEMBER', { name });
+		const { user, teammate, denied } = fixture.names;
+		await expect.poll(() => memberRowNames(page)).toEqual([open(user), open(denied), open(teammate)]);
+		await trigger(EN.common.STATUS).tap();
+		await option(T.figures.THIS_PERIOD).tap();
+		await expect.poll(() => memberRowNames(page)).toEqual([open(user), open(teammate), open(denied)]);
+		await trigger(T.figures.THIS_PERIOD).tap();
+		await option(msg('dashboard.team.roster.ASCENDING')).tap();
+		await expect.poll(() => memberRowNames(page)).toEqual([open(denied), open(teammate), open(user)]);
+		await card.getByRole('button', { name: open(teammate), exact: true }).tap();
+		const sheet = sheetOf(page);
+		await expect(sheet.getByRole('heading', { name: teammate, exact: true })).toBeVisible();
+		const period = sheet
+			.getByRole('heading', { level: 3 })
+			.filter({ has: page.getByText(T.figures.THIS_PERIOD, { exact: true }) });
+		await expect(period.getByText('1h 45m', { exact: true })).toBeVisible();
+		await expect(sheet.getByRole('link', { name: EN.common.VIEW_TIMESHEET, exact: true })).toHaveAttribute(
+			'href',
+			'/reports/timesheet/' + fixture.ids.teammateUser + '?name=' + encodeURIComponent(teammate)
+		);
+	});
+});
+
+test('changing the dashboard period ranks in-progress tasks by time worked in that period', async ({
+	page,
+	fixture
+}) => {
+	const { employee, inProgressStatus, teamA } = fixture.ids;
+	const clock = clockOf();
+	const task = (id: string, title: string) => taskOf(fixture, id, title, inProgressStatus, true, [employee]);
+	const design = task(fixture.ids.task, 'Design review');
+	const release = task('71717171-1111-4111-8111-111111111364', 'Release checklist');
+	const waiting = task('71717171-2222-4222-8222-222222222364', 'Awaiting feedback');
+	const tasks = [design, release, waiting];
+	const time = (which: typeof design, day: string, seconds: number): ServedRow => ({
+		day,
+		member: 'employee',
+		project: null,
+		seconds,
+		activity: 70,
+		taskId: which.id,
+		taskTitle: which.title
+	});
+	const current = [time(design, dayKey(0), 7200), time(release, dayKey(0), 3600)];
+	const previous = [time(design, dayKey(8), 900), time(release, dayKey(8), 10800)];
+	await serveReport(page, fixture);
+	await answer(page, TASKS, { items: tasks, total: tasks.length });
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === DAILY,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const params = new URL(route.request().url()).searchParams;
+			const from = Date.parse(params.get('startDate') ?? '');
+			const to = Date.parse(params.get('endDate') ?? '');
+			const rows = [...current, ...previous].filter((row) => {
+				const noon = Date.parse(row.day + 'T12:00:00');
+				return from <= noon && noon <= to;
+			});
+			return route.fulfill({ headers: CORS_HEADERS, json: dailyReportOf(rows, fixture) });
+		}
+	);
+	const read = (start: string, end: string) =>
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			const p = url.searchParams;
+			return (
+				response.request().method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === DAILY &&
+				p.get('tenantId') === fixture.ids.tenantA &&
+				p.get('organizationId') === fixture.ids.organizationA &&
+				p.get('startDate') === start &&
+				p.get('endDate') === end
+			);
+		});
+	const [initial] = await Promise.all([
+		read(clock.dailyFrom, clock.dailyTo),
+		signInAndVisit(page, fixture, pagePathOf(teamA))
+	]);
+	expect(initial.status()).toBe(200);
+	expect(await initial.json()).toEqual(dailyReportOf(current, fixture));
+	const status = card(page, T.cards.TASKS_BY_STATUS);
+	const order = () =>
+		status.locator('a[href^="/task/"]').evaluateAll((links) => links.map((link) => link.getAttribute('href')));
+	const check = async (first: typeof design, firstTime: string, second: typeof design, secondTime: string) => {
+		await expect.poll(order).toEqual(['/task/' + first.id, '/task/' + second.id]);
+		for (const [item, duration] of [
+			[first, firstTime],
+			[second, secondTime]
+		] as const) {
+			const link = status.locator('a[href="/task/' + item.id + '"]');
+			await expect(link).toContainText(item.title);
+			await expect(
+				status.getByRole('listitem').filter({ has: page.locator('a[href="/task/' + item.id + '"]') })
+			).toContainText(duration);
+		}
+	};
+	await check(design, '2h 0m', release, '1h 0m');
+	const [prior] = await Promise.all([
+		read(clock.prev7From, clock.prev7To),
+		periodGroup(page).getByRole('button', { name: EN.dashboard.period.PREVIOUS, exact: true }).click()
+	]);
+	expect(prior.status()).toBe(200);
+	expect(await prior.json()).toEqual(dailyReportOf(previous, fixture));
+	await check(release, '3h 0m', design, '0h 15m');
+	await periodGroup(page).getByRole('button', { name: EN.dashboard.period.NEXT, exact: true }).click();
+	await check(design, '2h 0m', release, '1h 0m');
 });

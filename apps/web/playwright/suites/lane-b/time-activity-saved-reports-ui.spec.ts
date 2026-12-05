@@ -302,12 +302,11 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * MEASURE line. Every place one is checked compares the shown link for containment or prefix and reports a boolean or a
  * length only; `grep -c` of each served token value in this file's run logs is 0. The `#token=` fragment shape is
  * pinned by `core/lib/utils/dashboards/saved-report.test.ts:190-210`, and the public page a token opens is pinned by
- * `suites/lane-a/public-link-pages-ui.spec.ts` — this file never opens one.
+ * `suites/lane-a/public-link-pages-ui.spec.ts` — the owner-to-reader case here follows its clipboard link in a fresh browser context.
  *
  * ## What this file does not cover
  *
- * - The report itself (figures, filters, export) — `suites/lane-a/time-activity-report-ui.spec.ts`; the public page a
- *   share link opens (`/shared-report#token=…`) — `suites/lane-a/public-link-pages-ui.spec.ts`; who may open the report
+ * - The report itself (figures, filters, export) — `suites/lane-a/time-activity-report-ui.spec.ts`; the public report's full rendering matrix — `suites/lane-a/public-link-pages-ui.spec.ts`; who may open the report
  *   page at all — `suites/lane-b/reports-gate-by-role-ui.spec.ts`.
  * - The proxy half (`app/api/saved-reports/**`, `core/services/server/saved-report-proxy.ts`): this lane's browser
  *   never calls it (above), so its 401/403/pass-through rules stay with the api suites.
@@ -1183,6 +1182,89 @@ test('7 deleting: the question, a cancel that sends nothing, a confirm that send
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('turning off a copied report link closes the report on the next visit', async ({ page, browser, fixture }) => {
+	const id = 'client-summary';
+	const name = 'Monthly client summary';
+	const served = await bootServed(page, fixture, { reports: [reportOf(id, name)] });
+	await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+	await openReport(page, name);
+	await openSharePopover(page);
+	const panel = sharePanel(page);
+	await panel.getByRole('button', { name: T.TURN_ON, exact: true }).click();
+	await expect(linkField(page)).toBeVisible();
+	const token = served.tokenOf(id);
+	expect(Boolean(token)).toBe(true);
+	const shown = await linkField(page).inputValue();
+	await panel.getByRole('button', { name: T.COPY, exact: true }).click();
+	await expect
+		.poll(() => page.evaluate(() => navigator.clipboard.readText()).then((text) => text === shown))
+		.toBe(true);
+	const copied = await page.evaluate(() => navigator.clipboard.readText());
+	expect(copied === APP_ORIGIN + '/shared-report#token=' + token).toBe(true);
+
+	const publicPath = '/api/public/saved-reports/' + encodeURIComponent(String(token));
+	const payload = {
+		name,
+		kind: 'TIME_AND_ACTIVITY',
+		grouping: 'project',
+		includeAmounts: false,
+		period: { rule: 'lastMonth', startDate: '2026-10-01', endDate: '2026-10-31', timeZone: 'UTC' },
+		generatedAt: '2026-11-14T10:00:00Z',
+		days: [],
+		totals: { duration: 0 }
+	};
+	const reader = await browser.newContext({ locale: 'en-US' });
+	const responses: number[] = [];
+	try {
+		await reader.route('**/*', async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (url.origin !== APP_ORIGIN && url.origin !== MOCK_API_ORIGIN) return route.abort();
+			if (url.origin !== MOCK_API_ORIGIN || url.pathname !== publicPath) return route.continue();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() !== 'GET') return route.fallback();
+			const active =
+				served.tokenOf(id) === token && served.reports().some((report) => report.id === id && report.isShared);
+			return route.fulfill({
+				status: active ? 200 : 404,
+				headers: CORS_HEADERS,
+				json: active ? payload : { message: 'Link is closed' }
+			});
+		});
+		reader.on('response', (response) => {
+			if (response.request().method() === 'GET' && response.url() === MOCK_API_ORIGIN + publicPath)
+				responses.push(response.status());
+		});
+		const first = await reader.newPage();
+		await first.goto(copied, { waitUntil: 'domcontentloaded' });
+		await expect(first.getByRole('heading', { name, level: 1 })).toBeVisible();
+		await expect(first.getByText('Read only', { exact: true })).toBeVisible();
+		const [withdrawn] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'DELETE' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === served.sharePathOf(id)
+				);
+			}),
+			panel.getByRole('button', { name: T.TURN_OFF, exact: true }).click()
+		]);
+		expect(withdrawn.status()).toBe(204);
+		await expect(panel.getByText(T.LINK_OFF, { exact: true })).toBeVisible();
+		const next = await reader.newPage();
+		await next.goto(copied, { waitUntil: 'domcontentloaded' });
+		await expect(next.getByText('This link no longer works', { exact: true })).toBeVisible();
+		await expect(next.getByRole('heading', { name, level: 1 })).toHaveCount(0);
+		expect(responses).toEqual([200, 404]);
+		const path = served.sharePathOf(id);
+		expect(served.bodiesOf('POST', path)).toEqual([{ expiresAt: null }]);
+		expect(served.countOf('DELETE', path)).toBe(1);
+	} finally {
+		await reader.close();
+	}
+});
+
 test('8 turning a link on: the panel at rest, the POST body, the link shown, the copy control', async ({
 	page,
 	fixture,
@@ -1328,7 +1410,7 @@ test('9 a link already on: what the panel says, a typed end day, the amounts swi
 		tenantId: fixture.ids.tenantA,
 		organizationId: fixture.ids.organizationA
 	});
-	expect(await amountsSwitch(page).getAttribute('aria-checked')).toBe('false');
+	await expect(amountsSwitch(page)).toHaveAttribute('aria-checked', 'false');
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
@@ -1456,6 +1538,67 @@ test('12 the link address is only for the visit: after a reload the panel says i
 	await expect(sharePanel(page).getByRole('button', { name: T.TURN_OFF, exact: true })).toHaveCount(1);
 	await expect(sharePanel(page).getByRole('button', { name: T.REPLACE, exact: true })).toHaveCount(1);
 	expect(served.reports()[0].isShared).toBe(true);
+});
+
+test('renaming a shared report keeps its current link and sharing state', async ({ page, fixture }) => {
+	const reportId = 'rename-shared-link';
+	const originalName = 'Before rename shared';
+	const renamedName = 'After rename shared';
+	const served = await bootServed(page, fixture, {
+		reports: [reportOf(reportId, originalName)]
+	});
+
+	await openReport(page, originalName);
+	await openSharePopover(page);
+	await sharePanel(page).getByRole('button', { name: T.TURN_ON, exact: true }).click();
+	await expect(linkField(page)).toBeVisible();
+
+	const token = served.tokenOf(reportId);
+	const shownUrlBefore = await linkField(page).inputValue();
+	expect(Boolean(token) && shownUrlBefore === `${APP_ORIGIN}/shared-report#token=${token}`).toBe(true);
+	await expect.poll(() => served.countOf('POST', served.sharePathOf(reportId))).toBe(1);
+	await closePopover(page);
+
+	await openMenu(page);
+	await menuItem(page, T.RENAME).click();
+
+	const dialog = page.getByRole('dialog', { name: T.RENAME_TITLE });
+	await expect(dialog).toBeVisible();
+	expect(await nameField(page).inputValue()).toBe(originalName);
+
+	await nameField(page).fill(renamedName);
+	await dialog.getByRole('button', { name: T.RENAME, exact: true }).click();
+
+	await expect.poll(() => served.countOf('PUT', served.reportPathOf(reportId))).toBe(1);
+	expect(served.bodiesOf('PUT', served.reportPathOf(reportId))[0]).toEqual({
+		name: renamedName,
+		tenantId: fixture.ids.tenantA,
+		organizationId: fixture.ids.organizationA
+	});
+
+	await expect(dialog).toHaveCount(0);
+	expect(served.reports().map((r) => r.name)).toEqual([renamedName]);
+
+	await openSharePopover(page);
+	await expect(linkField(page)).toBeVisible();
+
+	expect((await linkField(page).inputValue()) === shownUrlBefore).toBe(true);
+	await closePopover(page);
+
+	await page.reload();
+	await expect(menuButton(page)).toBeVisible();
+
+	await openReport(page, renamedName);
+	await openSharePopover(page);
+
+	await expect(page.getByText(T.LINK_HIDDEN, { exact: true })).toBeVisible();
+
+	await expect(linkField(page)).toHaveCount(0);
+	await expect(sharePanel(page).getByRole('button', { name: T.TURN_OFF, exact: true })).toBeVisible();
+	expect(served.reports()).toEqual([expect.objectContaining({ id: reportId, name: renamedName, isShared: true })]);
+	expect(served.countOf('POST', served.sharePathOf(reportId))).toBe(1);
+	expect(served.countOf('PUT', served.reportPathOf(reportId))).toBe(1);
+	expect(served.countOf('DELETE', served.sharePathOf(reportId))).toBe(0);
 });
 
 test('13 the labels probe: what it sends, and that an answer of 200 or 404 keeps the name form', async ({
@@ -1910,6 +2053,104 @@ test('22 a list answer that is not a list: the same error state, no page error',
 	}
 });
 
+test('switching saved reports discards an unsaved grouping and restores each report’s period', async ({
+	page,
+	fixture
+}) => {
+	const monthly = reportOf('monthly-totals', 'Monthly totals', { periodRule: 'lastMonth', grouping: 'date' });
+	const projects = reportOf('project-fortnight', 'Project fortnight', {
+		periodRule: 'last14Days',
+		grouping: 'project'
+	});
+	const served = await bootServed(page, fixture, { reports: [monthly, projects] });
+	const { DATE, MEMBER, PROJECT } = EN.dashboard.timeActivity.grouping;
+	const expectView = async (id: string, grouping: string, period: string) => {
+		await expect(page).toHaveURL((url) => url.searchParams.get('report') === id);
+		await expect(groupingTab(page, grouping)).toHaveAttribute('aria-selected', 'true');
+		await expect(periodGroup(page)).toContainText(period);
+	};
+
+	await openReport(page, monthly.name);
+	await expectView(monthly.id, DATE, C.LAST_MONTH);
+	await pickGrouping(page, MEMBER);
+	await expect(groupingTab(page, MEMBER)).toHaveAttribute('aria-selected', 'true');
+
+	await openReport(page, projects.name);
+	await expectView(projects.id, PROJECT, C.LAST_TWO_WEEKS);
+	await openReport(page, monthly.name);
+	await expectView(monthly.id, DATE, C.LAST_MONTH);
+	expect(served.shapes().filter((shape) => !shape.startsWith('GET '))).toEqual([]);
+});
+
+test('opening another report during a save keeps that report selected', async ({ page, fixture }) => {
+	const other = reportOf('project-fortnight', 'Project fortnight', { periodRule: 'last14Days', grouping: 'project' });
+	const name = 'Saved monthly totals';
+	const served = await bootServed(page, fixture, { reports: [other] }, APP_REPORTS_PATH + '?period=lastMonth');
+	const { DATE, PROJECT } = EN.dashboard.timeActivity.grouping;
+	const expectOther = async () => {
+		await expect(page).toHaveURL((url) => url.searchParams.get('report') === other.id);
+		await expect(groupingTab(page, PROJECT)).toHaveAttribute('aria-selected', 'true');
+		await expect(periodGroup(page)).toContainText(C.LAST_TWO_WEEKS);
+	};
+	const timeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+	let releaseSave!: () => void;
+	const gate = new Promise<void>((resolve) => {
+		releaseSave = resolve;
+	});
+	let pending = false;
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === REPORTS_ROUTE,
+		async (route) => {
+			if (route.request().method() === 'POST') {
+				pending = true;
+				await gate;
+			}
+			await route.fallback();
+		}
+	);
+	try {
+		await openSavePopover(page);
+		const field = nameField(page);
+		await field.fill(name);
+		await field.press('Enter');
+		await expect.poll(() => pending).toBe(true);
+		await closePopover(page);
+		await openReport(page, other.name);
+		await expectOther();
+	} finally {
+		releaseSave();
+	}
+	await expect(page.getByText(filled('SAVED', { name }), { exact: true }).first()).toBeVisible();
+	await expect
+		.poll(() => {
+			const calls = served.shapes();
+			const post = calls.indexOf(`POST ${REPORTS_ROUTE}`);
+			return post >= 0 && calls.slice(post + 1).some((call) => call.startsWith(`GET ${REPORTS_ROUTE}?`));
+		})
+		.toBe(true);
+	await expectOther();
+	expect(served.bodiesOf('POST', REPORTS_ROUTE)).toEqual([
+		{
+			name,
+			periodRule: 'lastMonth',
+			startDate: null,
+			endDate: null,
+			timeZone,
+			grouping: 'date',
+			filters: { teamIds: [], employeeIds: [], projectIds: [], taskIds: [], clientIds: [], billableOnly: false },
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		}
+	]);
+	const created = served.reports().find((report) => report.name === name);
+	expect(created).toBeDefined();
+	await openReport(page, name);
+	await expect(page).toHaveURL((url) => url.searchParams.get('report') === created?.id);
+	await expect(groupingTab(page, DATE)).toHaveAttribute('aria-selected', 'true');
+	await expect(periodGroup(page)).toContainText(C.LAST_MONTH);
+	expect(served.shapes().filter((shape) => !shape.startsWith('GET '))).toEqual([`POST ${REPORTS_ROUTE}`]);
+});
+
 test('23 reopening a saved report restores the updated Member grouping', async ({ page, fixture }) => {
 	const id = 'monthly-hours';
 	const name = 'Monthly hours';
@@ -1944,4 +2185,116 @@ test('23 reopening a saved report restores the updated Member grouping', async (
 	await expect(periodGroup(page)).toContainText(C.LAST_MONTH);
 	await expect(page).toHaveURL((url) => url.searchParams.get('report') === id);
 	expect(served.shapes().filter((shape) => !shape.startsWith('GET '))).toEqual([`PUT ${path}`]);
+});
+
+test('opening a saved label report restores both a chosen label and unlabeled time', async ({ page, fixture }) => {
+	const labelId = '7f9e8f6c-4c4e-4b9a-8d94-1f1b2c3d4e5f';
+	const labelName = 'Design review';
+	const saved = reportOf('saved-design-time', 'Design and unlabeled time', {
+		periodRule: null,
+		startDate: '2026-11-09',
+		endDate: '2026-11-15',
+		grouping: 'label',
+		filters: {
+			teamIds: [],
+			employeeIds: [],
+			projectIds: [],
+			taskIds: [],
+			clientIds: [],
+			billableOnly: false,
+			tagIds: [labelId],
+			untagged: true
+		}
+	});
+	const matchesDaily = (url: URL) =>
+		url.origin === MOCK_ORIGIN &&
+		url.pathname === '/api/timesheet/time-log/report/daily' &&
+		url.searchParams.get('tagIds[0]') === labelId &&
+		url.searchParams.get('untagged') === 'true';
+	await page.route(matchesDaily, async (route) => {
+		if (route.request().method() !== 'GET') return route.fallback();
+		return route.fulfill({
+			headers: CORS_HEADERS,
+			json: [
+				{
+					date: '2026-11-11',
+					logs: [
+						{
+							project: { id: fixture.ids.project, name: 'Design project', status: 'active' },
+							employeeLogs: [
+								{
+									employee: { id: fixture.ids.employee, fullName: fixture.names.user },
+									sum: 5400,
+									activity: 50,
+									tasks: [
+										{
+											task: { id: fixture.ids.task, title: 'Review concepts' },
+											description: '',
+											duration: 3600,
+											tags: [{ id: labelId, name: labelName }]
+										},
+										{
+											task: { id: '88888888-0000-4000-8000-000000000275', title: 'File notes' },
+											description: '',
+											duration: 1800,
+											tags: []
+										}
+									]
+								}
+							]
+						}
+					]
+				}
+			]
+		});
+	});
+	await bootServed(
+		page,
+		fixture,
+		{ reports: [saved], labelsAnswer: { status: 200 } },
+		APP_REPORTS_PATH + '?period=last14Days'
+	);
+	const bounds = await page.evaluate(() => [
+		new Date(2026, 10, 9).toISOString(),
+		new Date(2026, 10, 15, 23, 59, 59, 999).toISOString()
+	]);
+	const waitDaily = (ready: () => boolean) =>
+		page.waitForRequest(
+			(req) =>
+				ready() &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				matchesDaily(new URL(req.url()))
+		);
+	const verify = async (request: Awaited<ReturnType<typeof waitDaily>>) => {
+		const query = new URL(request.url()).searchParams;
+		expect([query.get('startDate'), query.get('endDate')]).toEqual(bounds);
+		expect(query.get('tenantId')).toBe(fixture.ids.tenantA);
+		expect(query.get('organizationId')).toBe(fixture.ids.organizationA);
+		expect([...query].filter(([key]) => key.startsWith('tagIds'))).toEqual([['tagIds[0]', labelId]]);
+		expect((await request.response())?.ok()).toBe(true);
+		const selection = new URL(page.url()).searchParams;
+		expect(selection.get('report')).toBe(saved.id);
+		expect(selection.get('entryLabels')?.split(',')).toEqual([labelId, 'no-label']);
+		expect(selection.get('groupBy')).toBe('label');
+		await expect(groupingTab(page, EN.timer.labels.LABEL)).toHaveAttribute('aria-selected', 'true');
+		const table = page.getByRole('table', { name: EN.timer.labels.BY_LABEL_TITLE, exact: true });
+		for (const [name, time] of [
+			[labelName, '1h 0m'],
+			[EN.timer.labels.NO_LABEL, '0h 30m']
+		]) {
+			const row = table.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
+			await expect(row.getByRole('cell', { name: time, exact: true })).toBeVisible();
+		}
+	};
+	const chosen = waitDaily(() => true);
+	await openReport(page, saved.name);
+	await verify(await chosen);
+	let reloaded = false;
+	page.on('framenavigated', (frame) => {
+		if (frame === page.mainFrame()) reloaded = true;
+	});
+	const fresh = waitDaily(() => reloaded);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await verify(await fresh);
 });

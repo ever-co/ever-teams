@@ -10,6 +10,8 @@ import {
 	mockReset,
 	overrideRuntimeEnv,
 	signInAndVisit,
+	signInWithFixture,
+	stubNextAuthSession,
 	type BootstrapFixture
 } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
@@ -177,14 +179,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *
  * ## What this file does not cover
  *
- * - **Manual order, and the whole `PUT /task-views/<id>/order` path** (`task-views.service.ts:79-83`, the move queue
- *   and its single rebase after a 409 in `use-task-view-actions.ts:156-295`). Unreachable on this lane, measured:
- *   the views index has no reorder command at all (`use-saved-view-list-commands.ts:33,52,72` are rename, share,
- *   delete); the task list's row menu needs `canReorder` (`core/hooks/tasks/use-team-tasks-view.ts:242`:
- *   `manualOrder !== undefined && settings.ordering === 'manual'`) **and** a group of at least two tasks
- *   (`team-tasks-page.tsx:287,292`), and the mock lists exactly one task for the team
- *   (`mock-gauzy-server.mjs:677-678`). Stubbing `/api/tasks/team` with two tasks did not take over the mock's own
- *   handler (`probe-3.log` Q8), and the served views carry `manualOrder: null`.
+ * - A second version conflict after retrying a concurrent order edit.
  * - **`/team/tasks`' bulk toolbar** (`POST /tasks/bulk-update`, `task-views.service.ts:116-117`) — out of this brief;
  *   only its route is stubbed here so a stray call cannot land on the mock's catch-all.
  * - **The Next.js proxy of these routes** (`app/api/task-views/route.ts`, `app/api/task-views/[id]/route.ts`,
@@ -224,6 +219,7 @@ const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 
 			NEW_TASK: string;
 			SHOW_ALL_TASKS: string;
 			SCOPE_ACTIVE: string;
+			SCOPE_LABEL: string;
 			SCOPE_ALL: string;
 			SCOPE_DONE: string;
 			ACTIVE_EMPTY_TITLE: string;
@@ -388,7 +384,17 @@ async function serveTaskViews(page: Page, initial: ServedScript): Promise<TaskVi
 			const found = store.views.find((view) => view.id === id);
 			if (sub === 'order' && method === 'PUT') {
 				if (initial.orderRefusal) return answerRefusal(initial.orderRefusal);
-				const ordered = { ...found, ...bodyOf(), version: (found?.version ?? 0) + 1 } as ServedView;
+				if (!found) return answer(404, { statusCode: 404, message: 'Not Found' });
+				const { taskIds, expectedVersion } = bodyOf();
+				if (!Array.isArray(taskIds) || !taskIds.every((taskId) => typeof taskId === 'string'))
+					return answer(400, { message: 'Expected a list of task IDs' });
+				if (expectedVersion !== undefined && expectedVersion !== found.version)
+					return answer(409, {
+						code: 'TASK_VIEW_VERSION_CONFLICT',
+						message: 'View version changed',
+						view: found
+					});
+				const ordered = { ...found, manualOrder: [...new Set<string>(taskIds)], version: found.version + 1 };
 				store.views = store.views.map((view) => (view.id === id ? ordered : view));
 				return answer(200, ordered);
 			}
@@ -399,7 +405,15 @@ async function serveTaskViews(page: Page, initial: ServedScript): Promise<TaskVi
 			}
 			if (method === 'PUT') {
 				if (initial.updateRefusal) return answerRefusal(initial.updateRefusal);
-				const saved = { ...found, ...bodyOf(), version: (found?.version ?? 0) + 1 } as ServedView;
+				const { expectedVersion, ...changes } = bodyOf();
+				if (found && expectedVersion !== undefined && expectedVersion !== found.version) {
+					return answer(409, {
+						code: 'TASK_VIEW_VERSION_CONFLICT',
+						message: 'View version changed',
+						view: found
+					});
+				}
+				const saved = { ...found, ...changes, version: (found?.version ?? 0) + 1 } as ServedView;
 				store.views = store.views.map((view) => (view.id === id ? saved : view));
 				return answer(200, saved);
 			}
@@ -484,6 +498,28 @@ const viewOf = (
 	updatedAt: dayIso(-5),
 	...overrides
 });
+
+async function serveTwoTeamTasks(page: Page, fixture: BootstrapFixture) {
+	const otherId = 'c1100000-0000-4000-8000-000000000045';
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === '/api/tasks/team',
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const list = await response.json();
+			const task = list.items.find((item: { id: string }) => item.id === fixture.ids.task);
+			if (!task) throw new Error('The active team task is missing');
+			const other = { ...task, id: otherId, title: 'Fixture review task', number: 2, taskNumber: 'FIA-2' };
+			return route.fulfill({ response, json: { ...list, items: [task, other], total: 2 } });
+		}
+	);
+	const rowIds = () =>
+		page
+			.getByRole('grid')
+			.locator('[data-task-id]')
+			.evaluateAll((rows) => rows.map((row) => row.getAttribute('data-task-id')));
+	return { otherId, rowIds };
+}
 
 const taskOf = (
 	fixture: BootstrapFixture,
@@ -695,7 +731,10 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 	}) => {
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
 		const calls = recordBrowserCalls(page);
-		await signInAndVisit(page, fixture, '/views');
+		// Home also reads the saved views for its sidebar. Enter the index directly to measure this document.
+		await signInWithFixture(page.context(), fixture);
+		await stubNextAuthSession(page);
+		await page.goto(APP_ORIGIN + '/views', { waitUntil: 'domcontentloaded' });
 
 		await expect(heading(page, 1, T.TITLE)).toBeVisible({ timeout: 25_000 });
 		// TASK_BUILT_IN_VIEWS (task-views.ts) → BuiltInViewCard (views-index-parts.tsx:54-75): name + the rule it lists by
@@ -1139,6 +1178,317 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 	});
 
 	// ---------------------------------------------------------------- 8. a view that cannot open here
+
+	test('moving task rows to the top and bottom saves the order only in the current view', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const { otherId, rowIds } = await serveTwoTeamTasks(page, fixture);
+		const original = [fixture.ids.task, otherId];
+		const reversed = [otherId, fixture.ids.task];
+		const personal = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000073', 'My task order', {
+			version: 3,
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, ordering: 'manual' },
+			manualOrder: original
+		});
+		const control = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000074', 'Team review order', {
+			visibility: 'shared',
+			displayOptions: personal.displayOptions,
+			manualOrder: reversed
+		});
+		const initialControl = structuredClone(control);
+		const served = await serveTaskViews(page, { views: [personal, control] });
+		await signInAndVisit(page, fixture, '/views/' + personal.id);
+		const heading = page.getByRole('heading', { name: personal.name, level: 1 });
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(original);
+
+		const detail = VIEWS_ROUTE + '/' + personal.id;
+		const orderPath = detail + '/order';
+		const move = async (label: string, expectedOrder: string[], expectedVersion: number) => {
+			const row = page.getByRole('grid').locator(`[data-task-id="${otherId}"]`);
+			await row.getByText('Fixture review task', { exact: true }).click({ button: 'right' });
+			const [save] = await Promise.all([
+				page.waitForResponse(
+					(response) =>
+						response.request().method() === 'PUT' && response.url() === MOCK_API_ORIGIN + orderPath
+				),
+				page.getByRole('menuitem', { name: label, exact: true }).click()
+			]);
+			expect(save.status()).toBe(200);
+			expect(save.request().postDataJSON()).toEqual({
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA,
+				taskIds: expectedOrder,
+				expectedVersion
+			});
+			const persisted = { id: personal.id, manualOrder: expectedOrder, version: expectedVersion + 1 };
+			expect(await save.json()).toMatchObject(persisted);
+			await expect.poll(rowIds).toEqual(expectedOrder);
+			const [read] = await Promise.all([
+				page.waitForResponse((response) => {
+					const url = new URL(response.url());
+					return (
+						response.request().method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === detail
+					);
+				}),
+				page.reload()
+			]);
+			expect(read.ok()).toBe(true);
+			expect(await read.json()).toMatchObject(persisted);
+			await expect(heading).toBeVisible();
+			await expect.poll(rowIds).toEqual(expectedOrder);
+		};
+		await move('Move to top', reversed, 3);
+		await move('Move to bottom', original, 4);
+		expect(served.calls.filter((call) => call.method !== 'GET').map((call) => [call.method, call.path])).toEqual([
+			['PUT', orderPath],
+			['PUT', orderPath]
+		]);
+		expect(served.items.find((view) => view.id === control.id)).toEqual(initialControl);
+	});
+
+	test('a second row move takes effect while the first save is pending and survives reload', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const { otherId, rowIds } = await serveTwoTeamTasks(page, fixture);
+		const original = [fixture.ids.task, otherId];
+		const reversed = [otherId, fixture.ids.task];
+		const view = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000076', 'My review queue', {
+			version: 3,
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, ordering: 'manual' },
+			manualOrder: original
+		});
+		const served = await serveTaskViews(page, { views: [view] });
+		const detail = served.pathOf(view.id);
+		const orderPath = detail + '/order';
+		const orderUrl = MOCK_API_ORIGIN + orderPath;
+		let releaseFirstSave!: () => void;
+		const pending = new Promise<void>((resolve) => {
+			releaseFirstSave = resolve;
+		});
+		let writes = 0;
+		await page.route(orderUrl, async (route) => {
+			if (route.request().method() === 'PUT') {
+				writes++;
+				if (writes === 1) await pending;
+			}
+			await route.fallback();
+		});
+		await signInAndVisit(page, fixture, '/views/' + view.id);
+		const heading = page.getByRole('heading', { name: view.name, level: 1, exact: true });
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(original);
+
+		const task = page
+			.getByRole('grid')
+			.locator(`[data-task-id="${otherId}"]`)
+			.getByText('Fixture review task', { exact: true });
+		const move = async (label: string) => {
+			await task.click({ button: 'right' });
+			await page.getByRole('menuitem', { name: label, exact: true }).click();
+		};
+		const savedVersion = (expectedVersion: number) =>
+			page.waitForResponse(
+				(response) =>
+					response.url() === orderUrl &&
+					response.request().method() === 'PUT' &&
+					response.request().postDataJSON()?.expectedVersion === expectedVersion
+			);
+		const persisted = { id: view.id, manualOrder: original, version: 5 };
+		try {
+			await move('Move to top');
+			await expect.poll(() => writes).toBe(1);
+			await expect.poll(rowIds).toEqual(reversed);
+			await move('Move to bottom');
+			await expect.poll(rowIds).toEqual(original);
+			expect(writes).toBe(1);
+			const [first, second] = await Promise.all([savedVersion(3), savedVersion(4), releaseFirstSave()]);
+			expect(first.status()).toBe(200);
+			expect(await first.json()).toMatchObject({ id: view.id, manualOrder: reversed, version: 4 });
+			expect(second.status()).toBe(200);
+			expect(await second.json()).toMatchObject(persisted);
+		} finally {
+			releaseFirstSave();
+		}
+
+		const [read] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' && url.origin === MOCK_API_ORIGIN && url.pathname === detail
+				);
+			}),
+			page.reload()
+		]);
+		expect(read.ok()).toBe(true);
+		expect(await read.json()).toMatchObject(persisted);
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(original);
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		expect(
+			served.calls
+				.filter((call) => call.method !== 'GET')
+				.map((call) => [call.method, call.path, JSON.parse(String(call.body))])
+		).toEqual([
+			['PUT', orderPath, { ...scope, expectedVersion: 3, taskIds: reversed }],
+			['PUT', orderPath, { ...scope, expectedVersion: 4, taskIds: original }]
+		]);
+	});
+
+	test('a task move preserves a concurrent edit to the shared view order', async ({ page, fixture }) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const { otherId, rowIds } = await serveTwoTeamTasks(page, fixture);
+		const original = [fixture.ids.task, otherId];
+		const moved = [otherId, fixture.ids.task];
+		const unlistedId = 'c1100000-0000-4000-8000-000000000046';
+		const concurrentOrder = [unlistedId, ...original];
+		const mergedOrder = [unlistedId, ...moved];
+		const view = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000075', 'Shared triage order', {
+			visibility: 'shared',
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, ordering: 'manual' },
+			manualOrder: original,
+			version: 3
+		});
+		const served = await serveTaskViews(page, { views: [view] });
+		const detailPath = served.pathOf(view.id);
+		const orderPath = detailPath + '/order';
+		// Another member's save reaches the store just before it handles this browser's first move.
+		await page.route(MOCK_API_ORIGIN + orderPath, async (route) => {
+			if (route.request().method() === 'PUT' && view.version === 3) {
+				view.manualOrder = concurrentOrder;
+				view.version = 4;
+			}
+			await route.fallback();
+		});
+		await signInAndVisit(page, fixture, '/views/' + view.id);
+		const heading = page.getByRole('heading', { level: 1, name: view.name, exact: true });
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(original);
+
+		const row = page.getByRole('grid').locator(`[data-task-id="${otherId}"]`);
+		await row.getByText('Fixture review task', { exact: true }).click({ button: 'right' });
+		const orderResponse = (status: number) =>
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'PUT' &&
+					response.url() === MOCK_API_ORIGIN + orderPath &&
+					response.status() === status
+			);
+		const [conflict, saved] = await Promise.all([
+			orderResponse(409),
+			orderResponse(200),
+			page.getByRole('menuitem', { name: 'Move to top', exact: true }).click()
+		]);
+		expect(await conflict.json()).toMatchObject({
+			code: 'TASK_VIEW_VERSION_CONFLICT',
+			view: { id: view.id, manualOrder: concurrentOrder, version: 4 }
+		});
+		const persisted = { id: view.id, manualOrder: mergedOrder, version: 5 };
+		expect(await saved.json()).toMatchObject(persisted);
+		await expect.poll(rowIds).toEqual(moved);
+
+		const [read] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === detailPath
+				);
+			}),
+			page.reload()
+		]);
+		expect(read.ok()).toBe(true);
+		expect(await read.json()).toMatchObject(persisted);
+		await expect(heading).toBeVisible();
+		await expect.poll(rowIds).toEqual(moved);
+		const scope = { tenantId: fixture.ids.tenantA, organizationId: fixture.ids.organizationA };
+		expect(
+			served.calls
+				.filter((call) => call.method !== 'GET')
+				.map((call) => ({
+					method: call.method,
+					path: call.path,
+					body: JSON.parse(String(call.body))
+				}))
+		).toEqual([
+			{ method: 'PUT', path: orderPath, body: { ...scope, expectedVersion: 3, taskIds: moved } },
+			{ method: 'PUT', path: orderPath, body: { ...scope, expectedVersion: 4, taskIds: mergedOrder } }
+		]);
+	});
+
+	test('Save as opens a personal copy with the shared view definition and manual task order', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const { otherId, rowIds } = await serveTwoTeamTasks(page, fixture);
+		const source = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000054', 'Shared triage', {
+			visibility: 'shared',
+			version: 3,
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, ordering: 'manual' },
+			filterOptions: { status: [fixture.ids.todoStatus] },
+			queryParams: { scope: 'active', search: 'Fixture' },
+			manualOrder: [otherId, fixture.ids.task]
+		});
+		const original = structuredClone(source);
+		const served = await serveTaskViews(page, { views: [source] });
+		await signInAndVisit(page, fixture, '/views/' + source.id);
+		await expect(page.getByRole('heading', { name: source.name, level: 1 })).toBeVisible();
+		await expect.poll(rowIds).toEqual(original.manualOrder);
+		await page.getByRole('button', { name: T.ACTIONS, exact: true }).click();
+		await page.getByRole('menuitem', { name: T.SAVE_AS, exact: true }).click();
+		const dialog = page.getByRole('dialog');
+		const copyName = 'My triage sequence';
+		await dialog.getByRole('tab', { name: T.PERSONAL, exact: true }).click();
+		await dialog.getByRole('textbox').fill(copyName);
+		await dialog.getByRole('button', { name: T.CREATE, exact: true }).click();
+		await expect(page.getByRole('heading', { name: copyName, level: 1 })).toBeVisible();
+		const copyId = new URL(page.url()).pathname.split('/').pop();
+		expect(copyId).toBeTruthy();
+		expect(copyId).not.toBe(source.id);
+		const expected = {
+			name: copyName,
+			visibility: 'personal',
+			tenantId: original.tenantId,
+			organizationId: original.organizationId,
+			organizationTeamId: original.organizationTeamId,
+			displayOptions: original.displayOptions,
+			filterOptions: original.filterOptions,
+			queryParams: original.queryParams,
+			manualOrder: original.manualOrder
+		};
+		const writes = () =>
+			served.calls
+				.filter((c) => c.method !== 'GET')
+				.map((c) => ({ method: c.method, path: c.path, body: JSON.parse(String(c.body)) }));
+		expect(writes()).toEqual([{ method: 'POST', path: VIEWS_ROUTE, body: expected }]);
+
+		const [read] = await Promise.all([
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return (
+					response.request().method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === VIEWS_ROUTE + '/' + copyId
+				);
+			}),
+			page.reload()
+		]);
+		expect(read.ok()).toBe(true);
+		expect(await read.json()).toMatchObject({ ...expected, id: copyId, version: 1 });
+		await expect(page).toHaveURL(APP_ORIGIN + '/views/' + copyId);
+		await expect(page.getByRole('heading', { name: copyName, level: 1 })).toBeVisible();
+		await expect.poll(rowIds).toEqual(original.manualOrder);
+		expect(served.items.find((view) => view.id === source.id)).toEqual(original);
+		expect(writes()).toHaveLength(1);
+	});
 
 	test('8 · a view the member cannot open: an id answered 404, and a view of a team the member is not in', async ({
 		page,
@@ -1772,6 +2122,104 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 		).toEqual([]);
 	});
 
+	test('reloading a shared view conflict keeps the other member’s board on the next save', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const id = 'bbbb0000-0000-4000-8000-0000000000e6';
+		const view = viewOf(fixture, id, 'Daily tasks', { visibility: 'shared', version: 3 });
+		const served = await serveTaskViews(page, { views: [view] });
+		const detail = served.pathOf(id);
+		const endpoint = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === detail;
+		const scope = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+		await signInAndVisit(page, fixture, '/views/' + id);
+		const layout = page.getByRole('tablist', { name: EN.pages.teamTasks.LAYOUT, exact: true });
+		const list = layout.getByRole('tab', { name: LAYOUT_LIST, exact: true });
+		const board = layout.getByRole('tab', { name: EN.common.KANBAN, exact: true });
+		const all = page
+			.getByRole('tablist', { name: EN.pages.teamTasks.SCOPE_LABEL, exact: true })
+			.getByRole('tab', { name: EN.pages.teamTasks.SCOPE_ALL });
+		const dirty = sentence(page, T.UNSAVED);
+		const save = page.getByRole('button', { name: T.SAVE, exact: true });
+		await expect(list).toHaveAttribute('aria-selected', 'true');
+		await all.click();
+		await expect(dirty).toBeVisible();
+		const remote = {
+			...view,
+			name: 'Team board',
+			version: 4,
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, layout: 'board' }
+		};
+		served.items[0] = remote;
+		const saveFromPage = () =>
+			Promise.all([
+				page.waitForResponse((res) => res.request().method() === 'PUT' && endpoint(new URL(res.url()))),
+				save.click()
+			]);
+		const [conflict] = await saveFromPage();
+		expect(conflict.status()).toBe(409);
+		expect(await conflict.json()).toMatchObject({ code: 'TASK_VIEW_VERSION_CONFLICT', view: remote });
+		const reload = appToasts(page)
+			.filter({ hasText: T.CONFLICT })
+			.getByRole('button', { name: T.RELOAD, exact: true });
+		await expect(reload).toBeVisible();
+		await expect(list).toHaveAttribute('aria-selected', 'true');
+		await expect(all).toHaveAttribute('aria-selected', 'true');
+		await reload.click();
+		await expect(page.getByRole('heading', { name: remote.name, level: 1, exact: true })).toBeVisible();
+		await expect(board).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByRole('article', { name: 'Fixture active task', exact: true })).toBeVisible();
+		await expect(all).toHaveAttribute('aria-selected', 'false');
+		await expect(dirty).toHaveCount(0);
+		await expect(save).toHaveCount(0);
+		await all.click();
+		const [saved] = await saveFromPage();
+		const queryParams = { scope: 'all', search: '' };
+		const versionFive = { id, name: remote.name, version: 5, displayOptions: remote.displayOptions, queryParams };
+		expect(saved.status()).toBe(200);
+		expect(await saved.json()).toMatchObject(versionFive);
+		await expect(dirty).toHaveCount(0);
+		const fresh = page
+			.waitForEvent('framenavigated', (f) => f === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						endpoint(url) &&
+						url.searchParams.get('where[organizationId]') === scope.organizationId &&
+						url.searchParams.get('where[tenantId]') === scope.tenantId
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.ok()).toBe(true);
+		expect(await response!.json()).toMatchObject(versionFive);
+		await expect(board).toHaveAttribute('aria-selected', 'true');
+		await expect(all).toHaveAttribute('aria-selected', 'true');
+		await expect(dirty).toHaveCount(0);
+		const definition = { ...scope, filterOptions: {}, queryParams };
+		expect(
+			served.calls
+				.filter((call) => call.method !== 'GET')
+				.map((call) => ({ method: call.method, path: call.path, body: JSON.parse(call.body!) }))
+		).toEqual([
+			{
+				method: 'PUT',
+				path: detail,
+				body: { ...definition, displayOptions: DEFAULT_DISPLAY_OPTIONS, expectedVersion: 3 }
+			},
+			{
+				method: 'PUT',
+				path: detail,
+				body: { ...definition, displayOptions: remote.displayOptions, expectedVersion: 4 }
+			}
+		]);
+	});
+
 	test('17 · reopening a saved Kanban view discards an unsaved switch to List', async ({ page, fixture, shield }) => {
 		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
 		const id = 'bbbb0000-0000-4000-8000-0000000000e4';
@@ -1820,5 +2268,65 @@ test.describe('lane-c · the views index and a view page: what they show and wha
 			['PUT', detailPath]
 		]);
 		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('choosing the second of two identically named views in Command opens its saved board', async ({
+		page,
+		fixture
+	}) => {
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		const name = 'Field inspections';
+		const list = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000291', name);
+		const board = viewOf(fixture, 'bbbb0000-0000-4000-8000-000000000292', name, {
+			displayOptions: { ...DEFAULT_DISPLAY_OPTIONS, layout: 'board' }
+		});
+		const served = await serveTaskViews(page, { views: [list, board] });
+		await signInAndVisit(page, fixture, '/views');
+		await expect(savedRows(page)).toHaveCount(2);
+		await page.getByRole('button', { name: 'Command', exact: true }).click();
+		const search = page.getByPlaceholder('Type a command or search');
+		await search.fill(name);
+		const choices = page
+			.getByRole('group', { name: 'Go to', exact: true })
+			.getByRole('option')
+			.filter({ hasText: name });
+		await expect(choices).toHaveCount(2);
+		// Start at the first matching result, then use the keyboard to choose its same-named neighbor.
+		await choices.nth(0).hover();
+		await expect(choices.nth(0)).toHaveAttribute('aria-selected', 'true');
+		await page.keyboard.press('ArrowDown');
+		await expect(choices.nth(1)).toHaveAttribute('aria-selected', 'true');
+		const [detail] = await Promise.all([
+			page.waitForResponse(
+				(resp) =>
+					resp.request().method() === 'GET' &&
+					resp.url().split('?')[0] === MOCK_API_ORIGIN + served.pathOf(board.id)
+			),
+			page.keyboard.press('Enter')
+		]);
+		expect(detail.status()).toBe(200);
+		expect(decodeURIComponent(new URL(detail.url()).search)).toBe(detailSearch(fixture));
+		expect(await detail.json()).toMatchObject({ id: board.id, name, displayOptions: { layout: 'board' } });
+		await expect(search).toBeHidden();
+		await expect(page).toHaveURL((url) => url.pathname === '/views/' + board.id);
+		await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+		await expect(page.getByRole('tab', { name: EN.common.KANBAN, exact: true })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await expect(page.getByRole('article', { name: fixture.names.task, exact: true })).toBeVisible();
+		await page.getByRole('button', { name: 'Command', exact: true }).click();
+		await search.fill(name);
+		await expect(choices).toHaveCount(2);
+		await choices.nth(0).hover();
+		await expect(choices.nth(0)).toHaveAttribute('aria-selected', 'true');
+		await page.keyboard.press('Enter');
+		await expect(page).toHaveURL((url) => url.pathname === '/views/' + list.id);
+		await expect(page.getByRole('tab', { name: LAYOUT_LIST, exact: true })).toHaveAttribute(
+			'aria-selected',
+			'true'
+		);
+		await expect(page.getByRole('row').filter({ hasText: fixture.names.task })).toBeVisible();
+		expect(served.calls.filter((call) => call.method !== 'GET')).toEqual([]);
 	});
 });

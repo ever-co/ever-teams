@@ -55,8 +55,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   `user-team-active-task.tsx:37` prints (`--`), in both teams; the rows without a task are word for word
  *   unchanged.
  *
- * Not covered here: the items that leave this page (`Edit task`, `Estimate`, `Add task to favorites`, `See plans`
- * — the menu shape is asserted, their dialogs are another spec's), the 60 s team poll the survey lists (a whole-file
+ * The owner opens See plans below to edit and discard planned hours. The menu shape covers `Edit task`, `Estimate`
+ * and `Add task to favorites`. Other coverage limits include the 60 s team poll the survey lists (a whole-file
  * run never waits that long), and the second `AllTeamsPageSkeleton` at `page-component.tsx:52-54`, which needs
  * `filteredTeams.length === 0` while `userManagedTeams.length >= 2` and so was not reachable to measure.
  */
@@ -1204,6 +1204,115 @@ test('while the team list read is held: the page is the cards skeleton, with no 
 
 	/* Once the list is answered the same page is the team groups it serves. */
 	await expect(page.locator('[data-slot="accordion-item"]')).toHaveCount(teams.length, { timeout: 30_000 });
+});
+
+test('See plans restores invalid hours, normalizes a comma decimal on blur, and cancels without writes', async ({
+	page,
+	fixture,
+	mock
+}) => {
+	const planDate = '2026-03-17';
+	await mock.scenario({ planDate });
+
+	await openAllTeams(page, fixture);
+	await page.clock.setFixedTime(new Date(`${planDate}T12:00:00Z`));
+
+	await openRowMenu(page, TEAM_ALPHA, MANAGER_NAME);
+	await menuItem(page, EN.common.plan.SEE_PLANS).click();
+
+	const editorDialog = page.getByRole('dialog');
+	const plannedTime = editorDialog.getByRole('textbox', { name: 'Planned time', exact: true });
+
+	await expect(editorDialog).toBeVisible();
+	await expect(plannedTime).toHaveValue('8');
+
+	await plannedTime.fill('');
+	await plannedTime.pressSequentially('3h');
+	await plannedTime.press('Tab');
+
+	await expect(page.getByText('Enter the hours as H:MM or as a decimal, like 4.5')).toBeVisible();
+	await expect(plannedTime).toHaveValue('8');
+
+	await plannedTime.fill('');
+	await plannedTime.pressSequentially('2,5');
+	await plannedTime.press('Tab');
+
+	await expect(plannedTime).toHaveValue('2:30');
+
+	await editorDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+	await expect(editorDialog).toBeHidden();
+
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await openRowMenu(page, TEAM_ALPHA, MANAGER_NAME);
+	await menuItem(page, EN.common.plan.SEE_PLANS).click();
+
+	await expect(editorDialog).toBeVisible();
+	await expect(plannedTime).toHaveValue('8');
+
+	const writes = (await mock.requests()).filter(
+		(call) => call.method !== 'GET' && call.method !== 'OPTIONS' && /^\/api\/daily-plan(?:\/|$)/.test(call.path)
+	);
+	expect(writes).toEqual([]);
+});
+
+test('saves revised hours for tomorrow and reads them back after reload', async ({ page, fixture, mock }) => {
+	const planDate = '2026-03-18';
+	await mock.scenario({ planDate });
+
+	const employeeId = fixture.ids.employee;
+	const listPath = '/api/daily-plan/employee/' + employeeId;
+	const seed = await page.request.get(MOCK_ORIGIN + listPath);
+	expect(seed.ok()).toBe(true);
+	const list = (await seed.json()) as { items: Record<string, unknown>[] };
+	let plan = list.items[0];
+	expect(plan).toMatchObject({ id: fixture.ids.plan, employeeId, date: planDate, workTimePlanned: 8 });
+	const itemPath = '/api/daily-plan/' + fixture.ids.plan;
+	const writes: Record<string, unknown>[] = [];
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && [listPath, itemPath].includes(url.pathname),
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			const isItem = new URL(request.url()).pathname === itemPath;
+			if (isItem && request.method() === 'PUT') {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				writes.push(body);
+				plan = { ...plan, ...body };
+				return route.fulfill({ headers: CORS_HEADERS, json: plan });
+			}
+			if (request.method() !== 'GET') return route.fallback();
+			return route.fulfill({ headers: CORS_HEADERS, json: isItem ? plan : { items: [plan], total: 1 } });
+		}
+	);
+	await openAllTeams(page, fixture);
+	await page.clock.setFixedTime(new Date('2026-03-17T12:00:00Z'));
+	const editor = page.getByRole('dialog');
+	const openTomorrow = async () => {
+		await openRowMenu(page, TEAM_ALPHA, MANAGER_NAME);
+		await menuItem(page, EN.common.plan.SEE_PLANS).click();
+		await editor.getByRole('tab', { name: 'Tomorrow', exact: true }).click();
+	};
+	await openTomorrow();
+	const hours = editor.getByRole('textbox', { name: 'Planned time', exact: true });
+	await expect(hours).toHaveValue('8');
+	await hours.fill('3:30');
+	await hours.press('Tab');
+	await editor.getByRole('button', { name: EN.common.plan.EDIT_PLAN, exact: true }).click();
+	await expect
+		.poll(() => writes)
+		.toEqual([
+			{
+				employeeId,
+				workTimePlanned: 3.5,
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA
+			}
+		]);
+	await expect(page.getByText('Plan saved', { exact: true })).toBeVisible();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await openTomorrow();
+	await expect(hours).toHaveValue('3:30');
+	expect(writes).toHaveLength(1);
 });
 
 test('promoting a shared member in Beta leaves their Alpha role unchanged after reload', async ({ page, fixture }) => {

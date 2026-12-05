@@ -979,10 +979,13 @@ const hoverRow = async (page: Page, id: string) => {
 };
 
 /** The menu entries currently open (Base UI opens them in a document-level portal). */
-const openMenuItems = (page: Page) =>
-	page
-		.getByRole('menuitem')
-		.evaluateAll((items) => items.map((item) => (item.textContent ?? '').replace(/\s+/g, ' ').trim()));
+const openMenuItems = async (page: Page) => {
+	const items = page.getByRole('menuitem');
+	await expect(items.first()).toBeVisible();
+	return items.evaluateAll((entries) =>
+		entries.map((entry) => (entry.textContent ?? '').replace(/\s+/g, ' ').trim())
+	);
+};
 const openRadioItems = (page: Page) =>
 	page.getByRole('menuitemradio').evaluateAll((items) =>
 		items.map((item) => ({
@@ -1167,9 +1170,9 @@ test.describe('lane-a chat conversation', () => {
 		await expect(composerOf(page, 'random')).toHaveValue('');
 		await expect(sendButton(page)).toBeDisabled();
 
-		// The reads this one opening sent: five for the page, one page of messages, one page of files — nothing else. They
-		// go out concurrently, so their order is a race (lead runs saw `states` first and fifth): compare them sorted.
-		expect([...openedCalls].sort()).toEqual(
+		// A slow opening can include the five-second timeline poll after the newest served message.
+		const newerPoll = `GET /api/chat/conversations/${ID_RANDOM}/messages?after=${MSG_NEWEST}&limit=50`;
+		expect(openedCalls.filter((call) => call !== newerPoll).sort()).toEqual(
 			[
 				'GET /api/chat/people',
 				'GET /api/chat/conversations',
@@ -1264,6 +1267,147 @@ test.describe('lane-a chat conversation', () => {
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
+	test('undoing bold in a chat draft sends the original message', async ({ page, fixture }) => {
+		const served = await serveChat(page, servedStore(fixture));
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const field = composerOf(page, 'random');
+		const text = 'Check hours today';
+		const word = 'hours';
+		const path = `/api/chat/conversations/${ID_RANDOM}/messages`;
+		const sends = () =>
+			served.calls.filter(
+				(call) => call.method === 'POST' && /^\/api\/chat\/conversations\/[^/]+\/messages$/.test(call.path)
+			);
+		await field.pressSequentially(text);
+		for (let i = 0; i < ' today'.length; i++) await field.press('ArrowLeft');
+		for (let i = 0; i < word.length; i++) await field.press('Shift+ArrowLeft');
+		const selection = () =>
+			field.evaluate((element: HTMLTextAreaElement) =>
+				element.value.slice(element.selectionStart, element.selectionEnd)
+			);
+		expect(await selection()).toBe(word);
+		await field.press('ControlOrMeta+b');
+		await expect(field).toHaveValue('Check **hours** today');
+		await expect.poll(selection).toBe(word);
+		await field.press('ControlOrMeta+z');
+		await expect(field).toHaveValue(text);
+		expect(sends()).toHaveLength(0);
+
+		const [posted] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'POST' && response.url() === MOCK_API_ORIGIN + path
+			),
+			sendButton(page).click()
+		]);
+		expect(posted.status()).toBe(201);
+		const body = posted.request().postDataJSON();
+		expect(body).toEqual({
+			body: text,
+			mentionEmployeeIds: [],
+			nonce: expect.stringMatching(/^[0-9a-f-]{30,40}$/)
+		});
+		const { message } = await posted.json();
+		expect(message).toMatchObject({
+			id: expect.any(String),
+			conversationId: ID_RANDOM,
+			body: text,
+			nonce: body.nonce
+		});
+		const savedRow = rowOf(page, message.id).getByText(text, { exact: true });
+		await expect(savedRow).toBeVisible();
+		await expect(field).toHaveValue('');
+
+		const [read] = await Promise.all([
+			page
+				.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+				.then(() =>
+					page.waitForRequest((request) => {
+						const url = new URL(request.url());
+						return (
+							request.frame() === page.mainFrame() &&
+							request.method() === 'GET' &&
+							url.origin === MOCK_API_ORIGIN &&
+							url.pathname === path &&
+							!url.searchParams.has('after')
+						);
+					})
+				),
+			page.reload({ waitUntil: 'domcontentloaded' })
+		]);
+		const response = await read.response();
+		if (!response?.ok()) throw new Error('The reloaded conversation could not read its messages');
+		expect((await response.json()).messages).toEqual(
+			expect.arrayContaining([expect.objectContaining({ id: message.id, body: text, nonce: body.nonce })])
+		);
+		await expect(savedRow).toBeVisible();
+		await expect(field).toHaveValue('');
+		expect(sends()).toHaveLength(1);
+	});
+
+	test('discarding one failed message lets the other be retried and delivered', async ({ page, fixture, shield }) => {
+		const served = await serveChat(page, { ...servedStore(fixture), refuse: { send: 500 } });
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		const field = composerOf(page, 'random');
+		const pending = chatPane(page).locator('[data-message-id^="pending:"]');
+		const firstText = 'Discard these meeting notes';
+		const secondText = 'Keep this project update';
+		const first = pending.filter({ hasText: firstText });
+		const second = pending.filter({ hasText: secondText });
+		const failedToast = page.locator('[data-sonner-toast]').filter({ hasText: T.SEND_FAILED });
+		const dismissFailure = async () => {
+			await failedToast.getByRole('button', { name: 'Close toast', exact: true }).click();
+			await expect(failedToast).toHaveCount(0);
+		};
+
+		await field.fill(firstText);
+		await sendButton(page).click();
+		const discard = first.getByRole('button', { name: T.DISCARD, exact: true });
+		await expect(discard).toBeVisible();
+		await dismissFailure();
+		await field.fill(secondText);
+		await sendButton(page).click();
+		await expect(second.getByRole('button', { name: T.RETRY, exact: true })).toBeVisible();
+		await expect(pending).toHaveCount(2);
+		await dismissFailure();
+
+		await discard.click();
+		await expect(first).toHaveCount(0);
+		await expect(pending).toHaveCount(1);
+		await expect(second).toContainText(T.SEND_FAILED);
+		await expect(second.getByRole('button', { name: T.DISCARD, exact: true })).toBeEnabled();
+		served.script.refuse = {};
+		await second.getByRole('button', { name: T.RETRY, exact: true }).click();
+		const delivered = rowOf(page, 'srv-1');
+		await expect(delivered).toContainText(secondText);
+		await expect(pending).toHaveCount(0);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(delivered).toContainText(secondText);
+		await expect(rowOf(page, MSG_NEWEST)).toContainText('the newest one');
+		await expect(chatPane(page).getByText(firstText, { exact: true })).toHaveCount(0);
+		await expect(pending).toHaveCount(0);
+
+		const writes = served.calls.filter(
+			(call) => call.path.includes('/messages') && !['GET', 'OPTIONS'].includes(call.method)
+		);
+		const path = `/api/chat/conversations/${ID_RANDOM}/messages`;
+		const sends = writes.map((call) => ({
+			method: call.method,
+			path: call.path,
+			body: JSON.parse(String(call.body))
+		}));
+		expect(sends).toMatchObject([
+			{ method: 'POST', path, body: { body: firstText } },
+			{ method: 'POST', path, body: { body: secondText } },
+			{ method: 'POST', path, body: { body: secondText } }
+		]);
+		expect(sends[1].body.nonce).toEqual(expect.any(String));
+		expect(sends[2].body.nonce).toBe(sends[1].body.nonce);
+		expect(sends[0].body.nonce).not.toBe(sends[1].body.nonce);
+		expect(
+			consoleFindings(shield, [armedRefusal(`HTTP Error: POST /chat/conversations/${ID_RANDOM}/messages 500`)])
+		).toEqual([]);
+	});
+
 	test('a refused send: the row it leaves behind, and what Retry sends again', async ({ page, fixture, shield }) => {
 		const served = await serveChat(page, { ...servedStore(fixture), refuse: { send: 500 } });
 		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
@@ -1318,6 +1462,105 @@ test.describe('lane-a chat conversation', () => {
 		expect(
 			consoleFindings(shield, [armedRefusal(`HTTP Error: POST /chat/conversations/${ID_RANDOM}/messages 500`)])
 		).toEqual([]);
+	});
+
+	test('removing a chat caption keeps its attachment on the edited message after reload', async ({
+		page,
+		fixture
+	}) => {
+		const file = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+		const caption = 'Please read the attached meeting notes';
+		const name = 'Meeting notes.pdf';
+
+		const store = servedStore(fixture);
+		const seed = store.messages.find((message) => message.id === MSG_MINE);
+		if (!seed) throw new Error('Missing fixture message');
+		seed.body = caption;
+		seed.attachmentIds = [file];
+		seed.attachmentNames = name;
+		seed.editedAt = null;
+
+		const served = await serveChat(page, store);
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+
+		const row = rowOf(page, MSG_MINE);
+		await expect(row).toBeVisible();
+		await expect(row.getByText(caption, { exact: true })).toBeVisible();
+		await expect(row.getByText(name)).toBeVisible();
+
+		await hoverRow(page, MSG_MINE);
+		await row.getByRole('button', { name: T.MORE }).click();
+		await page.getByRole('menuitem', { name: T.EDIT }).click();
+
+		const editField = chatPane(page).getByRole('textbox', { name: T.EDIT });
+		const save = chatPane(page).getByRole('button', { name: T.SAVE });
+		await expect(editField).toHaveValue(caption);
+		await expect(save).toBeEnabled();
+
+		await editField.fill('');
+		await expect(editField).toHaveValue('');
+		await expect(save).toBeEnabled();
+
+		const indexEdit = served.calls.length;
+		const patchPath = '/api/chat/messages/' + MSG_MINE;
+		const [changed] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'PATCH' &&
+					response.url().split('?')[0] === MOCK_API_ORIGIN + patchPath
+			),
+			editField.press('Enter')
+		]);
+		expect(changed.ok()).toBe(true);
+		expect(changed.request().postDataJSON()).toEqual({
+			body: '',
+			mentionEmployeeIds: [],
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		const savedFields = {
+			id: MSG_MINE,
+			body: '',
+			attachmentIds: [file],
+			attachmentNames: name,
+			editedAt: expect.any(String)
+		};
+		expect((await changed.json()).message).toMatchObject(savedFields);
+		await expect(row.getByText(name)).toBeVisible();
+		await expect(row.getByText(caption, { exact: true })).toHaveCount(0);
+
+		const path = '/api/chat/conversations/' + ID_RANDOM + '/messages';
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === path &&
+						!url.searchParams.has('after')
+					);
+				})
+			);
+		const [read] = await Promise.all([fresh, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const response = await read.response();
+		expect(response?.ok()).toBe(true);
+		expect((await response!.json()).messages).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining(savedFields),
+				expect.objectContaining({ id: MSG_OLD, body: 'first message here', editedAt: null })
+			])
+		);
+		await expect(row.getByText(name, { exact: true })).toBeVisible();
+		await expect(row.getByText(caption, { exact: true })).toHaveCount(0);
+		expect(
+			served
+				.callsFrom(indexEdit)
+				.filter((call) => call.path === patchPath && call.method !== 'GET')
+				.map((call) => call.method)
+		).toEqual(['PATCH']);
 	});
 
 	test('editing my own message: the control, the PATCH, the row after', async ({ page, fixture, shield }) => {
@@ -1445,13 +1688,13 @@ test.describe('lane-a chat conversation', () => {
 			.click();
 		await expect.poll(() => served.writesFrom(indexAdd).length, { timeout: 15_000 }).toBeGreaterThan(0);
 		const addCall = served.writesFrom(indexAdd)[0];
+		await expect(chipOf(page, MSG_OLD)).toHaveAttribute('aria-pressed', 'true');
 		const withMine = await rowSnapshot(page, MSG_OLD);
 		report('after adding', { addCall, withMine });
 		expect(addCall).toBe(`POST /api/chat/messages/${MSG_OLD}/reactions/${encodeURIComponent('👍')} {}`);
 		// The chip is the emoji and its count with no space between them (`message-item.tsx:256-270`).
 		expect(withMine.text).toContain('👍1');
 		expect(withMine.buttons.find((button) => button.name === '👍1')?.pressed).toBe('true');
-		await expect(chipOf(page, MSG_OLD)).toHaveAttribute('aria-pressed', 'true');
 
 		// The same chip takes the reaction back: a `DELETE` of the same address (`chat.service.ts:288-295`).
 		await hoverRow(page, MSG_OLD);
@@ -1459,6 +1702,7 @@ test.describe('lane-a chat conversation', () => {
 		await chipOf(page, MSG_OLD).click();
 		await expect.poll(() => served.writesFrom(indexRemove).length, { timeout: 15_000 }).toBeGreaterThan(0);
 		const removeCall = served.writesFrom(indexRemove)[0];
+		await expect(chipOf(page, MSG_OLD)).toHaveCount(0);
 		const backAgain = await rowSnapshot(page, MSG_OLD);
 		report('after removing', { removeCall, backAgain });
 		expect(removeCall).toBe(`DELETE /api/chat/messages/${MSG_OLD}/reactions/${encodeURIComponent('👍')}`);
@@ -1473,6 +1717,7 @@ test.describe('lane-a chat conversation', () => {
 			.getByRole('button', { name: T.REACT_WITH.replace('{emoji}', '✅') })
 			.click();
 		await expect.poll(() => served.writesFrom(indexMine).length, { timeout: 15_000 }).toBeGreaterThan(0);
+		await expect(rowOf(page, MSG_REACTION).locator('button[aria-pressed="true"]')).toHaveText('✅1');
 		const mineRow = await rowSnapshot(page, MSG_REACTION);
 		report('mine on top of someone else', {
 			write: served.writesFrom(indexMine)[0],
@@ -1545,6 +1790,113 @@ test.describe('lane-a chat conversation', () => {
 
 		// This view never reads the pin list (`chat.service.ts:222-226`).
 		expect(served.countOf('GET', `/api/chat/conversations/${ID_RANDOM}/pins`)).toBe(0);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('opening a copied thread reply link highlights that reply in a new tab', async ({ page, fixture }) => {
+		const context = page.context();
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await serveChat(page, servedStore(fixture));
+		const firstReplyId = MSG_REACTION + '-r1';
+		const secondReplyId = MSG_REACTION + '-r2';
+		const threadPath = '/api/chat/messages/' + MSG_REACTION + '/thread';
+		await openChat(page, fixture, '/chat/' + ID_RANDOM + '?thread=' + MSG_REACTION);
+		await page.bringToFront();
+		const row = threadPane(page).getByRole('log').locator(`[data-message-id="${secondReplyId}"]`);
+		await expect(row).toContainText('second reply');
+		await row.hover();
+		await row.getByRole('button', { name: T.MORE, exact: true }).click();
+		await page.getByRole('menuitem', { name: T.COPY_LINK, exact: true }).click();
+		await expect(page.getByText(T.LINK_COPIED, { exact: true })).toBeVisible();
+		const copied = new URL(await page.evaluate(() => navigator.clipboard.readText()));
+		expect(copied.href).toBe(APP_ORIGIN + '/chat/' + ID_RANDOM + '?thread=' + MSG_REACTION + '&m=' + secondReplyId);
+
+		const reader = await context.newPage();
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		try {
+			await serveChat(reader, servedStore(fixture));
+			const isThread = (url: URL) =>
+				url.origin === MOCK_API_ORIGIN && url.pathname === threadPath && url.searchParams.get('limit') === '50';
+			await reader.route(isThread, async (route) => {
+				if (route.request().method() === 'GET') await gate;
+				await route.fallback();
+			});
+			const [request] = await Promise.all([
+				reader.waitForRequest(
+					(req) =>
+						req.frame() === reader.mainFrame() && req.method() === 'GET' && isThread(new URL(req.url()))
+				),
+				openChat(reader, fixture, copied.pathname + copied.search, { requireShell: false })
+			]);
+			await expect(reader).toHaveURL(copied.href);
+			const replies = threadPane(reader).getByRole('log');
+			const highlighted = reader.locator('[data-message-id][data-highlight="true"]');
+			const target = replies.locator(`[data-message-id="${secondReplyId}"]`);
+			await expect(target).toHaveCount(0);
+			await expect(highlighted).toHaveCount(0);
+			const response = request.response();
+			release();
+			const read = await response;
+			if (!read) throw new Error('The reply link opened without a thread response');
+			expect(read.status()).toBe(200);
+			await expect
+				.poll(
+					() => highlighted.evaluateAll((rows) => rows.map((item) => item.getAttribute('data-message-id'))),
+					{ timeout: 15_000, intervals: [50, 100, 200] }
+				)
+				.toEqual([secondReplyId]);
+			await expect(target).toBeVisible();
+			const payload = await read.json();
+			expect(payload.root.id).toBe(MSG_REACTION);
+			expect(payload.messages).toEqual([
+				expect.objectContaining({ id: firstReplyId, body: 'first reply' }),
+				expect.objectContaining({ id: secondReplyId, body: 'second reply' })
+			]);
+			await expect(reader).toHaveURL(copied.href);
+			await expect(target).toContainText('second reply');
+		} finally {
+			release();
+			await reader.unrouteAll({ behavior: 'wait' });
+			await reader.close();
+		}
+	});
+
+	test('sending a thread reply keeps the conversation draft across reloads', async ({ page, fixture, shield }) => {
+		const served = await serveChat(page, servedStore(fixture));
+		await openChat(page, fixture, `/chat/${ID_RANDOM}?thread=${MSG_REACTION}`);
+
+		const pane = threadPane(page);
+		const mainField = composerOf(page, 'random');
+		const replyField = pane.getByRole('textbox', { name: T.REPLY_PLACEHOLDER });
+		const mainDraft = 'Notes for the whole team';
+		const replyDraft = 'Reply for this thread only';
+
+		await mainField.fill(mainDraft);
+		await replyField.fill(replyDraft);
+		await page.reload();
+		await expect(mainField).toHaveValue(mainDraft);
+		await expect(replyField).toHaveValue(replyDraft);
+
+		await pane.getByRole('button', { name: T.SEND }).click();
+		const sentReply = pane.locator('[data-message-id="srv-1"]').getByText(replyDraft, { exact: true });
+		await expect(sentReply).toBeVisible();
+		await expect(replyField).toHaveValue('');
+		await page.reload();
+		await expect(sentReply).toBeVisible();
+		await expect(mainField).toHaveValue(mainDraft);
+		await expect(replyField).toHaveValue('');
+
+		const sends = served.calls.filter((call) => call.method === 'POST' && call.path.endsWith('/messages'));
+		expect(sends).toHaveLength(1);
+		expect(sends[0].path).toBe(`/api/chat/conversations/${ID_RANDOM}/messages`);
+		expect(JSON.parse(String(sends[0].body))).toMatchObject({
+			body: replyDraft,
+			threadRootId: MSG_REACTION,
+			alsoInConversation: false
+		});
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 

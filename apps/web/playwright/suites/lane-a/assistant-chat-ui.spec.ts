@@ -213,7 +213,7 @@ type ChatCall = {
 
 type StreamScript = { kind: 'stream'; deltas: string[]; markdown?: boolean };
 type RefuseScript = { kind: 'refuse'; status: number; error: string };
-type HoldScript = { kind: 'hold' };
+type HoldScript = { kind: 'hold'; deltas?: string[] };
 type ChatScript = StreamScript | RefuseScript | HoldScript;
 
 type ChatHarness = {
@@ -263,8 +263,6 @@ const STREAM_HEADERS = {
 async function serveChat(page: Page): Promise<ChatHarness> {
 	const calls: ChatCall[] = [];
 	let script: ChatScript = { kind: 'stream', deltas: ['Served answer.'] };
-	/** What a held request is answered with once released: an empty stream, so a stopped question never gets words. */
-	const heldDeltas: string[] = [];
 	const hold = { released: false, failure: null as string | null, fulfillError: null as string | null };
 	let release: (() => void) | undefined;
 
@@ -307,7 +305,7 @@ async function serveChat(page: Page): Promise<ChatHarness> {
 			});
 			hold.released = true;
 			hold.failure = failureText();
-			answer = { status: 200, body: sseBody(heldDeltas), headers: STREAM_HEADERS };
+			answer = { status: 200, body: sseBody(active.deltas ?? []), headers: STREAM_HEADERS };
 		} else {
 			answer = { status: 200, body: sseBody(active.deltas), headers: STREAM_HEADERS };
 		}
@@ -443,6 +441,54 @@ const DEFAULT_MODEL_GROQ = 'llama-3.3-70b-versatile';
 const DEFAULT_MODEL_TOGETHER = 'meta-llama/Llama-3.3-70B-Instruct-Turbo';
 
 const userNameOf = (fixture: { names: Record<string, string> }) => fixture.names.user.split(' ')[0];
+
+test.describe('Touch-screen Ever SI navigation', () => {
+	test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+	test('sidebar Ever SI sheet, close, full page, and browser back', async ({ page, fixture }) => {
+		const chat = await serveChat(page);
+		const tasksUrl = APP_ORIGIN + '/team/tasks';
+
+		await signInAndVisit(page, fixture, '/team/tasks', { scenario: { manager: false } });
+
+		const sidebarTrigger = page.getByRole('button', { name: 'Show or hide the sidebar' });
+		const sidebarSheet = page.locator('[data-sidebar="sidebar"][data-mobile="true"]');
+		const everSiNavItem = sidebarSheet.getByRole('button', { name: 'Ever SI' });
+		const everSiSheet = page.getByRole('dialog', { name: 'Ever SI' });
+
+		await sidebarTrigger.tap();
+		await expect(sidebarSheet).toBeVisible();
+
+		await everSiNavItem.tap();
+		await expect(sidebarSheet).toBeHidden();
+		await expect(everSiSheet).toBeVisible();
+
+		await everSiSheet.getByRole('button', { name: 'Close Ever SI' }).tap();
+		await expect(page).toHaveURL(tasksUrl);
+		await expect(sidebarTrigger).toBeVisible();
+		await expect(everSiSheet).toBeHidden();
+
+		await sidebarTrigger.tap();
+		await expect(sidebarSheet).toBeVisible();
+		await everSiNavItem.tap();
+		await expect(everSiSheet).toBeVisible();
+
+		await everSiSheet.getByRole('link', { name: 'Open full page' }).tap();
+		await expect(page).toHaveURL(APP_ORIGIN + '/assistant', { timeout: 60_000 });
+		await expect(page.getByLabel(V.COMPOSER_LABEL, { exact: true })).toBeVisible();
+		await expect(everSiSheet).toBeHidden();
+		await expect(sidebarSheet).toBeHidden();
+
+		await page.goBack();
+		await expect(page).toHaveURL(tasksUrl);
+		await expect(everSiSheet).toBeHidden();
+		await expect(sidebarSheet).toBeHidden();
+
+		await sidebarTrigger.tap();
+		await expect(everSiNavItem).toBeVisible();
+		expect(chat.calls).toHaveLength(0);
+	});
+});
 
 test.describe('assistant chat UI (/assistant, lane-a)', () => {
 	test('1. signed in with no configuration: the page exactly as printed, and nothing sent', async ({
@@ -721,6 +767,79 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 			consoleErrors: shield.consoleErrors()
 		});
 		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('resizing the assistant with the keyboard remembers its width until reset', async ({ page, fixture }) => {
+		await page.setViewportSize({ width: 1440, height: 900 });
+		const chat = await serveChat(page);
+		await signInAndVisit(page, fixture, '/team/tasks');
+		const taskGrid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+		await expect(taskGrid.locator(`[data-task-id="${fixture.ids.task}"]`)).toContainText(fixture.names.task);
+		await page.getByRole('button', { name: 'Open Ever SI', exact: true }).click();
+		const panel = page.getByRole('complementary', { name: 'Ever SI', exact: true });
+		const grip = page.getByRole('separator', { name: 'Resize Ever SI', exact: true });
+		const panelWidth = async () => (await panel.boundingBox())?.width;
+		await expect(panel).toBeVisible();
+		await grip.focus();
+		await expect(grip).toBeFocused();
+		await page.keyboard.press('Home');
+		await expect.poll(panelWidth).toBe(320);
+
+		await page.keyboard.press('Shift+ArrowRight');
+		await expect.poll(panelWidth).toBe(384);
+
+		await page.keyboard.press('End');
+		await expect.poll(panelWidth).toBe(640);
+
+		await page.keyboard.press('ArrowRight');
+		await expect.poll(panelWidth).toBe(640);
+
+		await expect(taskGrid).toBeVisible();
+
+		await page.keyboard.press('ArrowLeft');
+		await expect.poll(panelWidth).toBe(624);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(panel).toBeVisible();
+		await expect.poll(panelWidth).toBe(624);
+		await grip.dblclick();
+		await expect.poll(panelWidth).toBe(384);
+		await expect(taskGrid.locator(`[data-task-id="${fixture.ids.task}"]`)).toContainText(fixture.names.task);
+		expect(chat.calls).toHaveLength(0);
+	});
+
+	test('an unsent Ever SI draft follows the member from the panel to the full page and back', async ({
+		page,
+		fixture
+	}) => {
+		const chat = await serveChat(page);
+		await signInAndVisit(page, fixture, '/team/tasks', { scenario: { manager: false } });
+		await page.getByRole('button', { name: 'Open Ever SI', exact: true }).click();
+		const panel = page.getByRole('complementary', { name: 'Ever SI' });
+		await expect(panel).toBeVisible();
+		await configureWithFakeKey(page);
+		const original = 'Summarize the tasks due this week.';
+		const edited = 'Summarize the tasks due this week for our project.';
+		const answer = 'Two tasks are due this week.';
+		const dockedComposer = panel.getByLabel(V.COMPOSER_LABEL);
+		await dockedComposer.fill(original);
+		await panel.getByRole('link', { name: 'Open full page', exact: true }).click();
+		await expect(page).toHaveURL(/\/assistant$/);
+		const fullComposer = pageMain(page).getByLabel(V.COMPOSER_LABEL);
+		await expect(fullComposer).toHaveValue(original);
+		await fullComposer.fill(edited);
+
+		await page.getByRole('button', { name: 'Show Ever SI beside the page', exact: true }).click();
+		await expect(page).toHaveURL(/\/team\/tasks$/);
+		await expect(dockedComposer).toHaveValue(edited);
+		expect(chat.calls).toHaveLength(0);
+		chat.setScript({ kind: 'stream', deltas: [answer] });
+		await panel.getByRole('button', { name: V.SEND, exact: true }).click();
+		await expect(panel.getByText(answer, { exact: true })).toBeVisible();
+		await expect(panel.getByText(edited, { exact: true })).toBeVisible();
+		await expect(dockedComposer).toHaveValue('');
+		expect(chat.calls).toHaveLength(1);
+		expect(bodyShape(chat.lastPost()).messageTexts).toEqual([[edited]]);
 	});
 
 	test('5. a second message carries the whole conversation', async ({ page, fixture, shield }) => {
@@ -1009,6 +1128,87 @@ test.describe('assistant chat UI (/assistant, lane-a)', () => {
 		expect(chatCallCount(chat)).toBe(2);
 		report('8 after opening the older chat', { mainText: flat(await main.innerText()), chatCalls: chat.shapes() });
 		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('a reply finished while the assistant is closed can be read from recent chats', async ({ page, fixture }) => {
+		const chat = await serveChat(page);
+		const question = 'What is on the agenda?';
+		const answer = 'The budget review starts at noon.';
+		chat.setScript({ kind: 'hold', deltas: [answer] });
+		await signInAndVisit(page, fixture, '/team/tasks');
+		const open = page.getByRole('button', { name: 'Open Ever SI', exact: true });
+		await open.click();
+		const panel = page.getByRole('complementary', { name: 'Ever SI', exact: true });
+		await configureWithFakeKey(page);
+		await panel.getByLabel(V.COMPOSER_LABEL).fill(question);
+		try {
+			await panel.getByRole('button', { name: V.SEND, exact: true }).click();
+			await expect.poll(() => chatCallCount(chat)).toBe(1);
+			await expect(panel.getByText(question, { exact: true })).toBeVisible();
+			await panel.getByRole('button', { name: 'Close Ever SI', exact: true }).click();
+			await expect(panel).toBeHidden();
+			await expect(open).toBeVisible();
+		} finally {
+			chat.releaseHold();
+		}
+		await expect
+			.poll(async () => {
+				const sessions = await scopedHistory(page);
+				return sessions
+					.find((session) => session.title === question)
+					?.messages.find((message) => message.role === 'assistant')?.parts;
+			})
+			.toContainEqual(expect.objectContaining({ type: 'text', text: answer }));
+		await expect(panel).toBeHidden();
+		expect(chat.holdState().fulfillError).toBeNull();
+		await page.goto(APP_ORIGIN + '/assistant', { waitUntil: 'domcontentloaded' });
+		const main = pageMain(page);
+		await expect(main.getByText(V.EMPTY_TITLE, { exact: true })).toBeVisible();
+		await page.getByRole('button').filter({ hasText: V.NEW_CHAT }).click({ timeout: 15_000 });
+		await page.getByRole('menuitem').filter({ hasText: question }).click();
+		await expect(main.getByText(question, { exact: true })).toBeVisible();
+		await expect(main.getByText(answer, { exact: true })).toBeVisible();
+		expect(chatCallCount(chat)).toBe(1);
+		expect(bodyShape(chat.lastPost()).messageTexts).toEqual([[question]]);
+	});
+
+	test('continuing an older assistant chat sends only that conversation and the new question', async ({
+		page,
+		fixture
+	}) => {
+		const chat = await serveChat(page);
+		await signInAndVisit(page, fixture, '/assistant');
+		await configureWithFakeKey(page);
+		const main = pageMain(page);
+		const send = async (question: string, answer: string) => {
+			chat.setScript({ kind: 'stream', deltas: [answer] });
+			await page.getByLabel(V.COMPOSER_LABEL).fill(question);
+			await main.getByRole('button', { name: V.SEND, exact: true }).click();
+			await expect(main.getByText(answer, { exact: true })).toBeVisible();
+		};
+		const original = 'How is the launch going?';
+		const initialAnswer = 'The schedule is ready.';
+		const unrelated = 'Where is the team meeting?';
+		const followUp = 'What is the next date?';
+		await send(original, initialAnswer);
+		const firstId = chat.lastPost()?.json?.id;
+		expect(firstId).toEqual(expect.any(String));
+		await page.getByRole('button', { name: V.NEW_CHAT, exact: true }).first().click();
+		await expect(main.getByText(V.EMPTY_TITLE, { exact: true })).toBeVisible();
+		await send(unrelated, 'The meeting is online.');
+		expect(chat.lastPost()?.json?.id).not.toBe(firstId);
+		await page.getByRole('button').filter({ hasText: unrelated }).click();
+		await page.getByRole('menuitem').filter({ hasText: original }).click();
+		await expect(main.getByText(initialAnswer, { exact: true })).toBeVisible();
+		await send(followUp, 'The review is Thursday.');
+		const last = chat.lastPost();
+		expect(chatCallCount(chat)).toBe(3);
+		expect(last?.json?.id).toBe(firstId);
+		expect(bodyShape(last)).toMatchObject({
+			messageRoles: ['user', 'assistant', 'user'],
+			messageTexts: [[original], [initialAnswer], [followUp]]
+		});
+		await expect(main.getByText(unrelated, { exact: true })).toHaveCount(0);
 	});
 
 	test('9. a reload: the configuration is kept, the conversation is only in Recent chats', async ({

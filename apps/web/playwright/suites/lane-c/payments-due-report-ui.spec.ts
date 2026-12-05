@@ -183,9 +183,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * ## What this file does not cover
  *
  * The PDF's bytes (only its file name is checked); `NO_MEMBERS_TITLE` (finding 10); the `UPDATING` bar and the skeletons
- * (`isUpdating` / `isLoading`, which need a slow read this file does not arm); the `MAX_CURRENCY_FIGURES = 3` tile cap
- * and the weekly tile columns past 31 days (`payments-due.ts:26`, `:905`, pinned by
- * `core/lib/utils/dashboards/payments-due-week-start.test.ts`); the `chart` the hook builds (finding 2); and what other
+ * (`isUpdating` / `isLoading`, which need a slow read this file does not arm); the `chart` the hook builds (finding 2); and what other
  * specs already pin for this page — `suites/lane-a/reports-gate-by-role-ui.spec.ts` (who may open it) and
  * `suites/api/**` (the Next route twins).
  */
@@ -924,6 +922,63 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 
 	// ---------------------------------------------------------- 6. one member owed in two currencies
 
+	test('comparing two pay weeks in a Sunday workspace separates Saturday and Sunday earnings', async ({
+		page,
+		fixture
+	}) => {
+		await page.clock.install({ time: new Date('2026-12-20T12:00:00Z') });
+		const orgPath = '/api/organization/' + fixture.ids.organizationA;
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === orgPath,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				return route.fulfill({ response, json: { ...(await response.json()), startWeekOn: 'SUNDAY' } });
+			}
+		);
+		const initial = await serveReport(page, { days: [] });
+		await signInAndVisit(page, fixture, PAGE_PATH, { requireShell: false });
+		await expect(pageHeading(page)).toBeVisible({ timeout: 30_000 });
+		await expect.poll(() => initial.length).toBeGreaterThan(0);
+		const periods = periodGroup(page);
+		await periods.getByRole('button', { name: C.THIS_MONTH, exact: true }).click();
+		const calendar = popover(page);
+		await calendar.getByRole('button', { name: 'Last month', exact: true }).click({ timeout: 15_000 });
+		await calendar.getByRole('gridcell', { name: '1', exact: true }).first().click();
+		await calendar.getByRole('button', { name: 'Next month', exact: true }).click({ timeout: 15_000 });
+		const rawBody = ['2026-11-07', '2026-11-08'].map((date, index) => {
+			const amount = (index + 1) * 10;
+			const [day] = servedDaysOf([
+				{
+					offset: 0,
+					entries: [
+						{ employeeId: fixture.ids.employee, seconds: 3600, rate: amount, amount, currency: 'USD' }
+					]
+				}
+			]);
+			return { ...day, date };
+		});
+		const calls = await serveReport(page, { rawBody });
+		await calendar.getByRole('gridcell', { name: '12', exact: true }).click();
+		const bounds = await page.evaluate(() => ({
+			startDate: new Date(2026, 10, 1).toISOString(),
+			endDate: new Date(2026, 11, 12, 23, 59, 59, 999).toISOString()
+		}));
+		await expect
+			.poll(() => calls.filter((call) => call.method === 'GET').map((call) => call.params))
+			.toContainEqual(
+				expect.objectContaining({
+					...bounds,
+					tenantId: fixture.ids.tenantA,
+					organizationId: fixture.ids.organizationA
+				})
+			);
+		const tile = tilesTile(page, 'USD');
+		await expect(tile).toContainText(moneyOf(30, 'USD'));
+		await expect(tile.getByTitle('Week of Sun, Nov 1 · ' + moneyOf(10, 'USD'), { exact: true })).toBeVisible();
+		await expect(tile.getByTitle('Week of Sun, Nov 8 · ' + moneyOf(20, 'USD'), { exact: true })).toBeVisible();
+	});
+
 	test('6 · a member owed in two currencies: two cards, two tiles, a heading per currency', async ({
 		page,
 		fixture
@@ -1114,6 +1169,60 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 	});
 
 	// ---------------------------------------------------------- 10. the fold inside a card, and Expand all
+
+	test('expanding one payment currency leaves the other statement folded for the same member', async ({
+		page,
+		fixture
+	}) => {
+		const manager = fixture.ids.employee;
+		const usdTotal = moneyOf(280, 'USD');
+		const eurTotal = moneyOf(245, 'EUR');
+
+		await serveReport(page, {
+			days: Array.from({ length: 7 }, (_, i) => ({
+				offset: -6 + i,
+				entries: [
+					{ employeeId: manager, seconds: 3600, amount: 40, rate: 40, currency: 'USD' },
+					{ employeeId: manager, seconds: 3600, amount: 35, rate: 40, currency: 'USD', lineCurrency: 'EUR' }
+				]
+			}))
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		const cards = memberCard(page, fixture.names.user);
+		const usdCard = cards.filter({ has: page.getByText(usdTotal, { exact: true }) });
+		const eurCard = cards.filter({ has: page.getByText(eurTotal, { exact: true }) });
+		await expect(usdCard).toHaveCount(1);
+		await expect(eurCard).toHaveCount(1);
+
+		const dates = Array.from({ length: 7 }, (_, i) => lineDayOf(localDay(i - 6)));
+		const verifyDays = async (card: Locator, count: number, amount: string) => {
+			const rows = await rowsOf(card);
+			expect(rows).toHaveLength(count);
+			for (const [index, row] of rows.entries()) {
+				expect(row.startsWith(dates[index])).toBe(true);
+				expect(row.endsWith(amount)).toBe(true);
+			}
+		};
+		const more = copy(STATEMENTS.SHOW_MORE_DAYS, { count: 2 });
+		const showMore = (card: Locator) => card.getByRole('button', { name: more, exact: true });
+		await verifyDays(usdCard, 5, moneyOf(40, 'USD'));
+		await verifyDays(eurCard, 5, moneyOf(35, 'EUR'));
+		await showMore(eurCard).click();
+		await expect(eurCard.getByRole('button', { name: STATEMENTS.SHOW_FEWER, exact: true })).toHaveAttribute(
+			'aria-expanded',
+			'true'
+		);
+		await verifyDays(eurCard, 7, moneyOf(35, 'EUR'));
+		await verifyDays(usdCard, 5, moneyOf(40, 'USD'));
+		await showMore(usdCard).click();
+		await eurCard.getByRole('button', { name: STATEMENTS.SHOW_FEWER, exact: true }).click();
+		await expect(showMore(eurCard)).toHaveAttribute('aria-expanded', 'false');
+		await verifyDays(eurCard, 5, moneyOf(35, 'EUR'));
+		await verifyDays(usdCard, 7, moneyOf(40, 'USD'));
+		expect(await footersOf(usdCard)).toContainEqual(expect.stringContaining(usdTotal));
+		expect(await footersOf(eurCard)).toContainEqual(expect.stringContaining(eurTotal));
+	});
 
 	test('10 · a member with more days than a card shows: the fold, its aria-expanded, and Expand all / Collapse all', async ({
 		page,
@@ -1795,6 +1904,151 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 		expect(shield.pageErrors(), 'a rejected answer threw a page error').toEqual([]);
 	});
 
+	test('exporting a filtered statement includes only the selected member in both currencies', async ({
+		page,
+		fixture
+	}) => {
+		const teammate = fixture.ids.teammateEmployee;
+		const memberName = fixture.names.teammate;
+		await serveReport(page, {
+			honourIds: true,
+			days: [
+				{
+					offset: 0,
+					entries: [
+						{ employeeId: fixture.ids.employee, seconds: 3600, amount: 50, rate: 50, currency: 'USD' },
+						{ employeeId: teammate, seconds: 3600, amount: 30, rate: 30, currency: 'USD' },
+						{
+							employeeId: teammate,
+							seconds: 3600,
+							amount: 40,
+							rate: 40,
+							currency: 'USD',
+							lineCurrency: 'EUR'
+						}
+					]
+				}
+			]
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await groupingTab(page, P.GROUPING_DAY).click();
+		const day = localDay(0);
+		const card = dayCard(page, day);
+		await expect(card).toContainText(fixture.names.user);
+		await expect(card).toContainText(memberName);
+
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: C.MEMBERS, exact: true }).click();
+		await memberOption(page, memberName).click();
+		await page.keyboard.press('Escape');
+		await page.keyboard.press('Escape');
+		await expect(removeMemberFilter(page, memberName)).toBeVisible();
+		await expect(card).not.toContainText(fixture.names.user);
+		await expect(card).toContainText(memberName);
+
+		await exportButton(page).click();
+		const [csv] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click()
+		]);
+		const path = await csv.path();
+		if (!path) throw new Error('The filtered statement download did not produce a file');
+		const [, ...rows] = readFileSync(path, 'utf8').trimEnd().split(/\r?\n/);
+		const dayKey = localDayKeyOf(day);
+		expect(rows.sort()).toEqual(
+			[
+				`${memberName},${dayKey},1,30,USD,30`,
+				`${memberName},${C.TOTAL},1,30,USD,30`,
+				`${memberName},${dayKey},1,40,EUR,40`,
+				`${memberName},${C.TOTAL},1,40,EUR,40`
+			].sort()
+		);
+	});
+
+	test('exporting a filtered payments statement waits for the selected member', async ({ page, fixture }) => {
+		const member = fixture.names.teammate;
+		await serveReport(page, {
+			honourIds: true,
+			days: [
+				{
+					offset: 0,
+					entries: [
+						{ employeeId: fixture.ids.employee, seconds: 3600, amount: 40, rate: 40, currency: 'USD' },
+						{
+							employeeId: fixture.ids.teammateEmployee,
+							seconds: 7200,
+							amount: 60,
+							rate: 30,
+							currency: 'EUR'
+						}
+					]
+				}
+			]
+		});
+		const selectedMember = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === REPORT_PATH &&
+			url.searchParams.get('employeeIds[0]') === fixture.ids.teammateEmployee &&
+			!url.searchParams.has('employeeIds[1]');
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(selectedMember, async (route) => {
+			if (route.request().method() === 'GET') await held;
+			await route.fallback();
+		});
+		const downloads: string[] = [];
+		page.on('download', (file) => downloads.push(file.suggestedFilename()));
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const managerCard = memberCard(page, fixture.names.user);
+		const selectedCard = memberCard(page, member);
+		await expect(managerCard).toContainText(moneyOf(40, 'USD'));
+		await expect(selectedCard).toContainText(moneyOf(60, 'EUR'));
+		await expect(exportButton(page)).toBeEnabled();
+		await filterButton(page).click();
+		await page.getByRole('menuitem', { name: C.MEMBERS, exact: true }).click();
+		const read = page.waitForRequest(
+			(request) => request.method() === 'GET' && selectedMember(new URL(request.url()))
+		);
+		try {
+			await memberOption(page, member).click();
+			const query = new URL((await read).url()).searchParams;
+			expect(query.get('tenantId')).toBe(fixture.ids.tenantA);
+			expect(query.get('organizationId')).toBe(fixture.ids.organizationA);
+			await page.keyboard.press('Escape');
+			await page.keyboard.press('Escape');
+			await expect(removeMemberFilter(page, member)).toBeVisible();
+			await expect(managerCard).toContainText(moneyOf(40, 'USD'));
+			await expect(selectedCard).toContainText(moneyOf(60, 'EUR'));
+			await expect(exportButton(page)).toBeDisabled();
+			expect(downloads).toEqual([]);
+		} finally {
+			release();
+		}
+		expect((await (await read).response())?.status()).toBe(200);
+		await expect(managerCard).toHaveCount(0);
+		await expect(selectedCard).toContainText(moneyOf(60, 'EUR'));
+		await expect(exportButton(page)).toBeEnabled();
+		await exportButton(page).click();
+		const [file] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click()
+		]);
+		expect(downloads).toEqual([
+			`payments-due-${localDayKeyOf(monthPeriod().from)}-${localDayKeyOf(monthPeriod().to)}.csv`
+		]);
+		const path = await file.path();
+		if (!path) throw new Error('The selected member statement was not downloaded');
+		const csv = readFileSync(path, 'utf8');
+		expect(csv.codePointAt(0)).toBe(UTF8_BOM);
+		expect(csv.slice(1).split('\r\n')).toEqual([
+			`${C.MEMBER},${C.DATE},${P.export.DURATION_HOURS},${P.export.RATE_PER_HOUR},${P.export.CURRENCY},${P.COLUMN_OWED}`,
+			`${member},${localDayKeyOf(localDay(0))},2,30,EUR,60`,
+			`${member},${C.TOTAL},2,30,EUR,60`
+		]);
+	});
+
 	test('19 · clearing an empty member filter restores the owed statement in By day', async ({ page, fixture }) => {
 		await serveReport(page, {
 			honourIds: true,
@@ -1832,5 +2086,130 @@ test.describe('lane-c · Reports › Payments due: what a manager sees and what 
 		await expect(statement.getByRole('listitem')).toContainText(fixture.names.user);
 		await expect(statement.locator('footer')).toContainText(moneyOf(40, 'USD'));
 		await expect(exportButton(page)).toBeEnabled();
+	});
+
+	test('exporting a pay statement preserves the earlier rate after the member’s pay rate changes', async ({
+		page,
+		fixture
+	}) => {
+		const employeeId = fixture.ids.teammateEmployee;
+		const ratePath = '/api/employee/' + employeeId + '/pay-rate';
+		const isPayRate = (url: URL) => url.origin === MOCK_API_ORIGIN && url.pathname === ratePath;
+		const current = { employeeId, payRateValue: '30.00', payRateCurrency: 'EUR' };
+		await page.route(isPayRate, (route) => {
+			if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (route.request().method() !== 'GET') return route.fallback();
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: current });
+		});
+		const first = 1 - localDay(0).getDate();
+		const second = first + 1;
+		await serveReport(page, {
+			days: [
+				{
+					offset: first,
+					entries: [{ employeeId, seconds: 7200, amount: 50, rateSource: 'pay', lineCurrency: 'EUR' }]
+				},
+				{
+					offset: second,
+					entries: [{ employeeId, seconds: 3600, amount: 30, rateSource: 'pay', lineCurrency: 'EUR' }]
+				}
+			]
+		});
+		const [read] = await Promise.all([
+			page.waitForRequest(
+				(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && isPayRate(new URL(req.url()))
+			),
+			signInAndVisit(page, fixture, PAGE_PATH)
+		]);
+		const query = new URL(read.url()).searchParams;
+		expect(Object.fromEntries(query)).toEqual({
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		const answer = await read.response();
+		expect(answer?.status()).toBe(200);
+		expect(await answer!.json()).toEqual(current);
+		const name = fixture.names.teammate;
+		const card = memberCard(page, name);
+		await expect(card.getByText(P.SEVERAL_RATES, { exact: true })).toBeVisible();
+		expect(await rowsOf(card)).toEqual([
+			lineDayOf(localDay(first)) + formulaOf(7200, 25, 'EUR') + moneyOf(50, 'EUR'),
+			lineDayOf(localDay(second)) + formulaOf(3600, 30, 'EUR') + moneyOf(30, 'EUR')
+		]);
+		expect(await footersOf(card)).toEqual([trackedOf(10800) + ' tracked' + P.COLUMN_OWED + moneyOf(80, 'EUR')]);
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click()
+		]);
+		const month = monthPeriod();
+		expect(download.suggestedFilename()).toBe(
+			'payments-due-' + localDayKeyOf(month.from) + '-' + localDayKeyOf(month.to) + '.csv'
+		);
+		const csv = readFileSync((await download.path())!, 'utf8');
+		expect(csv.codePointAt(0)).toBe(UTF8_BOM);
+		expect(csv.slice(1).split('\r\n')).toEqual([
+			[C.MEMBER, C.DATE, P.export.DURATION_HOURS, P.export.RATE_PER_HOUR, P.export.CURRENCY, P.COLUMN_OWED].join(
+				','
+			),
+			[name, localDayKeyOf(localDay(first)), 2, 25, 'EUR', 50].join(','),
+			[name, localDayKeyOf(localDay(second)), 1, 30, 'EUR', 30].join(','),
+			[name, C.TOTAL, 3, '', 'EUR', 80].join(',')
+		]);
+	});
+
+	test('a four-currency pay statement ranks balances by tracked time and exports each currency separately', async ({
+		page,
+		fixture
+	}) => {
+		const employeeId = fixture.ids.employee;
+		const balances = [
+			{ currency: 'USD', hours: 4, rate: 5, amount: 20 },
+			{ currency: 'EUR', hours: 3, rate: 10, amount: 30 },
+			{ currency: 'GBP', hours: 2, rate: 25, amount: 50 },
+			{ currency: 'CAD', hours: 1, rate: 80, amount: 80 }
+		];
+		// Serve the least-tracked currency first so neither the input order nor a descending amount sort matches the expected order.
+		const entries = balances
+			.slice()
+			.reverse()
+			.map(({ currency, hours, rate, amount }) => ({
+				employeeId,
+				seconds: hours * 3600,
+				amount,
+				rate,
+				currency: 'USD',
+				lineCurrency: currency
+			}));
+		await serveReport(page, { days: [{ offset: 0, entries }] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const tiles = tilesRegion(page).getByRole('article');
+		await expect(tiles).toHaveCount(balances.length);
+		for (const [index, { currency, amount }] of balances.entries()) {
+			await expect(tiles.nth(index)).toHaveAccessibleName(copy(FIGURES.OWED_IN, { currency }));
+			await expect(tiles.nth(index)).toContainText(moneyOf(amount, currency));
+		}
+		await expect(memberCard(page, fixture.names.user)).toHaveCount(4);
+		expect(await sectionTitlesOf(memberStatements(page))).toEqual(
+			balances.map(({ currency }) => copy(FIGURES.OWED_IN, { currency }))
+		);
+		await exportButton(page).click();
+		const [download] = await Promise.all([
+			page.waitForEvent('download'),
+			page.getByRole('menuitem', { name: LIMITS.CSV, exact: true }).click()
+		]);
+		const file = await download.path();
+		if (!file) throw new Error('The pay statement CSV was not downloaded');
+		const [header, ...rows] = readFileSync(file, 'utf8').trim().split(/\r?\n/);
+		expect(header).toBe(
+			[C.MEMBER, C.DATE, P.export.DURATION_HOURS, P.export.RATE_PER_HOUR, P.export.CURRENCY, P.COLUMN_OWED].join(
+				','
+			)
+		);
+		const day = localDayKeyOf(localDay(0));
+		const expected = balances.flatMap(({ currency, hours, rate, amount }) =>
+			[day, C.TOTAL].map((label) => [fixture.names.user, label, hours, rate, currency, amount].join(','))
+		);
+		expect(rows.sort()).toEqual(expected.sort());
 	});
 });

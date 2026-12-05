@@ -177,11 +177,9 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - Proxy mode `app/api/task-automations/**` (see "Which layer is real").
  * - The platform's own rules: there is no real Gauzy here, so a 403/404/500 is *imitated* by this file and what is pinned
  *   is the app's answer to it, not the platform's reason.
- * - A *successful* dry run's four sections (`TEST_TRIGGER`/`TEST_CONDITIONS`/`TEST_CHANGES`/`TEST_OUTCOME`,
- *   `automation-dialogs.tsx:223-248`) and the outcome badges: test 18 pins the picker, the disabled run button, the exact
- *   dry-run body and the refused dry run's sentence.
+ * - Dry-run condition and action detail lines for every supported rule type.
  * - Writes across an organization switch (`WriteScope`, `use-task-automations.ts:119-131`), the platform's loop guard and
- *   rate limiting, and saving `MERGED_ONLY` (unit test `automation-rule-editor.test.tsx:95-120`).
+ *   rate limiting.
  */
 
 const MOCK_API_ORIGIN = new URL(MOCK_ORIGIN).origin;
@@ -264,6 +262,8 @@ type ServedRule = {
 type Refusal = { status: number; message?: string; delayMs?: number };
 
 type ServedScript = {
+	holdUpdateReply?: Promise<void>;
+	holdList?: Promise<void>;
 	rules?: ServedRule[];
 	templates?: unknown[];
 	runs?: unknown[];
@@ -275,6 +275,10 @@ type ServedScript = {
 	removeRefusal?: Refusal;
 	runsRefusal?: Refusal;
 	testRefusal?: Refusal;
+	testResults?: Record<
+		string,
+		{ outcome: string; triggerMatches: boolean; changes: { action: string; from: string; to: string }[] }
+	>;
 };
 
 type ServedCall = { method: string; path: string; search: string; body: string | null; url: string };
@@ -336,6 +340,7 @@ async function serveAutomations(page: Page, initial: ServedScript): Promise<Auto
 		}
 		if (url.pathname === ROUTE && method === 'GET') {
 			if (initial.listRefusal) return answerRefusal(initial.listRefusal);
+			if (initial.holdList) await initial.holdList;
 			return answer(200, store.rules);
 		}
 		if (url.pathname === ROUTE && method === 'POST') {
@@ -358,14 +363,16 @@ async function serveAutomations(page: Page, initial: ServedScript): Promise<Auto
 		const [id, sub] = (url.pathname.startsWith(`${ROUTE}/`) ? url.pathname.slice(ROUTE.length + 1) : '').split('/');
 		if (sub === 'test' && method === 'POST') {
 			if (initial.testRefusal) return answerRefusal(initial.testRefusal);
+			const { taskId } = request.postDataJSON() as { taskId: string };
 			return answer(200, {
 				ruleId: id,
-				taskId: '',
-				subjectTaskId: '',
+				taskId,
+				subjectTaskId: taskId,
 				triggerMatches: null,
 				conditions: [],
 				changes: [],
-				outcome: 'NO_CHANGE'
+				outcome: 'NO_CHANGE',
+				...initial.testResults?.[id]
 			});
 		}
 		if (sub === 'runs' && method === 'GET') {
@@ -377,10 +384,9 @@ async function serveAutomations(page: Page, initial: ServedScript): Promise<Auto
 			store.rules = store.rules.map((rule) =>
 				rule.id === id ? { ...rule, ...JSON.parse(String(request.postData())) } : rule
 			);
-			return answer(
-				200,
-				store.rules.find((rule) => rule.id === id)
-			);
+			const updated = store.rules.find((rule) => rule.id === id);
+			if (initial.holdUpdateReply) await initial.holdUpdateReply;
+			return answer(200, updated);
 		}
 		if (id && method === 'DELETE') {
 			if (initial.removeRefusal) return answerRefusal(initial.removeRefusal);
@@ -1342,6 +1348,96 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		report('switch-accepted', { calls: served.shapes(), switches: await switchStates(page) });
 	});
 
+	test('moving a rule twice keeps its new position when an earlier switch change finishes', async ({
+		page,
+		fixture
+	}) => {
+		await turnAutomationsOnHere(page);
+		const first = ruleOf('bbbb0000-0000-4000-8000-000000000070', 'First rule', { position: 0 });
+		const middle = ruleOf('bbbb0000-0000-4000-8000-000000000071', 'Middle rule', { position: 1 });
+		const last = ruleOf('bbbb0000-0000-4000-8000-000000000072', 'Last rule', { position: 2 });
+		const script: ServedScript = { templates: [], rules: [first, middle, last] };
+		const served = await serveAutomations(page, script);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect.poll(() => ruleNames(page)).toEqual([first.name, middle.name, last.name]);
+		let releaseUpdate!: () => void;
+		let releaseList!: () => void;
+		script.holdUpdateReply = new Promise<void>((resolve) => {
+			releaseUpdate = resolve;
+		});
+		const listGate = new Promise<void>((resolve) => {
+			releaseList = resolve;
+		});
+		const updatePath = served.pathOf(last.id);
+		const putResponse = (path: string) =>
+			page.waitForResponse((response) => {
+				const url = new URL(response.url());
+				return response.request().method() === 'PUT' && url.origin === MOCK_API_ORIGIN && url.pathname === path;
+			});
+		const switchName = (name: string) => filled('SWITCH_ARIA', { name });
+		const lastSwitch = page.getByRole('switch', { name: switchName(last.name), exact: true });
+		const scope = { organizationId: organizationIdOf(fixture), tenantId: tenantIdOf(fixture) };
+		const assertOrder = async () => {
+			await expect.poll(() => ruleNames(page)).toEqual([last.name, first.name, middle.name]);
+			await expect
+				.poll(() => switchStates(page))
+				.toEqual(
+					[last, first, middle].map((rule) => ({
+						label: switchName(rule.name),
+						checked: String(rule.id !== last.id)
+					}))
+				);
+		};
+		try {
+			await lastSwitch.click();
+			await expect(lastSwitch).not.toBeChecked();
+			await expect.poll(() => served.countOf('PUT', updatePath)).toBe(1);
+			const moveUp = rowButton(page, T.MOVE_UP, last.name);
+			for (const ids of [
+				[first.id, last.id, middle.id],
+				[last.id, first.id, middle.id]
+			]) {
+				const [moved] = await Promise.all([putResponse(ORDER_ROUTE), moveUp.click()]);
+				expect(moved.ok()).toBe(true);
+				expect(moved.request().postDataJSON()).toEqual({ ...scope, ids });
+			}
+			await assertOrder();
+			script.holdList = listGate;
+			const reconciliation = page.waitForRequest(
+				(request) => request.method() === 'GET' && request.url().split('?')[0] === MOCK_API_ORIGIN + ROUTE
+			);
+			const update = putResponse(updatePath);
+			releaseUpdate();
+			const [saved, read] = await Promise.all([update, reconciliation]);
+			expect(saved.ok()).toBe(true);
+			expect(saved.request().postDataJSON()).toEqual({ ...scope, isEnabled: false });
+			expect(await saved.json()).toMatchObject({ id: last.id, position: 2, isEnabled: false });
+			await page.evaluate(
+				() =>
+					new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+			);
+			await assertOrder();
+			releaseList();
+			const reconciled = await read.response();
+			expect(reconciled?.ok()).toBe(true);
+			expect(await reconciled!.json()).toEqual(
+				[last, first, middle].map((rule, position) =>
+					expect.objectContaining({ id: rule.id, position, isEnabled: rule.id !== last.id })
+				)
+			);
+			await page.reload({ waitUntil: 'domcontentloaded' });
+			await assertOrder();
+			expect(served.calls.filter((call) => call.method === 'PUT').map((call) => call.path)).toEqual([
+				updatePath,
+				ORDER_ROUTE,
+				ORDER_ROUTE
+			]);
+		} finally {
+			releaseUpdate();
+			releaseList();
+		}
+	});
+
 	// ---------------------------------------------------------------- 11. reorder
 
 	test('12 · reordering: the ids it puts, the optimistic swap, and a refused reorder putting the order back', async ({
@@ -1724,18 +1820,21 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
 
+	const rulesAtLimit = () =>
+		Array.from({ length: 100 }, (_unused, index) =>
+			ruleOf(`bbbb0000-0000-4000-8000-0000000002${String(index).padStart(2, '0')}`, `Limit rule ${index + 1}`, {
+				position: index,
+				createdAt: dayIso(-index - 1)
+			})
+		);
+
 	test('17 · a hundred rules: New rule is disabled, the list still shows all of them, and the ends cannot move', async ({
 		page,
 		fixture,
 		shield
 	}) => {
 		await turnAutomationsOnHere(page);
-		const many = Array.from({ length: 100 }, (_unused, index) =>
-			ruleOf(`bbbb0000-0000-4000-8000-0000000001${String(index).padStart(2, '0')}`, `Limit rule ${index + 1}`, {
-				position: index,
-				createdAt: dayIso(-index - 1)
-			})
-		);
+		const many = rulesAtLimit();
 		const served = await serveAutomations(page, { templates: [], rules: many });
 		await signInAndVisit(page, fixture, PAGE_PATH);
 
@@ -1772,7 +1871,112 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
 
+	test('replacing a rule at the limit makes one slot available and fills it again', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		await turnAutomationsOnHere(page);
+		const rules = rulesAtLimit();
+		const removed = rules[rules.length - 1];
+		const keptNames = rules.slice(0, -1).map((rule) => rule.name);
+		const replacementName = 'Replacement rule';
+		const served = await serveAutomations(page, { templates: [], rules });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		await expect(rulesHeading(page)).toBeVisible({ timeout: 25_000 });
+		await expect.poll(() => ruleNames(page)).toEqual([...keptNames, removed.name]);
+		await expect(newRuleButton(page)).toBeDisabled();
+
+		await rowButton(page, T.DELETE, removed.name).click();
+		await dialogOf(page).getByRole('button', { name: T.DELETE_CONFIRM, exact: true }).click();
+		await expect.poll(() => ruleNames(page)).toEqual(keptNames);
+		await expect(newRuleButton(page)).toBeEnabled();
+		expect(served.items.map((rule) => rule.id)).toEqual(rules.slice(0, -1).map((rule) => rule.id));
+
+		const editor = await openBlankEditor(page);
+		await editor.getByRole('textbox').first().fill(replacementName);
+		await editor.getByRole('button', { name: T.CREATE, exact: true }).click();
+		await expect(dialogOf(page)).toHaveCount(0);
+		await expect.poll(() => ruleNames(page)).toEqual([...keptNames, replacementName]);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect.poll(() => ruleNames(page), { timeout: 30_000 }).toEqual([...keptNames, replacementName]);
+		await expect(newRuleButton(page)).toBeDisabled();
+		expect(
+			served.calls.filter((call) => call.method !== 'GET').map((call) => `${call.method} ${call.path}`)
+		).toEqual([`DELETE ${served.pathOf(removed.id)}`, `POST ${ROUTE}`]);
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	// ---------------------------------------------------------------- 16. the two dialogs of a row
+
+	test('testing another automation rule clears the previous preview', async ({ page, fixture }) => {
+		await turnAutomationsOnHere(page);
+		const first = ruleOf('bbbb0000-0000-4000-8000-000000000201', 'Triage incoming work', { position: 0 });
+		const second = ruleOf('bbbb0000-0000-4000-8000-000000000202', 'Close completed work', { position: 1 });
+		const served = await serveAutomations(page, {
+			templates: [],
+			rules: [first, second],
+			testResults: {
+				[first.id]: {
+					outcome: 'APPLIED',
+					triggerMatches: true,
+					changes: [{ action: 'SET_STATUS', from: 'open', to: 'in-progress' }]
+				},
+				[second.id]: { outcome: 'NO_CHANGE', triggerMatches: false, changes: [] }
+			}
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const taskWrites: string[] = [];
+		page.on('request', (req) => {
+			const url = new URL(req.url());
+			if (
+				url.origin === MOCK_API_ORIGIN &&
+				/^\/api\/tasks(?:\/|$)/.test(url.pathname) &&
+				!['GET', 'OPTIONS'].includes(req.method())
+			)
+				taskWrites.push(req.method() + ' ' + url.pathname);
+		});
+		const dialog = dialogOf(page);
+		const run = dialog.getByRole('button', { name: T.TEST_RUN, exact: true });
+		const chooseAndRun = async () => {
+			await dialog.getByRole('combobox').click();
+			await page.getByRole('option', { name: '#1 Fixture active task', exact: true }).click();
+			await run.click();
+		};
+		await rowButton(page, T.TEST, first.name).click();
+		await expect(run).toBeDisabled();
+		await chooseAndRun();
+		await expect(dialog.getByText(T.outcomes.APPLIED, { exact: true })).toBeVisible();
+		const statusChange = dialog.getByRole('listitem').filter({ hasText: T.actions.SET_STATUS });
+		await expect(statusChange).toContainText(/open.*in[- ]progress/i);
+		await expect(dialog.getByText(T.TRIGGER_MATCHES, { exact: true })).toBeVisible();
+		await dialog.getByRole('button', { name: T.CANCEL, exact: true }).click();
+		await rowButton(page, T.TEST, second.name).click();
+		await expect(
+			dialog.getByRole('heading', { name: filled('TEST_TITLE', { name: second.name }), exact: true })
+		).toBeVisible();
+		await expect(run).toBeDisabled();
+		await expect(dialog.getByRole('heading', { name: T.TEST_OUTCOME, exact: true })).toHaveCount(0);
+		await chooseAndRun();
+		await expect(dialog.getByText(T.outcomes.NO_CHANGE, { exact: true })).toBeVisible();
+		await expect(statusChange).toHaveCount(0);
+		await expect(dialog.getByText(T.TRIGGER_NOT_MATCH, { exact: true })).toBeVisible();
+		await expect(dialog.getByText(T.outcomes.APPLIED, { exact: true })).toHaveCount(0);
+		const writes = served.calls
+			.filter((call) => call.method !== 'GET')
+			.map((call) => ({ method: call.method, path: call.path, body: JSON.parse(String(call.body)) }));
+		expect(writes).toEqual(
+			[first, second].map((rule) => ({
+				method: 'POST',
+				path: `${ROUTE}/${rule.id}/test`,
+				body: { taskId: fixture.ids.task, organizationId: organizationIdOf(fixture) }
+			}))
+		);
+		expect(taskWrites).toEqual([]);
+	});
 
 	test('18 · the two dialogs of a row: the run history (read only while open) and the dry run (which writes only on request)', async ({
 		page,
@@ -1860,9 +2064,10 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 		const second = dialogOf(page);
 		// the lane's own task list fills the picker (taskOptionsOf, automation-pickers.tsx:71-80)
 		await second.getByRole('combobox').first().click();
+		const activeTask = page.getByRole('option', { name: '#1 Fixture active task', exact: true });
+		await expect(activeTask, 'the dry run offers the active task of this team').toBeVisible();
 		const taskOptions = await page.getByRole('option').allInnerTexts();
-		expect(taskOptions, 'the dry run offers no task of this team').toContain('#1 Fixture active task');
-		await page.getByRole('option').first().click();
+		await activeTask.click();
 		await expect(second.getByRole('button', { name: T.TEST_RUN, exact: true })).toBeEnabled();
 		await second.getByRole('button', { name: T.TEST_RUN, exact: true }).click();
 		await expect(second.getByRole('alert')).toContainText(`${T.TEST_FAILED} · ${R.SERVER}`, { timeout: 25_000 });
@@ -1894,5 +2099,286 @@ test.describe('lane-c · Settings › Team › Automations: what the page shows 
 			consoleFindings(shield, [armedHttpError('POST', `${LOGGED_ROUTE}/${rule.id}/test`, 500)]),
 			'besides its own HTTP error line the page logged a console error'
 		).toEqual([]);
+	});
+
+	test('restricting a linked pull request rule to merges persists in the list and reopened editor', async ({
+		page,
+		fixture
+	}) => {
+		await turnAutomationsOnHere(page);
+
+		const rule = ruleOf('bbbb0000-0000-4000-8000-000000000084', 'Review landed work', {
+			trigger: { type: 'LINK_CLOSED', mergedOnly: false },
+			actions: [{ type: 'NOTIFY_ASSIGNEES', message: 'Ready for release' }],
+			position: 0
+		});
+
+		const served = await serveAutomations(page, { templates: [], rules: [rule] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		await expect(rulesHeading(page)).toBeVisible();
+		await rowButton(page, T.EDIT, rule.name).click();
+
+		const editor = dialogOf(page);
+		const mergedOnly = editor.getByTestId('automation-merged-only');
+
+		await expect(mergedOnly).toBeVisible();
+		await expect(mergedOnly).not.toBeChecked();
+		await mergedOnly.click();
+
+		await editor.getByRole('button', { name: T.SAVE, exact: true }).click();
+		await expect(editor).toBeHidden();
+
+		const putCalls = served.calls.filter((call) => call.method === 'PUT' && call.path === served.pathOf(rule.id));
+		expect(putCalls).toHaveLength(1);
+
+		expect(JSON.parse(String(putCalls[0].body))).toMatchObject({
+			organizationId: organizationIdOf(fixture),
+			trigger: { type: 'LINK_CLOSED', mergedOnly: true },
+			actions: [{ type: 'NOTIFY_ASSIGNEES', message: 'Ready for release' }]
+		});
+
+		await expect.poll(() => ruleNames(page)).toEqual([rule.name]);
+		let newDocument = false;
+		page.once('framenavigated', (frame) => {
+			newDocument = frame === page.mainFrame();
+		});
+		const read = page.waitForRequest(
+			(req) =>
+				newDocument &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				new URL(req.url()).origin === MOCK_API_ORIGIN &&
+				new URL(req.url()).pathname === ROUTE
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await read).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([
+			expect.objectContaining({
+				id: rule.id,
+				trigger: { type: 'LINK_CLOSED', mergedOnly: true },
+				actions: rule.actions
+			})
+		]);
+		await expect(rulesHeading(page)).toBeVisible();
+
+		const row = ruleRows(page).filter({ hasText: rule.name });
+		await expect(row).toContainText(`${T.triggers.LINK_CLOSED} · ${T.MERGED_ONLY} → ${T.actions.NOTIFY_ASSIGNEES}`);
+
+		await rowButton(page, T.EDIT, rule.name).click();
+		await expect(dialogOf(page).getByTestId('automation-merged-only')).toBeChecked();
+		expect(served.calls.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))).toEqual(
+			putCalls
+		);
+	});
+
+	test('removing the middle action of a rule preserves the two surrounding actions', async ({ page, fixture }) => {
+		const rule = ruleOf('bbbb0000-0000-4000-8000-000000000231', 'Prepare work for review', {
+			actions: [
+				{ type: 'SET_STATUS', category: 'done' },
+				{ type: 'SET_PRIORITY', priority: 'high' },
+				{ type: 'NOTIFY_ASSIGNEES', message: 'Please review this task' }
+			]
+		});
+		await turnAutomationsOnHere(page);
+		const served = await serveAutomations(page, { templates: [], rules: [rule] });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await rowButton(page, T.EDIT, rule.name).click();
+		const editor = dialogOf(page);
+		const remove = (type: string) =>
+			editor.getByRole('button', { name: T.REMOVE + ': ' + T.actions[type], exact: true });
+		const retained = [rule.actions[0], rule.actions[2]];
+		const checkEditor = async () => {
+			await expect(remove('SET_PRIORITY')).toHaveCount(0);
+			await expect(remove('SET_STATUS')).toBeVisible();
+			await expect(remove('NOTIFY_ASSIGNEES')).toBeVisible();
+			await expect(editor.getByRole('textbox', { name: T.MESSAGE, exact: true })).toHaveValue(
+				'Please review this task'
+			);
+		};
+		await remove('SET_PRIORITY').click();
+		await checkEditor();
+		await editor.getByRole('button', { name: T.SAVE, exact: true }).click();
+		await expect(editor).toBeHidden();
+		const writes = () => served.calls.filter((c) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(c.method));
+		expect(writes().map((c) => [c.method, c.path])).toEqual([['PUT', served.pathOf(rule.id)]]);
+		const body = JSON.parse(String(writes()[0].body));
+		expect(body.organizationId).toBe(organizationIdOf(fixture));
+		expect(body.actions).toEqual(retained);
+
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const read = page.waitForRequest(
+			(req) =>
+				reloaded &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				req.url().split('?')[0] === MOCK_API_ORIGIN + ROUTE
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await read).response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([expect.objectContaining({ id: rule.id, actions: retained })]);
+		await rowButton(page, T.EDIT, rule.name).click();
+		await checkEditor();
+		expect(writes()).toHaveLength(1);
+	});
+
+	test('a refused automation switch rolls back only its own rule', async ({ page, fixture }) => {
+		await turnAutomationsOnHere(page);
+		const first = ruleOf('bbbb0000-0000-4000-8000-000000000274', 'Notify the reviewer', { position: 0 });
+		const second = ruleOf('bbbb0000-0000-4000-8000-000000000275', 'Notify the assignee', { position: 1 });
+		const script: ServedScript = { templates: [], rules: [first, second] };
+		const served = await serveAutomations(page, script);
+		const firstUrl = MOCK_API_ORIGIN + served.pathOf(first.id),
+			secondUrl = MOCK_API_ORIGIN + served.pathOf(second.id);
+		let releaseFirst!: () => void;
+		const firstGate = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		let releaseList!: () => void;
+		const listGate = new Promise<void>((resolve) => {
+			releaseList = resolve;
+		});
+		const writes: Array<{ url: string; body: unknown }> = [];
+		page.on('request', (req) => {
+			if (req.method() === 'PUT' && [firstUrl, secondUrl].includes(req.url().split('?')[0]))
+				writes.push({ url: req.url().split('?')[0], body: req.postDataJSON() });
+		});
+		await page.route(
+			(url) => url.origin + url.pathname === firstUrl,
+			async (route) => {
+				if (route.request().method() !== 'PUT') return route.fallback();
+				await firstGate;
+				return route.fulfill({
+					status: 500,
+					headers: CORS_HEADERS,
+					json: { statusCode: 500, message: 'Rule change refused' }
+				});
+			}
+		);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const toggle = (name: string) =>
+			page.getByRole('switch', { name: filled('SWITCH_ARIA', { name }), exact: true });
+		const firstSwitch = toggle(first.name),
+			secondSwitch = toggle(second.name);
+		await expect(firstSwitch).toBeChecked();
+		await expect(secondSwitch).toBeChecked();
+		const responseFor = (url: string) =>
+			page.waitForResponse((resp) => resp.request().method() === 'PUT' && resp.url().split('?')[0] === url);
+		try {
+			const held = page.waitForRequest((req) => req.method() === 'PUT' && req.url().split('?')[0] === firstUrl);
+			await firstSwitch.click();
+			await held;
+			await expect(firstSwitch).not.toBeChecked();
+			script.holdList = listGate;
+			const [accepted] = await Promise.all([responseFor(secondUrl), secondSwitch.click()]);
+			expect(accepted.ok()).toBe(true);
+			expect(await accepted.json()).toMatchObject({ id: second.id, isEnabled: false });
+			await expect(secondSwitch).not.toBeChecked();
+			const refused = responseFor(firstUrl);
+			releaseFirst();
+			expect((await refused).status()).toBe(500);
+			await expect(firstSwitch).toBeChecked();
+			await expect(secondSwitch).not.toBeChecked();
+		} finally {
+			releaseFirst();
+			releaseList();
+		}
+		const body = { tenantId: tenantIdOf(fixture), organizationId: organizationIdOf(fixture), isEnabled: false };
+		expect(writes).toEqual([
+			{ url: firstUrl, body },
+			{ url: secondUrl, body }
+		]);
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const fresh = page.waitForRequest(
+			(req) =>
+				reloaded &&
+				req.frame() === page.mainFrame() &&
+				req.method() === 'GET' &&
+				req.url().split('?')[0] === MOCK_API_ORIGIN + ROUTE
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const list = await (await fresh).response();
+		expect(list?.ok()).toBe(true);
+		expect(await list!.json()).toEqual([
+			expect.objectContaining({ id: first.id, isEnabled: true }),
+			expect.objectContaining({ id: second.id, isEnabled: false })
+		]);
+		await expect(firstSwitch).toBeChecked();
+		await expect(secondSwitch).not.toBeChecked();
+	});
+
+	test('refreshing an automation history shows a new run for the same rule', async ({ page, fixture }) => {
+		await turnAutomationsOnHere(page);
+		const rule = ruleOf('bbbb0000-0000-4000-8000-000000000339', 'Route completed tasks', { position: 0 });
+		const path = ROUTE + '/' + rule.id + '/runs';
+		const original = {
+			id: 'bbc00000-0000-4000-8000-000000000001',
+			ruleId: rule.id,
+			taskId: fixture.ids.task,
+			eventKey: 'completed-first',
+			triggerType: 'STATUS_CHANGED',
+			outcome: 'APPLIED',
+			depth: 0,
+			createdAt: dayIso(-2),
+			details: { note: 'Marked the release ready' }
+		};
+		const latest = {
+			...original,
+			id: 'bbc00000-0000-4000-8000-000000000002',
+			eventKey: 'completed-next',
+			outcome: 'FAILED',
+			createdAt: dayIso(-1),
+			details: { note: 'Attempted to mark the release ready' },
+			error: 'The destination status is archived'
+		};
+		const runs = [original];
+		const served = await serveAutomations(page, { templates: [], rules: [rule], runs });
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect(rulesHeading(page)).toBeVisible();
+		await rowButton(page, T.HISTORY, rule.name).click();
+		const history = dialogOf(page);
+		const heading = history.getByRole('heading', {
+			name: filled('HISTORY_TITLE', { name: rule.name }),
+			exact: true
+		});
+		await expect(heading).toBeVisible();
+		const entries = history.getByRole('listitem');
+		await expect(entries).toHaveCount(1);
+		await expect(entries.first().getByText(original.details.note, { exact: true })).toBeVisible();
+		await expect(entries.first().getByText(T.outcomes.APPLIED, { exact: true })).toBeVisible();
+		const readsBefore = served.countOf('GET', path);
+		runs.unshift(latest);
+		const [request] = await Promise.all([
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + path
+			),
+			history.getByRole('button', { name: T.REFRESH, exact: true }).click()
+		]);
+		expect(Object.fromEntries(new URL(request.url()).searchParams)).toEqual({
+			organizationId: organizationIdOf(fixture),
+			limit: '50'
+		});
+		const response = await request.response();
+		expect(response?.status()).toBe(200);
+		expect(await response!.json()).toEqual([latest, original]);
+		await expect(heading).toBeVisible();
+		await expect(entries).toHaveCount(2);
+		await expect(entries.first().getByText(latest.error, { exact: true })).toBeVisible();
+		await expect(entries.first().getByText(T.outcomes.FAILED, { exact: true })).toBeVisible();
+		await expect(entries.last().getByText(original.details.note, { exact: true })).toBeVisible();
+		await expect(entries.last().getByText(T.outcomes.APPLIED, { exact: true })).toBeVisible();
+		expect(served.countOf('GET', path)).toBe(readsBefore + 1);
+		expect(served.calls.filter((call) => call.method !== 'GET')).toEqual([]);
 	});
 });

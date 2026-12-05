@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { Locator } from '@playwright/test';
 
 import { expect, test, type Page, type Shield } from '../../fixtures';
-import { APP_ORIGIN, mockReset, signInAndVisit } from '../../helpers';
+import { APP_ORIGIN, mockReset, signInAndVisit, type BootstrapFixture } from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -12,7 +12,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * (`/settings/team/import`, `app/[locale]/(main)/settings/team/import/page.tsx` →
  * `core/components/settings/pages/time-import/time-import-settings-page.tsx`), on lane-b (app
  * `http://localhost:3032`, mock `http://127.0.0.1:3996`, control `3998`, `playwright/test-servers.ts` `LANE_PORTS`).
- * Entries mode only: the workspace import is touched in test 15, as far as the mode switch reaches it.
+ * The entries cases use the manual-time permission. The whole-workspace case also grants client and project
+ * permissions and serves the client list, client creation and a refused project creation on the loopback API.
  *
  * ## Where the numbers came from
  *
@@ -55,8 +56,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * fails `timeLogSchema` (`core/types/schemas/timer/time-log.schema.ts`). Both are stubbed with a store-backed
  * `page.route` on the **mock origin** (`suites/lane-a/api-tokens-settings-ui.spec.ts:275-360` is the pattern), each
  * answer restating the mock's CORS answer (`mock-gauzy-server.mjs:1087-1101`, `OPTIONS` → 204 at `:1097-1101`) —
- * the page sits on `localhost:3032`, the API on `127.0.0.1:3996`. `route.fetch()` is never called; only the
- * permissions stub uses `route.fallback()` (to let the mock answer the read that follows a Retry).
+ * the page sits on `localhost:3032`, the API on `127.0.0.1:3996`. The workspace recovery case also reads the
+ * loopback project's listing with `route.fetch()` to include the saved project in subsequent replies.
  *
  * A POST answer must carry a UUID `id` (`baseEntitySchema` in `core/types/schemas`): with `id: 'probe-log-1'` the app
  * logged `Add manual time validation failed: … id: Invalid UUID` for a row it had just saved (`probe-3.log` P7), so
@@ -126,13 +127,12 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *
  * 1. **The mock's default role cannot import.** `mock-gauzy-server.mjs:49` gives five permissions and
  *    `ALLOW_MANUAL_TIME` is not one of them, so the page as it stands shows the no-permission notice (test 12);
- *    every other test signs in with `scenario.extraPermissions: ['ALLOW_MANUAL_TIME']`. This is the fixture's
- *    choice, not a defect.
+ *    the entries cases grant `ALLOW_MANUAL_TIME` through the fixture.
  * 2. **The workspace import is not offered to this fixture role.** With `extraPermissions: ['ALLOW_MANUAL_TIME']`
  *    only, `useWorkspaceImport`'s `rights.canStart` is false and the flow renders the `NO_RIGHTS` notice
  *    (`workspace-import-flow.tsx:54-66`) instead of its own file drop — measured: 0 file inputs, the notice's two
- *    sentences. Test 15 therefore pins the switch and that notice, not a workspace upload; the workspace import
- *    itself is out of scope for this file.
+ *    sentences. Test 15 pins the switch and that notice. The workspace import case grants the additional
+ *    permissions and follows a ready entry through the refusal of its project.
  * 3. **A file whose headers are all recognised and still miss a required part is refused outright**, not sent to
  *    the Columns step: `time-import-columns.ts:567-569` (`isMissing && !canChooseColumns`), which is why
  *    `no-time.csv` gets `These columns are missing: start time and end time or duration.` (test 4) while a file with
@@ -570,6 +570,30 @@ const sectionText = async (page: Page) => {
 const pickFile = async (page: Page, name: string, buffer: Buffer, mimeType = 'text/csv') =>
 	page.locator('input[type=file]').setInputFiles({ name, mimeType, buffer });
 
+/**
+ * A field select's accessible name: the label's own words and its requirement chip, space separated
+ * (`Date Required`, `Start time Required`, `End time One of the two`, and plain `Member` — `probe5-1.log`).
+ */
+const fieldCombo = (fieldKey: string, requirementKey?: string) =>
+	[
+		msg(`timeImport.mapping.fields.${fieldKey}`),
+		...(requirementKey ? [msg(`timeImport.columns.${requirementKey}`)] : [])
+	].join(' ');
+/**
+ * One pick of one of these selects. Only the popup of the select that is open is a **visible**
+ * `role="listbox"`: a closed popup stays mounted, hidden, and carries the same option names
+ * (`probe8-1.log` printed two `select-content` nodes with one visible; `subset-2.log` is where a plain
+ * `getByRole('option')` resolved to two). Escape closes it and the wait makes the next pick unambiguous
+ * (the whole flow is measured in `probe9-1.log`).
+ */
+const chooseColumn = async (page: Page, comboName: string, columnName: string) => {
+	const combo = page.getByRole('combobox', { name: comboName, exact: true });
+	await combo.click();
+	await page.locator('[role="listbox"]:visible').getByRole('option', { name: columnName, exact: true }).click();
+	await page.keyboard.press('Escape');
+	await expect(page.locator('[role="listbox"]:visible')).toHaveCount(0);
+};
+
 const downloadOf = async (page: Page, button: Locator) => {
 	const downloadPromise = page.waitForEvent('download');
 	await button.click();
@@ -610,6 +634,95 @@ const ROW_2_LINE = `Row 2 ${flat(rangeOf('2026-11-03T08:00:00.000Z', '2026-11-03
 const ROW_3_LINE = `Row 3 ${flat(rangeOf('2026-11-03T10:00:00.000Z', '2026-11-03T11:00:00.000Z'))} · 1h 0m`;
 /** A ready row the run never reached still shows its own range and duration (`time-import-row.tsx:104-126`). */
 const ROW_4_LINE = `Row 4 ${flat(rangeOf('2026-11-03T12:00:00.000Z', '2026-11-03T12:30:00.000Z'))} · 0h 30m`;
+
+const workspaceClientName = 'Beacon Studio';
+const workspaceProjectName = 'Autumn survey';
+const workspaceClientId = '11111111-1111-4111-8111-111111111111';
+const workspaceProjectId = '117065bc-19be-4828-af5e-fe14af1fca63';
+const contactsPath = '/api/organization-contact';
+const projectsPath = '/api/organization-projects';
+
+function workspaceFiles() {
+	const csv = (name: string, text: string) => ({ name, mimeType: 'text/csv', buffer: Buffer.from(text) });
+	return [
+		csv('clients.csv', `Name\n${workspaceClientName}\n`),
+		csv('projects.csv', `Name,Client\n${workspaceProjectName},${workspaceClientName}\n`),
+		csv(
+			'time-entries.csv',
+			`date,start time,end time,project,notes\n2026-11-03,09:00,10:00,${workspaceProjectName},Survey planning\n`
+		)
+	];
+}
+
+async function openWorkspaceImport(
+	page: Page,
+	fixture: BootstrapFixture,
+	outcome: 'refused' | 'response lost' | 'created',
+	files = workspaceFiles()
+) {
+	const savedClients: Record<string, unknown>[] = [];
+	const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
+	let readBackClient = false;
+	let readBackProject = false;
+	let savedProject: Record<string, unknown> | undefined;
+	const time = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
+	await page.route(
+		(url) =>
+			url.origin === MOCK_API_ORIGIN &&
+			[contactsPath, `${contactsPath}/pagination`, projectsPath].includes(url.pathname),
+		async (route) => {
+			const request = route.request();
+			const path = new URL(request.url()).pathname;
+			if (request.method() === 'GET' && path === `${contactsPath}/pagination`) {
+				readBackClient ||= savedClients.length > 0;
+				return route.fulfill({
+					headers: CORS_HEADERS,
+					json: { items: savedClients, total: savedClients.length }
+				});
+			}
+			if (request.method() === 'GET' && path === projectsPath && savedProject) {
+				// Keep the fixture's existing projects alongside the imported project.
+				const response = await route.fetch();
+				const listing = await response.json();
+				readBackProject = true;
+				return route.fulfill({
+					response,
+					json: { ...listing, items: [...listing.items, savedProject], total: listing.total + 1 }
+				});
+			}
+			if (request.method() !== 'POST' || (path !== contactsPath && path !== projectsPath))
+				return route.fallback();
+			const body = request.postDataJSON() as Record<string, unknown>;
+			writes.push({ path, body });
+			if (path === contactsPath) {
+				const client = { ...body, id: workspaceClientId };
+				savedClients.push(client);
+				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: client });
+			}
+			if (outcome !== 'refused') {
+				savedProject = { ...body, id: workspaceProjectId, public: false, owner: null, code: null };
+				if (outcome === 'created')
+					return route.fulfill({ status: 201, headers: CORS_HEADERS, json: savedProject });
+				return route.fulfill({
+					status: 503,
+					headers: CORS_HEADERS,
+					json: { message: 'Project service unavailable' }
+				});
+			}
+			return route.fulfill({
+				status: 422,
+				headers: CORS_HEADERS,
+				json: { message: 'Project could not be created' }
+			});
+		}
+	);
+	await signInAndVisit(page, fixture, PAGE, {
+		scenario: { extraPermissions: ['ALLOW_MANUAL_TIME', 'ORG_CONTACT_ADD', 'ORG_CONTACT_VIEW', 'ORG_PROJECT_ADD'] }
+	});
+	await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
+	await page.getByTestId('workspace-import-files').setInputFiles(files);
+	return { time, writes, files, readBackClient: () => readBackClient, readBackProject: () => readBackProject };
+}
 
 const allowedOnly = { scenario: { extraPermissions: ['ALLOW_MANUAL_TIME'] } };
 
@@ -953,29 +1066,6 @@ test.describe('time import settings ui', () => {
 			.getByRole('combobox')
 			.evaluateAll((nodes) => nodes.map((node) => (node.textContent ?? '').replace(/\s+/g, ' ').trim()));
 		report('columnsStep', { combos, blocker: await section.locator('[role=status]').innerText() });
-		/**
-		 * A field select's accessible name: the label's own words and its requirement chip, space separated
-		 * (`Date Required`, `Start time Required`, `End time One of the two`, and plain `Member` — `probe5-1.log`).
-		 */
-		const fieldCombo = (fieldKey: string, requirementKey?: string) =>
-			[
-				msg(`timeImport.mapping.fields.${fieldKey}`),
-				...(requirementKey ? [msg(`timeImport.columns.${requirementKey}`)] : [])
-			].join(' ');
-		/**
-		 * One pick of one of these selects. Only the popup of the select that is open is a **visible**
-		 * `role="listbox"`: a closed popup stays mounted, hidden, and carries the same option names
-		 * (`probe8-1.log` printed two `select-content` nodes with one visible; `subset-2.log` is where a plain
-		 * `getByRole('option')` resolved to two). Escape closes it and the wait makes the next pick unambiguous
-		 * (the whole flow is measured in `probe9-1.log`).
-		 */
-		const chooseColumn = async (comboName: string, columnName: string, exact = true) => {
-			const combo = page.getByRole('combobox', { name: comboName, exact: true });
-			await combo.click();
-			await page.locator('[role="listbox"]:visible').getByRole('option', { name: columnName, exact }).click();
-			await page.keyboard.press('Escape');
-			await expect(page.locator('[role="listbox"]:visible')).toHaveCount(0);
-		};
 		const missingParts = [
 			msg('timeImport.mapping.fields.DATE'),
 			msg('timeImport.mapping.fields.START_TIME'),
@@ -1009,10 +1099,10 @@ test.describe('time import settings ui', () => {
 		).toBeVisible();
 		expect(served.conflictQueries).toEqual([]);
 
-		await chooseColumn(fieldCombo('DATE', 'REQUIRED'), 'k1');
-		await chooseColumn(fieldCombo('START_TIME', 'REQUIRED'), 'k2');
-		await chooseColumn(fieldCombo('END_TIME', 'ONE_OF_TWO'), 'k3');
-		await chooseColumn(fieldCombo('MEMBER'), 'k4');
+		await chooseColumn(page, fieldCombo('DATE', 'REQUIRED'), 'k1');
+		await chooseColumn(page, fieldCombo('START_TIME', 'REQUIRED'), 'k2');
+		await chooseColumn(page, fieldCombo('END_TIME', 'ONE_OF_TWO'), 'k3');
+		await chooseColumn(page, fieldCombo('MEMBER'), 'k4');
 		// the columns are chosen; only the way the dates are written is still open
 		await expect(section.locator('[role=status]')).toHaveText(msg('timeImport.mapping.DATE_FORMAT_MISSING'));
 		await expect(continueButton).toBeDisabled();
@@ -1065,6 +1155,66 @@ test.describe('time import settings ui', () => {
 			}
 		]);
 		expect(served.posts).toEqual([]);
+		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('editing columns in the preview imports the corrected note from the same file', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		const served = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+		const section = page.locator('#time-import');
+		await expect(section).toBeVisible();
+		const initial = 'Internal working note';
+		const corrected = 'Approved design review';
+		const file = [
+			['Workday', CSV_HEADERS.startTime, CSV_HEADERS.endTime, CSV_HEADERS.notes, 'Revised memo'].join(','),
+			['2026-11-03', '09:00', '10:00', initial, corrected].join(',')
+		].join('\n');
+		const fileName = 'weekly-hours.csv';
+		await pickFile(page, fileName, Buffer.from(file));
+
+		const columns = section.getByRole('heading', { name: msg('timeImport.COLUMNS_TITLE'), exact: true });
+		const preview = section.getByRole('heading', { name: msg('timeImport.PREVIEW_TITLE'), exact: true });
+		const reviewRows = section.getByRole('button', {
+			name: msg('timeImport.mapping.CONTINUE', { count: 1 }),
+			exact: true
+		});
+		await expect(columns).toBeVisible();
+		await chooseColumn(page, fieldCombo('DATE', 'REQUIRED'), 'Workday');
+		await reviewRows.click();
+		await expect(preview).toBeVisible();
+		await expect(section).toContainText(initial);
+		await expect(section).not.toContainText(corrected);
+
+		await section.getByRole('button', { name: msg('timeImport.mapping.EDIT'), exact: true }).click();
+		await expect(columns).toBeVisible();
+		await expect(section).toContainText(msg('timeImport.mapping.DESCRIPTION', { fileName }));
+		await chooseColumn(page, fieldCombo('NOTES'), 'Revised memo');
+		await reviewRows.click();
+		await expect(preview).toBeVisible();
+		await expect(section).toContainText(corrected);
+		await expect(section).not.toContainText(initial);
+		expect(served.posts).toHaveLength(0);
+
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ACTION', { count: 1 }), exact: true }).click();
+		await expect(section.getByRole('heading', { name: msg('timeImport.REPORT_TITLE'), exact: true })).toBeVisible();
+		await expect(section).toContainText(msg('timeImport.DONE_TITLE', { count: 1 }));
+		await expect(section).toContainText(msg('timeImport.DONE_DESCRIPTION', { duration: '1h 0m' }));
+		await expect(section).toContainText(corrected);
+		await expect(section).not.toContainText(initial);
+		expect(served.posts).toHaveLength(1);
+		expect(served.posts[0]).toMatchObject({
+			status: 201,
+			body: {
+				description: corrected,
+				employeeId: fixture.ids.employee,
+				startedAt: '2026-11-03T08:00:00.000Z',
+				stoppedAt: '2026-11-03T09:00:00.000Z'
+			}
+		});
 		expect(consoleFindings(shield)).toEqual([]);
 	});
 
@@ -1482,9 +1632,49 @@ test.describe('time import settings ui', () => {
 			true
 		);
 
-		served.stopFailingPermissions();
+		// A background permissions read may arrive while Playwright is scrolling to Retry.
+		// The fixture recovers on the user's actual click so that read cannot dismiss the notice first.
+		const retryLabel = msg('timeImport.RETRY');
+		const retryMark = 'fixture-time-import-retry';
+		await page.evaluate(
+			({ label, mark }) => {
+				const recoverOnRetry = (event: MouseEvent) => {
+					if (
+						!event.isTrusted ||
+						!(event.target instanceof Element) ||
+						event.target.closest('button')?.textContent?.trim() !== label
+					)
+						return;
+					document.removeEventListener('click', recoverOnRetry, true);
+					performance.mark(mark);
+				};
+				document.addEventListener('click', recoverOnRetry, true);
+			},
+			{ label: retryLabel, mark: retryMark }
+		);
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === PERMISSIONS_ROUTE,
+			async (route) => {
+				if (
+					route.request().method() === 'GET' &&
+					(await page.evaluate((mark) => performance.getEntriesByName(mark, 'mark').length > 0, retryMark))
+				)
+					served.stopFailingPermissions();
+				return route.fallback();
+			}
+		);
 		const readsBefore = served.permissionsReads();
-		await page.getByRole('button', { name: msg('timeImport.RETRY'), exact: true }).click();
+		const accepted = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === PERMISSIONS_ROUTE &&
+				response.status() === 200
+			);
+		});
+		await page.getByRole('button', { name: retryLabel, exact: true }).click();
+		await accepted;
 		await expect(page.locator('#time-import input[type=file]')).toBeVisible({ timeout: 30_000 });
 		report('afterLoadRetry', {
 			permissionsReadsBefore: readsBefore,
@@ -1495,6 +1685,130 @@ test.describe('time import settings ui', () => {
 		// re-read after the Retry is pinned: `use-time-import-access.ts:65-69` invalidates the permissions query
 		expect(served.permissionsReads()).toBeGreaterThan(readsBefore);
 		expect(await sectionText(page)).toContain(flatMsg('timeImport.DROP_TITLE'));
+	});
+
+	test('a workspace import keeps the client and stops before saving time when the project is refused', async ({
+		page,
+		fixture
+	}) => {
+		const { time, writes, files, readBackClient } = await openWorkspaceImport(page, fixture, 'refused');
+		const project = page
+			.locator('#workspace-import-plan')
+			.getByRole('listitem')
+			.filter({ has: page.getByText(workspaceProjectName, { exact: true }) });
+		await expect(project.getByText(workspaceClientName, { exact: true })).toBeVisible();
+		const confirm = page.getByRole('button', { name: 'Import 1 entry', exact: true });
+		await expect(confirm).toBeEnabled();
+		expect(time.lookups()).toEqual([expect.objectContaining({ employeeId: fixture.ids.employee })]);
+		expect(writes).toEqual([]);
+		expect(time.posts).toEqual([]);
+		await confirm.click();
+
+		const progress = page.locator('#workspace-import-progress');
+		await expect(
+			progress.getByText(msg('timeImport.workspace.FAILED_TITLE', { name: workspaceProjectName }), {
+				exact: true
+			})
+		).toBeVisible();
+		await expect(progress).toContainText(msg('timeImport.workspace.FAILED_DESCRIPTION'));
+		const step = (name: string) =>
+			progress.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+		await expect(step('Clients')).toContainText('1 created · 0 reused · 0 failed');
+		await expect(step('Clients')).toContainText('Done');
+		await expect(step('Projects')).toContainText('0 created · 0 reused · 1 failed');
+		await expect(step('Projects')).toContainText('Failed');
+		await expect(step('Labels')).toContainText('Waiting');
+		expect(readBackClient()).toBe(true);
+
+		// A fresh page plans the saved client as existing, even though its project was refused.
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
+		await page.getByTestId('workspace-import-files').setInputFiles(files[0]);
+		const plan = page.locator('#workspace-import-plan');
+		await expect(plan.getByText('Already in the workspace', { exact: true })).toBeVisible();
+		await expect(plan.getByText(workspaceClientName, { exact: true })).toBeVisible();
+		await expect(plan).toContainText(msg('timeImport.workspace.NOTHING_TO_DO'));
+		const scope = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+		expect(writes).toEqual([
+			{
+				path: contactsPath,
+				body: {
+					...scope,
+					name: workspaceClientName,
+					primaryEmail: null,
+					primaryPhone: null,
+					notes: null,
+					contactType: 'CLIENT'
+				}
+			},
+			{
+				path: projectsPath,
+				body: expect.objectContaining({
+					...scope,
+					name: workspaceProjectName,
+					organizationContactId: workspaceClientId,
+					teams: [expect.objectContaining({ id: fixture.ids.teamA })]
+				})
+			}
+		]);
+		expect(time.posts).toEqual([]);
+	});
+
+	test('retrying a workspace import reuses the project saved before the service error', async ({ page, fixture }) => {
+		const { time, writes, files, readBackProject } = await openWorkspaceImport(page, fixture, 'response lost');
+		const confirm = page.getByRole('button', { name: 'Import 1 entry', exact: true });
+		await expect(confirm).toBeEnabled();
+		await confirm.click();
+		const progress = page.locator('#workspace-import-progress');
+		await expect(
+			progress.getByText(msg('timeImport.workspace.FAILED_TITLE', { name: workspaceProjectName }), {
+				exact: true
+			})
+		).toBeVisible();
+		expect(readBackProject()).toBe(true);
+		expect(time.posts).toEqual([]);
+		expect(writes.map((write) => write.path)).toEqual([contactsPath, projectsPath]);
+		expect(writes[1].body).toMatchObject({
+			organizationContactId: workspaceClientId,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			teams: [expect.objectContaining({ id: fixture.ids.teamA })]
+		});
+
+		await progress.getByRole('button', { name: 'Choose other files', exact: true }).click();
+		await page.getByTestId('workspace-import-files').setInputFiles(files);
+		const plan = page.locator('#workspace-import-plan');
+		await expect(plan.getByText('Already in the workspace', { exact: true })).toHaveCount(2);
+		await expect(plan.getByText(workspaceClientName, { exact: true })).toBeVisible();
+		await expect(plan.getByText(workspaceProjectName, { exact: true })).toBeVisible();
+		await expect(plan.getByText('To create', { exact: true })).toHaveCount(0);
+		await confirm.click();
+
+		await expect(page.getByRole('heading', { name: 'Report', exact: true })).toBeVisible();
+		await expect(page.locator('#time-import')).toContainText(msg('timeImport.DONE_TITLE', { count: 1 }));
+		for (const name of ['Clients', 'Projects']) {
+			const step = progress.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+			await expect(step).toContainText('0 created · 1 reused · 0 failed');
+		}
+		expect(writes.map((write) => write.path)).toEqual([contactsPath, projectsPath]);
+		expect(time.posts).toEqual([
+			{
+				status: 201,
+				body: {
+					description: 'Survey planning',
+					isBillable: false,
+					startedAt: '2026-11-03T08:00:00.000Z',
+					stoppedAt: '2026-11-03T09:00:00.000Z',
+					projectId: workspaceProjectId,
+					employeeId: fixture.ids.employee,
+					organizationTeamId: fixture.ids.teamA,
+					organizationId: fixture.ids.organizationA,
+					tenantId: fixture.ids.tenantA,
+					logType: 'MANUAL',
+					source: 'BROWSER'
+				}
+			}
+		]);
 	});
 
 	test('the choice between the two imports, and the switch once a file is on its way', async ({
@@ -1541,5 +1855,135 @@ test.describe('time import settings ui', () => {
 		report('tablistsAfterFile', { tablists });
 		expect(tablists).toEqual([msg('timeImport.filter.LABEL')]);
 		expect(consoleFindings(shield)).toEqual([]);
+	});
+
+	test('mapping two unnamed CSV columns by position imports the chosen date and description', async ({
+		page,
+		fixture
+	}) => {
+		const served = await serveTimeImport(page, {}, `/api/organization/${fixture.ids.organizationA}`);
+		await signInAndVisit(page, fixture, PAGE, allowedOnly);
+		const section = page.locator('#time-import'),
+			note = 'Site walkthrough';
+		const csv = [
+			['', CSV_HEADERS.startTime, '', CSV_HEADERS.endTime].join(','),
+			['2026-11-03', '09:00', note, '10:15'].join(',')
+		].join('\n');
+		await pickFile(page, 'columns.csv', Buffer.from(csv));
+		await expect(
+			section.getByRole('heading', { name: msg('timeImport.COLUMNS_TITLE'), exact: true })
+		).toBeVisible();
+		const first = msg('timeImport.mapping.UNNAMED_COLUMN', { position: 1 }),
+			third = msg('timeImport.mapping.UNNAMED_COLUMN', { position: 3 });
+		await chooseColumn(page, fieldCombo('DATE', 'REQUIRED'), first);
+		await chooseColumn(page, fieldCombo('NOTES'), third);
+		await expect(
+			section.getByRole('combobox', { name: fieldCombo('DATE', 'REQUIRED'), exact: true })
+		).toContainText(first);
+		await expect(section.getByRole('combobox', { name: fieldCombo('NOTES'), exact: true })).toContainText(third);
+		await section
+			.getByRole('button', { name: msg('timeImport.mapping.CONTINUE', { count: 1 }), exact: true })
+			.click();
+		await expect(
+			section.getByRole('heading', { name: msg('timeImport.PREVIEW_TITLE'), exact: true })
+		).toBeVisible();
+		await expect(section).toContainText(note);
+		expect(served.posts).toHaveLength(0);
+		await section.getByRole('button', { name: msg('timeImport.IMPORT_ACTION', { count: 1 }), exact: true }).click();
+		await expect(section.getByRole('heading', { name: msg('timeImport.REPORT_TITLE'), exact: true })).toBeVisible();
+		await expect(section).toContainText(msg('timeImport.DONE_TITLE', { count: 1 }));
+		await expect(section).toContainText(msg('timeImport.DONE_DESCRIPTION', { duration: '1h 15m' }));
+		expect(served.posts).toHaveLength(1);
+		expect(served.posts[0]).toMatchObject({
+			status: 201,
+			body: {
+				startedAt: '2026-11-03T08:00:00.000Z',
+				stoppedAt: '2026-11-03T09:15:00.000Z',
+				description: note,
+				employeeId: fixture.ids.employee,
+				organizationTeamId: fixture.ids.teamA,
+				tenantId: fixture.ids.tenantA,
+				organizationId: fixture.ids.organizationA,
+				logType: 'MANUAL',
+				source: 'BROWSER'
+			}
+		});
+	});
+
+	test('a workspace JSON file creates the client and project without importing time', async ({ page, fixture }) => {
+		const files = [
+			{
+				name: 'workspace.json',
+				mimeType: 'application/json',
+				buffer: Buffer.from(
+					JSON.stringify({
+						clients: [{ name: workspaceClientName }],
+						projects: [{ name: workspaceProjectName, client: workspaceClientName }]
+					})
+				)
+			}
+		];
+		const { time, writes } = await openWorkspaceImport(page, fixture, 'created', files);
+		const plan = page.locator('#workspace-import-plan');
+		const project = plan
+			.getByRole('listitem')
+			.filter({ has: page.getByText(workspaceProjectName, { exact: true }) });
+		await expect(project.getByText(workspaceClientName, { exact: true })).toBeVisible();
+		await expect(plan.getByText('To create', { exact: true })).toHaveCount(2);
+		const submit = plan.getByRole('button', { name: msg('timeImport.workspace.IMPORT_LISTS_ACTION'), exact: true });
+		expect(writes).toEqual([]);
+		await submit.click();
+		const progress = page.locator('#workspace-import-progress');
+		await expect(progress.getByText(msg('timeImport.workspace.CREATED_TITLE'), { exact: true })).toBeVisible();
+		for (const name of ['Clients', 'Projects']) {
+			const step = progress.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
+			await expect(step).toContainText('1 created · 0 reused · 0 failed');
+			await expect(step.getByText('Done', { exact: true })).toBeVisible();
+		}
+		const scope = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+		expect(writes).toEqual([
+			{
+				path: contactsPath,
+				body: expect.objectContaining({ ...scope, name: workspaceClientName, contactType: 'CLIENT' })
+			},
+			{
+				path: projectsPath,
+				body: expect.objectContaining({
+					...scope,
+					name: workspaceProjectName,
+					organizationContactId: workspaceClientId,
+					teams: [expect.objectContaining({ id: fixture.ids.teamA })]
+				})
+			}
+		]);
+		const freshRead = (path: string) =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + path
+			);
+		const reread = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() => Promise.all([freshRead(contactsPath + '/pagination'), freshRead(projectsPath)]));
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await page.getByRole('tab', { name: 'Whole workspace', exact: true }).click();
+		await page.getByTestId('workspace-import-files').setInputFiles(files);
+		const [clientRead, projectRead] = await reread;
+		for (const [request, id, name] of [
+			[clientRead, workspaceClientId, workspaceClientName],
+			[projectRead, workspaceProjectId, workspaceProjectName]
+		] as const) {
+			const response = await request.response();
+			expect(response?.status()).toBe(200);
+			expect((await response!.json()).items).toContainEqual(expect.objectContaining({ id, name }));
+		}
+		await expect(plan.getByText('Already in the workspace', { exact: true })).toHaveCount(2);
+		await expect(plan.getByText(workspaceClientName, { exact: true })).toBeVisible();
+		await expect(plan.getByText(workspaceProjectName, { exact: true })).toBeVisible();
+		await expect(plan.getByText(msg('timeImport.workspace.NOTHING_TO_DO'), { exact: true })).toBeVisible();
+		await expect(submit).toHaveCount(0);
+		expect(writes).toHaveLength(2);
+		expect(time.posts).toEqual([]);
 	});
 });

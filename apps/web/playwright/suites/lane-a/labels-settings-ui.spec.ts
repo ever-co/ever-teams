@@ -1309,6 +1309,42 @@ test('edit from the row menu: prefilled fields, the PUT, the row after the re-re
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('correcting a duplicate label name saves the same label and leaves its neighbor intact', async ({
+	page,
+	fixture
+}) => {
+	const { api, labels } = await openLabelsPage(page, fixture);
+	const target = labels.followUp.id;
+	const taken = 'Existing label from another session';
+	const corrected = 'Follow up tomorrow';
+	api.setWriteRefusals({ edit: nameTakenRefusal(taken) });
+	await openEditorOfRow(page, target);
+	await swatchOf(page, '#14B8A6').click();
+	await nameFieldOf(page).fill(taken);
+	await saveButtonOf(page).click();
+	await expect(editorAlertsOf(page)).toHaveText(copyOf.nameTaken);
+	await expect(nameFieldOf(page)).toHaveValue(taken);
+	api.setWriteRefusals({ edit: null });
+	await nameFieldOf(page).fill(corrected);
+	await saveButtonOf(page).click();
+	await expect(labelOf(page, target)).toHaveText(printedName(corrected));
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect(labelOf(page, target)).toHaveText(printedName(corrected));
+	await expect(labelOf(page, labels.bug.id)).toHaveText(printedName(labels.bug.name));
+	const edits = api.writesOf('PUT');
+	expect(edits.map((edit) => edit.path)).toEqual([TAGS_ROUTE + '/' + target, TAGS_ROUTE + '/' + target]);
+	expect(edits.map((edit) => bodyOf(edit))).toEqual(
+		[taken, corrected].map((name) => ({
+			name,
+			color: '#14B8A6',
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			organizationTeamId: fixture.ids.teamA
+		}))
+	);
+	expect(api.writesOf('POST')).toEqual([]);
+});
+
 test('an edit refused 409 on the name, and an edit refused 500', async ({ page, fixture, shield }) => {
 	const { api, labels } = await openLabelsPage(page, fixture);
 	api.setWriteRefusals({ edit: nameTakenRefusal('Taken rename') });
@@ -1561,6 +1597,44 @@ test('the catalog adds its picks in one bulk request', async ({ page, fixture, s
 	expect(consoleFindings(shield)).toEqual([]);
 });
 
+test('clearing one catalog category preserves existing labels and the pick from another category', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { api, labels } = await openLabelsPage(page, fixture);
+	await browseButtonOf(page).click();
+	const catalog = catalogOf(page);
+	const type = catalog.getByTestId('label-category-type');
+	const bug = catalogCheckboxOf(page, 'Bug');
+	const enhancement = catalogCheckboxOf(page, 'Enhancement');
+	const frontend = catalogCheckboxOf(page, 'Frontend');
+	await expect(bug).toBeChecked();
+	await expect(bug).toBeDisabled();
+
+	await frontend.click();
+	await type.getByRole('button', { name: `${CATALOG.SELECT_ALL}: ${CATALOG.categories.TYPE}`, exact: true }).click();
+	await expect(enhancement).toBeChecked();
+	await expect(frontend).toBeChecked();
+
+	await type.getByRole('button', { name: `${CATALOG.CLEAR}: ${CATALOG.categories.TYPE}`, exact: true }).click();
+	await expect(bug).toBeChecked();
+	await expect(bug).toBeDisabled();
+	await expect(enhancement).not.toBeChecked();
+	await expect(frontend).toBeChecked();
+	await expect(catalogPickedLineOf(page, 1)).toBeVisible();
+
+	await catalogAddButtonOf(page, 1).click();
+	await expect(catalog).toHaveCount(0, { timeout: 30_000 });
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await expect.poll(() => rowLabelsOf(page), { timeout: 30_000 }).toEqual([...printedNames(labels), 'Frontend']);
+
+	expect(api.writes().map(({ method, path }) => [method, path])).toEqual([['POST', TAGS_BULK_ROUTE]]);
+	const bulk = api.writesOf('POST', TAGS_BULK_ROUTE)[0];
+	expect(bodyOf(bulk).items).toEqual([catalogItemBody('Frontend', catalogColorOf('Frontend'), fixture)]);
+	expect(consoleFindings(shield)).toEqual([]);
+});
+
 test('a hidden catalog selection survives an empty search and both saved labels reopen as added', async ({
 	page,
 	fixture,
@@ -1636,6 +1710,75 @@ test('the catalog when `POST /tags/bulk` is refused 404: one `POST /tags` per la
 	// Only the refused bulk request is excused here: the per-label requests all answered 201.
 	report('console', consoleFindings(shield, [armedRefusal('POST', TAGS_BULK_ROUTE, 404)]));
 	expect(consoleFindings(shield, [armedRefusal('POST', TAGS_BULK_ROUTE, 404)])).toEqual([]);
+});
+
+test('retrying a failed catalog selection saves only the label still selected', async ({ page, fixture, shield }) => {
+	const { api, labels } = await openLabelsPage(page, fixture, {
+		bulkRefusal: { status: 405, message: 'this API has no bulk route' },
+		createRefusal: { status: 409, message: 'Catalog changes could not be applied' }
+	});
+	const initialLabels = printedNames(labels);
+
+	await browseButtonOf(page).click();
+	await pickCatalogLabels(page, 'Enhancement', 'Frontend');
+	await catalogAddButtonOf(page, 2).click();
+
+	await expect.poll(() => api.writesOf('POST', TAGS_BULK_ROUTE).length).toBe(1);
+	await expect.poll(() => api.writesOf('POST', TAGS_ROUTE).length).toBe(2);
+	await expect
+		.poll(async () => await toastShapeOf(page))
+		.toEqual([{ type: 'error', text: copyOf.catalogFailedToast }]);
+
+	await expect(catalogOf(page)).toBeVisible();
+	await expect(catalogPickedLineOf(page, 2)).toHaveCount(1);
+	await expect(catalogCheckboxOf(page, 'Enhancement')).toBeChecked();
+	await expect(catalogCheckboxOf(page, 'Frontend')).toBeChecked();
+
+	await expect.poll(() => rowLabelsOf(page)).toEqual(initialLabels);
+	const namesInBulk = (index: number) =>
+		(bodyOf(api.writesOf('POST', TAGS_BULK_ROUTE)[index]).items as Array<Record<string, unknown>>).map((item) =>
+			String(item.name)
+		);
+
+	expect(namesInBulk(0)).toEqual(['Enhancement', 'Frontend']);
+
+	await catalogCheckboxOf(page, 'Frontend').click();
+	await expect(catalogPickedLineOf(page, 1)).toHaveCount(1);
+	await expect(catalogCheckboxOf(page, 'Frontend')).not.toBeChecked();
+
+	api.setWriteRefusals({ create: null });
+	await catalogAddButtonOf(page, 1).click();
+
+	await expect(catalogOf(page)).toHaveCount(0, { timeout: 30_000 });
+	await page.reload({ waitUntil: 'domcontentloaded' });
+
+	await expect.poll(() => rowLabelsOf(page)).toEqual([...initialLabels, 'Enhancement']);
+
+	await browseButtonOf(page).click();
+	await expect(catalogCheckboxOf(page, 'Enhancement')).toBeChecked();
+	await expect(catalogCheckboxOf(page, 'Enhancement')).toBeDisabled();
+	await expect(catalogCheckboxOf(page, 'Frontend')).toBeEnabled();
+	await expect(catalogCheckboxOf(page, 'Frontend')).not.toBeChecked();
+
+	expect(api.writes().map(({ method, path }) => [method, path])).toEqual([
+		['POST', TAGS_BULK_ROUTE],
+		['POST', TAGS_ROUTE],
+		['POST', TAGS_ROUTE],
+		['POST', TAGS_BULK_ROUTE],
+		['POST', TAGS_ROUTE]
+	]);
+	expect(namesInBulk(1)).toEqual(['Enhancement']);
+	const singleWrites = api.writesOf('POST', TAGS_ROUTE);
+	expect(
+		singleWrites
+			.slice(0, 2)
+			.map((call) => bodyOf(call).name)
+			.sort()
+	).toEqual(['Enhancement', 'Frontend']);
+	expect(bodyOf(singleWrites[2])).toEqual(catalogItemBody('Enhancement', catalogColorOf('Enhancement'), fixture));
+	expect(
+		consoleFindings(shield, [armedRefusal('POST', TAGS_BULK_ROUTE, 405), armedRefusal('POST', TAGS_ROUTE, 409)])
+	).toEqual([]);
 });
 
 test('a catalog add that fails: the partial toast and the refused picks kept', async ({ page, fixture, shield }) => {

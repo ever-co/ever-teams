@@ -663,6 +663,47 @@ const openChat = async (
 };
 
 test.describe('lane-a chat list, unreads and threads', () => {
+	test('Unreads shows a new mention when the open page refreshes its list', async ({ page, fixture }) => {
+		const general = channelOf(ID_GENERAL, 'general', { state: stateOf(ID_GENERAL, { unreadCount: 4 }) });
+		const random = channelOf(ID_RANDOM, 'random');
+		const served = await serveChat(page, { conversations: [general, random] });
+		await page.clock.install();
+		await openChat(page, fixture, '/chat/unreads', { requireShell: false });
+		const card = (id: string) => chatPane(page).locator(`a[href="/chat/${id}"]`);
+		await expect(card(ID_GENERAL)).toContainText(plural('UNREAD_COUNT', 4));
+		await expect(card(ID_RANDOM)).toHaveCount(0);
+
+		const documentStart = await page.evaluate(() => performance.timeOrigin);
+		random.state = stateOf(ID_RANDOM, { unreadCount: 2, mentionCount: 1 });
+		const read = page.waitForRequest((request) => {
+			const url = new URL(request.url());
+			return (
+				url.origin === MOCK_API_ORIGIN &&
+				url.pathname === '/api/chat/conversations' &&
+				request.method() === 'GET'
+			);
+		});
+		await page.clock.fastForward(31_000);
+		const response = await (await read).response();
+		if (!response) throw new Error('The conversation list refresh received no response.');
+		expect(response.status()).toBe(200);
+		const refreshed = await response.json();
+		expect(refreshed.conversations).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					id: ID_RANDOM,
+					state: expect.objectContaining({ unreadCount: 2, mentionCount: 1 })
+				})
+			])
+		);
+		await expect(card(ID_RANDOM)).toContainText(plural('UNREAD_COUNT', 2));
+		await expect(card(ID_RANDOM).getByTitle(plural('MENTION_COUNT', 1), { exact: true })).toBeVisible();
+		await expect(card(ID_GENERAL)).toContainText(plural('UNREAD_COUNT', 4));
+		await expect(page).toHaveURL((url) => url.pathname === '/chat/unreads');
+		expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+		expect(served.writes()).toEqual([]);
+	});
+
 	test('with the deployment flag off, /chat, /chat/unreads and /chat/threads send the reader to / and ask the chat API nothing', async ({
 		page,
 		app,
@@ -1168,7 +1209,10 @@ test.describe('lane-a chat list, unreads and threads', () => {
 			],
 			stateThreads: [{ rootMessageId: 'thread-1', conversationId: ID_GENERAL, unreadReplies: 4 }]
 		});
-		await openChat(page, fixture, `/chat/${ID_RANDOM}`);
+		// This case observes navigation within the conversation list's 15-second freshness window.
+		await page.clock.setFixedTime(new Date());
+		await openChat(page, fixture, `/chat/${ID_RANDOM}`, { requireShell: false });
+		await expect(chatPane(page).getByRole('heading', { name: 'random', level: 1, exact: true })).toBeVisible();
 		await expect.poll(() => page.url(), { timeout: 20_000 }).toBe(`${APP_ORIGIN}/chat/${ID_RANDOM}`);
 		const before = {
 			listReads: served.countOf('GET', '/api/chat/conversations'),
@@ -1553,6 +1597,47 @@ test.describe('lane-a chat list, unreads and threads', () => {
 		expect(flat(await directRow.innerText())).toBe('FT Fixture Teammate 1');
 		expect(await directRow.getAttribute('aria-label')).toBe(null);
 		expect((await page.getByRole('tooltip').allInnerTexts()).map(flat)).toEqual([]);
+	});
+
+	test('searching a folded channel list opens the muted match', async ({ page, fixture }) => {
+		const served = await serveChat(page, {
+			conversations: servedList(fixture),
+			categories: [CATEGORY_ENG, CATEGORY_PROJ]
+		});
+		await openChat(page, fixture, '/chat/' + ID_RANDOM);
+		const nav = chatNav(page);
+		const folded = nav.getByRole('button', { name: new RegExp('^' + T.CHANNELS) });
+		const noisy = nav.locator(`a[href="/chat/${ID_NOISY}"]`);
+		const general = nav.locator(`a[href="/chat/${ID_GENERAL}"]`);
+		const search = nav.getByRole('textbox', { name: T.SEARCH_CONVERSATIONS });
+		await expect(noisy).toBeVisible();
+		await folded.click();
+		await expect(noisy).toHaveCount(0);
+		await expect(general).toBeVisible();
+		await search.fill('noisy');
+		await expect(noisy).toBeVisible();
+		await search.press('Escape');
+		await expect(search).toHaveValue('');
+		await expect(folded).toHaveAttribute('aria-expanded', 'false');
+		await expect(noisy).toHaveCount(0);
+		const messages = `/api/chat/conversations/${ID_NOISY}/messages`;
+		expect(served.countOf('GET', messages)).toBe(0);
+		await search.fill('noisy');
+		await search.press('Enter');
+		await expect(page).toHaveURL(APP_ORIGIN + '/chat/' + ID_NOISY);
+		await expect(search).toHaveValue('');
+		await expect(noisy).toHaveAttribute('aria-current', 'page');
+		// Opening another conversation mounts its own list. Fold it again with the muted channel selected.
+		await expect(folded).toHaveAttribute('aria-expanded', 'true');
+		await folded.click();
+		await expect(folded).toHaveAttribute('aria-expanded', 'false');
+		await expect(noisy).toBeVisible();
+		await expect(chatPane(page).getByRole('heading', { name: 'noisy', level: 1, exact: true })).toBeVisible();
+		await expect.poll(() => served.countOf('GET', messages)).toBeGreaterThan(0);
+		await page.reload();
+		await expect(chatPane(page).getByRole('heading', { name: 'noisy', level: 1, exact: true })).toBeVisible();
+		await expect(general).toContainText('4');
+		expect(served.countOf('POST', '/api/chat/read-all')).toBe(0);
 	});
 
 	test('a folded section keeps what waits for the reader, and lets the muted one go', async ({ page, fixture }) => {

@@ -215,10 +215,14 @@ function report(label: string, traffic: Traffic, email?: string) {
 }
 
 /**
- * Stubs the signed-in user as the mock's real answer with `isEmailVerified` set to false, and records the real answer
+ * Stubs the signed-in user's verification state and records the mock's real answer
  * it edited. The mock is still asked (`route.fetch()`), so its own request log shows the read this stub was built on.
  */
-async function stubUnverifiedUser(page: Page, seen: { user: Record<string, unknown> | null }): Promise<void> {
+async function stubUserVerification(
+	page: Page,
+	seen: { user: Record<string, unknown> | null },
+	isVerified = () => false
+): Promise<void> {
 	await page.route(
 		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === USER_PATH,
 		async (route) => {
@@ -230,7 +234,7 @@ async function stubUnverifiedUser(page: Page, seen: { user: Record<string, unkno
 			return route.fulfill({
 				status: real.status(),
 				headers: CORS_HEADERS,
-				json: { ...original, isEmailVerified: false }
+				json: { ...original, isEmailVerified: isVerified() }
 			});
 		}
 	);
@@ -279,7 +283,7 @@ async function openProfile(
 	options: { unverifiedUser?: boolean; status?: StubAnswer | null }
 ) {
 	const seen = { user: null as Record<string, unknown> | null };
-	if (options.unverifiedUser) await stubUnverifiedUser(page, seen);
+	if (options.unverifiedUser) await stubUserVerification(page, seen);
 	if ('status' in options) await stubStatus(page, options.status ?? null);
 	await signInAndVisit(page, fixture, PROFILE_PATH);
 	const email = typeof seen.user?.email === 'string' ? seen.user.email : undefined;
@@ -499,6 +503,60 @@ test.describe('lane-a · Settings › Profile, the e-mail verification panel and
 
 	// ---------------------------------------------------------------- 7. sending a code from the panel
 
+	test('confirming a profile email with the entered code shows Verified after reload', async ({ page, fixture }) => {
+		const code = '24861357';
+		let verified = false;
+		const seen = { user: null as Record<string, unknown> | null };
+		const writes: Record<string, unknown>[] = [];
+		await stubUserVerification(page, seen, () => verified);
+		await stubStatus(page, STATUS_UNVERIFIED_CODE_SENT);
+		const verifyUrl = MOCK_API_ORIGIN + '/api/auth/email/verify/code';
+		await page.route(
+			(url) => url.origin + url.pathname === verifyUrl,
+			(route) => {
+				if (route.request().method() !== 'POST') return route.fallback();
+				const body = route.request().postDataJSON();
+				writes.push(body);
+				verified = body.code === code && body.email === seen.user?.email;
+				return route.fulfill({
+					status: verified ? 200 : 400,
+					headers: CORS_HEADERS,
+					json: { success: verified }
+				});
+			}
+		);
+		await signInAndVisit(page, fixture, PROFILE_PATH);
+		await expect(chip(page, TEXT.chipNotVerified)).toBeVisible();
+		const slots = page.getByRole('textbox', { name: /Confirmation code\. Character/ });
+		await expect(slots).toHaveCount(code.length);
+		const verify = page.getByRole('button', { name: 'Verify', exact: true });
+		await slots.first().click();
+		await page.keyboard.type(code.slice(0, -1));
+		await expect(verify).toBeDisabled();
+		await page.keyboard.type(code.slice(-1));
+		await verify.click();
+		await expect(chip(page, TEXT.chipVerified)).toBeVisible();
+		await expect(panelTitle(page)).toHaveCount(0);
+		const reloaded = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(request) =>
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						request.url().split('?')[0] === MOCK_API_ORIGIN + USER_PATH
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const answer = await (await reloaded).response();
+		expect(await answer?.json()).toMatchObject({ email: seen.user?.email, isEmailVerified: true });
+		await expect(chip(page, TEXT.chipVerified)).toBeVisible();
+		await expect(panelTitle(page)).toHaveCount(0);
+		expect(writes).toEqual([
+			expect.objectContaining({ code, email: seen.user?.email, tenantId: fixture.ids.tenantA })
+		]);
+	});
+
 	test('7 · the panel sends its own code: one POST, the answer switches to the code-was-sent wording, and the status is read again', async ({
 		page,
 		fixture,
@@ -507,7 +565,7 @@ test.describe('lane-a · Settings › Profile, the e-mail verification panel and
 		const traffic = watchTraffic(page);
 		const sent: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
 		const seen = { user: null as Record<string, unknown> | null };
-		await stubUnverifiedUser(page, seen);
+		await stubUserVerification(page, seen);
 		await stubStatus(page, STATUS_UNVERIFIED_NO_CODE);
 		await stubSendCode(page, sent);
 		await signInAndVisit(page, fixture, PROFILE_PATH);

@@ -241,8 +241,7 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * (`VISIBLE_COUNT = 5`, `limit-attention.tsx:15` — the fixture team has three members, so six flagged members are not
  * reachable); `pdfShareOf` and the workspace date-format variants `core/lib/utils/dashboards/report-workspace-locale.test.ts`
  * pins (the fixture organization carries no workspace format, `mock-gauzy-server.mjs:86-96`, so the browser's own
- * `Intl` is what prints here); the keyboard grid navigation the `sr-only` `HEATMAP_KEYS_HINT` advertises
- * (`limit-heatmap.tsx:1019-1021`); the dead components of finding 10; and what other specs already pin for this page —
+ * `Intl` is what prints here); the dead components of finding 10; and what other specs already pin for this page —
  * `suites/lane-a/reports-gate-by-role-ui.spec.ts` (who may open it) and `suites/api/**` (the Next route twins).
  */
 
@@ -1701,6 +1700,69 @@ test.describe('lane-c · Reports › Weekly limit: what a manager sees and what 
 
 	// ------------------------------------------- 13. the period steps
 
+	test('switching a Sunday workspace from daily limits to weekly and back keeps the same dates', async ({
+		page,
+		fixture
+	}) => {
+		const period = snappedWeekPeriod(dayPeriod(-7), SUNDAY);
+		const tuesday = shiftDays(period.from, 2);
+		const friday = shiftDays(period.from, 5);
+		const member = { employeeId: fixture.ids.employee, name: fixture.names.user, limit: STANDARD_DAY_LIMIT };
+		await serveOrganization(page, fixture.ids.organizationA, { startWeekOn: 'SUNDAY' });
+		const calls = await serveReport(page, {
+			days: [
+				{ offset: offsetOf(tuesday), entries: [{ ...member, seconds: 2 * HOUR }] },
+				{ offset: offsetOf(friday), entries: [{ ...member, seconds: 4 * HOUR }] }
+			]
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		await expect.poll(() => calls.length).toBeGreaterThan(0);
+		const employees = memberIdsOf(fixture);
+		const expectedParams = {
+			'employeeIds[0]': employees[0],
+			'employeeIds[1]': employees[1],
+			'employeeIds[2]': employees[2],
+			startDate: period.from.toISOString(),
+			endDate: period.to.toISOString(),
+			duration: 'day',
+			timeZone: await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		};
+		const waitForPeriod = () =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.method() === 'GET' &&
+					url.origin === MOCK_API_ORIGIN &&
+					url.pathname === REPORT_PATH &&
+					url.searchParams.get('startDate') === expectedParams.startDate &&
+					url.searchParams.get('endDate') === expectedParams.endDate
+				);
+			});
+		await periodGroup(page).getByRole('button', { name: C.THIS_MONTH, exact: true }).click();
+		const [dailyRead] = await Promise.all([
+			waitForPeriod(),
+			presetColumn(page).getByRole('button', { name: C.LAST_WEEK }).click()
+		]);
+		expect((await dailyRead.response())?.status()).toBe(200);
+		expect(Object.fromEntries(new URL(dailyRead.url()).searchParams)).toEqual(expectedParams);
+		const dailyCells = [
+			`${dayLabelOf(tuesday)} · ${trackedOf(2 * HOUR)} of ${hoursOf(STANDARD_DAY_LIMIT)} · 25%`,
+			`${dayLabelOf(friday)} · ${trackedOf(4 * HOUR)} of ${hoursOf(STANDARD_DAY_LIMIT)} · 50%`
+		];
+		await expect.poll(() => cellsWithTimeOf(page), { timeout: 20_000 }).toEqual(dailyCells);
+		const [weeklyRead] = await Promise.all([waitForPeriod(), durationTab(page, L.DURATION_WEEK).click()]);
+		expect((await weeklyRead.response())?.status()).toBe(200);
+		expect(Object.fromEntries(new URL(weeklyRead.url()).searchParams)).toEqual(expectedParams);
+		await expect
+			.poll(() => cellsWithTimeOf(page), { timeout: 20_000 })
+			.toEqual([`${weekLabelOf(period.from)} · ${trackedOf(6 * HOUR)} of ${hoursOf(STANDARD_WEEK_LIMIT)} · 15%`]);
+		await durationTab(page, L.DURATION_DAY).click();
+		await expect(durationTab(page, L.DURATION_DAY)).toHaveAttribute('aria-selected', 'true');
+		await expect.poll(() => cellsWithTimeOf(page), { timeout: 20_000 }).toEqual(dailyCells);
+	});
+
 	test('13 · Previous period steps by a whole month, Next steps back onto the month already read and costs no read', async ({
 		page,
 		fixture
@@ -2053,10 +2115,11 @@ test.describe('lane-c · Reports › Weekly limit: what a manager sees and what 
 		await expect(memberRows(page), 'the exported view has no row').toHaveCount(1);
 
 		await exportButton(page).click();
-		expect(
-			await allTextsOf(page.getByRole('menuitem')),
-			'the day view does not offer exactly PDF by day, PDF by member and CSV (`weekly-limit-export.tsx:306-360`)'
-		).toEqual([L.EXPORT_PDF_BY_DAY, L.EXPORT_PDF_BY_MEMBER, L.CSV]);
+		await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText([
+			L.EXPORT_PDF_BY_DAY,
+			L.EXPORT_PDF_BY_MEMBER,
+			L.CSV
+		]);
 
 		const csvEvent = page.waitForEvent('download');
 		await page.getByRole('menuitem', { name: L.CSV, exact: true }).click();
@@ -2151,10 +2214,11 @@ test.describe('lane-c · Reports › Weekly limit: what a manager sees and what 
 		await expect(memberRows(page), 'the weekly row did not arrive').toHaveCount(1);
 
 		await exportButton(page).click();
-		expect(
-			await allTextsOf(page.getByRole('menuitem')),
-			'the weekly view does not offer exactly PDF by week, PDF by member and CSV'
-		).toEqual([L.EXPORT_PDF_BY_WEEK, L.EXPORT_PDF_BY_MEMBER, L.CSV]);
+		await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText([
+			L.EXPORT_PDF_BY_WEEK,
+			L.EXPORT_PDF_BY_MEMBER,
+			L.CSV
+		]);
 
 		const csvEvent = page.waitForEvent('download');
 		await page.getByRole('menuitem', { name: L.CSV, exact: true }).click();
@@ -2289,5 +2353,61 @@ test.describe('lane-c · Reports › Weekly limit: what a manager sees and what 
 			'the bad answer logged something other than the validation failure'
 		).toEqual([]);
 		expect(shield.pageErrors(), 'the bad answer threw a page error').toEqual([]);
+	});
+
+	test('arrow keys reveal the next member’s over-limit day and return to the original row', async ({
+		page,
+		fixture
+	}) => {
+		const [offsetA, offsetB] = periodDayOffsets(2);
+		const manager = (seconds: number) => ({
+			employeeId: fixture.ids.employee,
+			name: fixture.names.user,
+			seconds,
+			limit: STANDARD_DAY_LIMIT
+		});
+		await serveReport(page, {
+			days: [
+				{ offset: offsetA, entries: [manager(2 * HOUR)] },
+				{
+					offset: offsetB,
+					entries: [
+						manager(4 * HOUR),
+						{
+							employeeId: fixture.ids.teammateEmployee,
+							name: fixture.names.teammate,
+							seconds: 12 * HOUR,
+							limit: STANDARD_DAY_LIMIT
+						}
+					]
+				}
+			]
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const dayA = dayLabelOf(localDay(offsetA)),
+			dayB = dayLabelOf(localDay(offsetB));
+		const section = heatmapSection(page, L.HEATMAP_TITLE_DAYS);
+		const person = memberRow(page, fixture.names.user);
+		const teammate = memberRow(page, fixture.names.teammate);
+		const startName = `${dayA} · ${trackedOf(2 * HOUR)} of ${hoursOf(STANDARD_DAY_LIMIT)} · 25%`;
+		const nextName = `${dayB} · ${trackedOf(4 * HOUR)} of ${hoursOf(STANDARD_DAY_LIMIT)} · 50%`;
+		const overName = `${dayB} · ${trackedOf(12 * HOUR)} of ${hoursOf(STANDARD_DAY_LIMIT)} · 150% · ${copy(L.REMAINING_OVER, { duration: trackedOf(4 * HOUR) })}`;
+		const start = person.getByRole('gridcell', { name: startName, exact: true });
+		const next = person.getByRole('gridcell', { name: nextName, exact: true });
+		const over = teammate.getByRole('gridcell', { name: overName, exact: true });
+		await start.focus();
+		await expect(start).toBeFocused();
+		await page.keyboard.press('ArrowRight');
+		await expect(next).toBeFocused();
+		await page.keyboard.press('ArrowDown');
+		await expect(over).toBeFocused();
+		await expect(over).toHaveAttribute('tabindex', '0');
+		await expect(section.getByText(overName, { exact: true })).toBeVisible();
+		await page.keyboard.press('ArrowUp');
+		await expect(next).toBeFocused();
+		await expect(next).toHaveAttribute('tabindex', '0');
+		await expect(over).toHaveAttribute('tabindex', '-1');
+		await expect(section.getByText(nextName, { exact: true })).toBeVisible();
+		await expect(section.getByText(overName, { exact: true })).toHaveCount(0);
 	});
 });

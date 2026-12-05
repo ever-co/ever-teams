@@ -1230,4 +1230,45 @@ test.describe('lane-c · /auth/workspace: the chooser, its list and its Continue
 			expect(shield.pageErrors(), 'the refusal threw nothing in the page').toEqual([]);
 		});
 	}
+
+	test('Enter in the workspace search keeps the chooser open until the matching workspace is selected', async ({
+		page,
+		context
+	}) => {
+		const accessToken = syntheticAccessToken('user-1', 'org-2', 'workspace-search');
+		const calls = await serveWorkspaceSignIn(page, { status: 200, accessToken });
+		const workspaces = Array.from({ length: 7 }, (_, i) =>
+			workspaceEntry(`Workspace ${i + 1}`, [teamRow(`team-${i + 1}`, `Group ${i + 1}`, 1)])
+		);
+		await openChooser(page, context, workspaces);
+		const search = page.getByRole('searchbox', { name: AUTH.workspace.SEARCH });
+		const target = rowsOf(page).filter({ hasText: 'Workspace 6' });
+		const signIns = () =>
+			calls.filter((call) => call.method === 'POST' && call.pathname === API_PREFIX + SIGNIN_WORKSPACE_PATH);
+		await search.fill('Workspace 6');
+		await expect(rowsOf(page)).toHaveCount(1);
+		await expect(target).toHaveAttribute('aria-pressed', 'false');
+		const chooserUrl = page.url();
+		await search.press('Enter');
+		await expect(search).toBeFocused();
+		await expect(page).toHaveURL(chooserUrl);
+		await expect(target).toHaveAttribute('aria-pressed', 'false');
+		expect(signIns()).toHaveLength(0);
+
+		await target.click();
+		await expect(target).toHaveAttribute('aria-pressed', 'true');
+		await continueButton(page).click();
+		await expect.poll(() => new URL(page.url()).pathname, { timeout: 30_000 }).toBe('/');
+		await waitForShellReady(page);
+		expect(signIns().map((call) => JSON.parse(call.body ?? '{}'))).toEqual([
+			{
+				email: SESSION_EMAIL,
+				token: 'workspace-token-Workspace 6',
+				defaultTeamId: 'team-6',
+				lastTeamId: 'team-6'
+			}
+		]);
+		const cookies = await context.cookies();
+		expect(cookies.find((cookie) => cookie.name === 'auth-token')?.value).toBe(accessToken);
+	});
 });

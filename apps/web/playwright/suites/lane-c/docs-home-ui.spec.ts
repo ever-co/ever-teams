@@ -1,7 +1,14 @@
 import { expect, test, type Page, type Shield } from '../../fixtures';
 import type { APIRequestContext, Locator } from '@playwright/test';
 
-import { APP_ORIGIN, mockReset, signInAndVisit, type BootstrapFixture, type MockScenario } from '../../helpers';
+import {
+	APP_ORIGIN,
+	mockReset,
+	overrideRuntimeEnv,
+	signInAndVisit,
+	type BootstrapFixture,
+	type MockScenario
+} from '../../helpers';
 import { MOCK_ORIGIN } from '../../test-servers';
 
 /**
@@ -157,6 +164,11 @@ const MOCK_API_ORIGIN = new URL(MOCK_ORIGIN).origin;
 /** `docsService.BASE` (`core/services/client/api/docs/docs.service.ts:29`) on the mock origin, proxy-prefixed. */
 const DOCS_PREFIX = '/api/plugins/docs';
 const DOCS_BASE = '/api/plugins/docs/documents';
+// Stored ZIP containing Handbook.md with a heading and a paragraph about the planning day.
+const handbookArchive = Buffer.from(
+	'UEsDBBQAAAAAAABgIVwSxmIZLwAAAC8AAAALAAAASGFuZGJvb2subWQjIFRlYW0gaGFuZGJvb2sKCk91ciBwbGFubmluZyBkYXkgaXMgVGh1cnNkYXkuClBLAQIUABQAAAAAAABgIVwSxmIZLwAAAC8AAAALAAAAAAAAAAAAAACAAQAAAABIYW5kYm9vay5tZFBLBQYAAAAAAQABADkAAABYAAAAAAA=',
+	'base64'
+);
 const DOCS_COUNT = `${DOCS_BASE}/count`;
 
 /** Synthetic ids: the lane mock holds no document of its own. */
@@ -323,6 +335,7 @@ const PAGE_CONTENT = {
 };
 
 type DocsStub = {
+	pages?: Array<Record<string, unknown>>;
 	/** The availability count: a number, `404`/`500` (answered here), or unset = let the read reach the mock. */
 	count?: number | 404 | 500;
 	/** Answer the two list reads at all; unset leaves every docs read to the mock. */
@@ -350,18 +363,15 @@ async function stubDocs(page: Page, fixture: BootstrapFixture, stub: DocsStub = 
 	const state: StubState = { restored: new Set(), created: null };
 
 	const treeRows = (): Array<Record<string, unknown>> => [
-		...TREE_ROWS(fixture),
+		...(stub.pages ?? TREE_ROWS(fixture)),
+		...(state.created ? [state.created] : []),
 		...TRASH_ROWS(fixture)
 			.filter((row) => state.restored.has(String(row.id)))
 			.map((row) => ({ ...row, isArchived: false, archivedAt: null }))
 	];
 	const trashRows = (): Array<Record<string, unknown>> =>
 		stub.trashRows === false ? [] : TRASH_ROWS(fixture).filter((row) => !state.restored.has(String(row.id)));
-	const knownRows = (): Array<Record<string, unknown>> => [
-		...treeRows(),
-		...trashRows(),
-		...(state.created ? [state.created] : [])
-	];
+	const knownRows = (): Array<Record<string, unknown>> => [...treeRows(), ...trashRows()];
 
 	await page.route(
 		(url) => url.origin === MOCK_API_ORIGIN && url.pathname.startsWith(DOCS_PREFIX),
@@ -399,7 +409,9 @@ async function stubDocs(page: Page, fixture: BootstrapFixture, stub: DocsStub = 
 					index: body.index ?? 0,
 					visibility: body.visibility ?? 'ORGANIZATION',
 					updatedAt: '2026-01-10T09:00:00.000Z',
-					...PAGE_CONTENT
+					...(body.icon ? { icon: body.icon } : {}),
+					contentJson: body.contentJson ?? PAGE_CONTENT.contentJson,
+					contentHtml: body.contentHtml ?? PAGE_CONTENT.contentHtml
 				});
 				state.created = created;
 				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: created });
@@ -439,7 +451,7 @@ async function stubDocs(page: Page, fixture: BootstrapFixture, stub: DocsStub = 
 					return route.fulfill({
 						status: 200,
 						headers: CORS_HEADERS,
-						json: { ...row, ...PAGE_CONTENT, canWrite: true }
+						json: { ...PAGE_CONTENT, ...row, canWrite: true }
 					});
 				}
 			}
@@ -623,6 +635,190 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 			docsConsoleErrors(shield),
 			`no docs read reported a console error here: ${docsConsoleErrors(shield).join(' | ')}`
 		).toEqual([]);
+	});
+
+	test('closing a running Docs import shows its completion and reopens the same report', async ({
+		page,
+		fixture
+	}) => {
+		const imports = DOCS_PREFIX + '/imports';
+		const jobId = 'background-handbook-import';
+		const jobPath = imports + '/' + jobId;
+		const title = 'Team handbook';
+		const summary = '1 imported, 0 skipped, 0 failed';
+		const running = {
+			id: jobId,
+			status: 'RUNNING',
+			phase: 'TREE',
+			fileName: 'notes.zip',
+			totalItems: 1,
+			processedItems: 0,
+			importedCount: 0,
+			skippedCount: 0,
+			failedCount: 0
+		};
+		const completed = {
+			...running,
+			status: 'COMPLETED',
+			phase: 'DONE',
+			processedItems: 1,
+			importedCount: 1,
+			report: {
+				items: [
+					{
+						path: 'Handbook.md',
+						kind: 'PAGE',
+						status: 'IMPORTED',
+						documentId: 'background-handbook',
+						name: title
+					}
+				]
+			}
+		};
+
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_DOCS_IMPORT_ENABLED: 'true' });
+		await stubDocs(page, fixture, { count: 3, lists: true, single: true });
+		let uploads = 0;
+		let reads = 0;
+		let dialogClosed = false;
+		let release!: () => void;
+		const closed = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && (url.pathname === imports || url.pathname === jobPath),
+			async (route) => {
+				const request = route.request();
+				const path = new URL(request.url()).pathname;
+				if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (path === imports && request.method() === 'GET')
+					return route.fulfill({ headers: CORS_HEADERS, json: { items: [], maxZipBytes: 1048576 } });
+				if (path === imports && request.method() === 'POST') {
+					uploads++;
+					return route.fulfill({ status: 201, headers: CORS_HEADERS, json: running });
+				}
+				if (path === jobPath && request.method() === 'GET') {
+					reads++;
+					const result = dialogClosed ? completed : running;
+					await closed;
+					return route.fulfill({ headers: CORS_HEADERS, json: result });
+				}
+				return route.fallback();
+			}
+		);
+		await signInAndVisit(page, fixture, '/docs');
+		const open = docsPane(page).getByRole('button', { name: 'Import', exact: true });
+		const dialog = page.getByRole('dialog', { name: 'Import pages', exact: true });
+		await open.click();
+		await dialog
+			.locator('input[type=file]')
+			.setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: handbookArchive });
+		try {
+			await dialog.getByRole('button', { name: 'Start import', exact: true }).click();
+			await expect(dialog.getByText('0 of 1 steps', { exact: true })).toBeVisible();
+			await expect.poll(() => reads).toBeGreaterThan(0);
+			await dialog
+				.locator('[data-slot="dialog-footer"]')
+				.getByRole('button', { name: 'Close', exact: true })
+				.click();
+			await expect(dialog).toBeHidden();
+			dialogClosed = true;
+		} finally {
+			release();
+		}
+		await expect(page.locator('[data-sonner-toast]').getByText(summary, { exact: true })).toBeVisible();
+		expect(reads).toBeGreaterThan(1);
+		await expect(dialog).toBeHidden();
+		await open.click();
+		await expect(dialog.getByText(summary, { exact: true })).toBeVisible();
+		await expect(dialog.getByRole('button', { name: title, exact: true })).toBeVisible();
+		expect(uploads).toBe(1);
+	});
+
+	test('imports a Markdown archive into Private and opens its page from the report', async ({ page, fixture }) => {
+		const documentId = 'imported-team-handbook';
+		const title = 'Team handbook';
+		const paragraph = 'Our planning day is Thursday.';
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_DOCS_IMPORT_ENABLED: 'true' });
+		const state = await stubDocs(page, fixture, { count: 3, lists: true, single: true });
+		const forms: FormData[] = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === DOCS_PREFIX + '/imports',
+			async (route) => {
+				const request = route.request();
+				if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (request.method() === 'GET')
+					return route.fulfill({ headers: CORS_HEADERS, json: { items: [], maxZipBytes: 1048576 } });
+				if (request.method() !== 'POST') return route.fallback();
+				const data = request.postDataBuffer();
+				if (!data) return route.fulfill({ status: 400, headers: CORS_HEADERS, body: 'Missing archive' });
+				const form = await new Response(new Uint8Array(data), {
+					headers: { 'content-type': request.headers()['content-type'] }
+				}).formData();
+				forms.push(form);
+				state.created = pageRow(fixture, documentId, {
+					name: title,
+					visibility: form.get('visibility'),
+					contentJson: {
+						type: 'doc',
+						content: [
+							{ type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: title }] },
+							{ type: 'paragraph', content: [{ type: 'text', text: paragraph }] }
+						]
+					},
+					contentHtml: `<h1>${title}</h1><p>${paragraph}</p>`
+				});
+				return route.fulfill({
+					status: 201,
+					headers: CORS_HEADERS,
+					json: {
+						id: 'handbook-import',
+						status: 'COMPLETED',
+						phase: 'DONE',
+						fileName: 'notes.zip',
+						totalItems: 1,
+						processedItems: 1,
+						importedCount: 1,
+						skippedCount: 0,
+						failedCount: 0,
+						report: {
+							items: [{ path: 'Handbook.md', kind: 'PAGE', status: 'IMPORTED', documentId, name: title }]
+						}
+					}
+				});
+			}
+		);
+		await signInAndVisit(page, fixture, '/docs');
+		await docsPane(page).getByRole('button', { name: 'Import', exact: true }).click();
+		const dialog = page.getByRole('dialog', { name: 'Import pages', exact: true });
+		await dialog.getByRole('radio', { name: 'Private', exact: true }).click();
+		await dialog
+			.locator('input[type=file]')
+			.setInputFiles({ name: 'notes.zip', mimeType: 'application/zip', buffer: handbookArchive });
+		await dialog.getByRole('button', { name: 'Start import', exact: true }).click();
+		await expect(dialog.getByText('1 imported, 0 skipped, 0 failed', { exact: true })).toBeVisible();
+		expect(forms).toHaveLength(1);
+		const [form] = forms;
+		expect([...form.keys()].sort()).toEqual(['file', 'organizationId', 'visibility']);
+		expect(form.get('visibility')).toBe('PRIVATE');
+		expect(form.get('organizationId')).toBe(fixture.ids.organizationA);
+		const file = form.get('file');
+		if (!file || typeof file === 'string') throw new Error('The import contained no archive file');
+		expect(file.name).toBe('notes.zip');
+		expect(Buffer.from(await file.arrayBuffer()).equals(handbookArchive)).toBe(true);
+		const [detail] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'GET' &&
+					new URL(response.url()).origin === MOCK_API_ORIGIN &&
+					new URL(response.url()).pathname === DOCS_BASE + '/' + documentId
+			),
+			dialog.getByRole('button', { name: title, exact: true }).click()
+		]);
+		expect(detail.ok()).toBe(true);
+		await expect(page).toHaveURL(new RegExp('/docs/' + documentId + '$'));
+		await expect(breadcrumb(page).locator('li[aria-current="page"]')).toHaveText(title);
+		await expect(docsPane(page).locator('[contenteditable="true"]')).toContainText(paragraph);
 	});
 
 	test("B · the count answered the mock's own {items,total} — available, because NaN is not an error", async ({
@@ -887,6 +1083,277 @@ test.describe('lane-c · whether Docs is offered at all (use-docs-availability.t
 });
 
 test.describe('lane-c · the page tree on the Docs home (docs-tree.tsx, use-docs-tree.ts:37-67)', () => {
+	test('duplicating a document with its subpages opens the copied tree and preserves the original', async ({
+		page,
+		fixture
+	}) => {
+		const pages = TREE_ROWS(fixture);
+		const parentName = NAMES[PARENT_ID],
+			childName = NAMES[CHILD_ID],
+			copyName = 'Copy of ' + parentName;
+		const rootId = 'copied-handbook',
+			childId = 'copied-chapter';
+		await openDocs(page, fixture, '/docs/' + PARENT_ID, { count: 3, lists: true, single: true, pages });
+		const subpages = page.getByRole('region', { name: 'Sub-pages', exact: true });
+		const childLink = subpages.getByRole('link', { name: childName, exact: true });
+		await expect(childLink).toHaveAttribute('href', '/docs/' + CHILD_ID);
+		const duplicatePath = DOCS_BASE + '/' + PARENT_ID + '/duplicate';
+		const writes: unknown[] = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === duplicatePath,
+			(route) => {
+				if (route.request().method() === 'OPTIONS')
+					return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (route.request().method() !== 'POST') return route.fallback();
+				const body = route.request().postDataJSON();
+				writes.push(body);
+				const copy = pageRow(fixture, rootId, { name: body.name });
+				pages.push(copy);
+				if (body.deep === true) pages.push(pageRow(fixture, childId, { name: childName, parentId: rootId }));
+				return route.fulfill({ status: 201, headers: CORS_HEADERS, json: copy });
+			}
+		);
+		const parentItem = treeItem(page, PARENT_ID);
+		await parentItem.hover();
+		await parentItem.getByRole('button', { name: 'Page actions', exact: true }).click();
+		const detailRead = (id: string) =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					new URL(req.url()).origin === MOCK_API_ORIGIN &&
+					new URL(req.url()).pathname === DOCS_BASE + '/' + id
+			);
+		const rootRead = detailRead(rootId);
+		await page.getByRole('menuitem', { name: 'Duplicate with sub-pages', exact: true }).click();
+		const rootResponse = await (await rootRead).response();
+		expect(rootResponse?.status()).toBe(200);
+		expect(await rootResponse!.json()).toMatchObject({ id: rootId, name: copyName, parentId: null });
+		await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + rootId);
+		await expect(titleField(page).first()).toHaveValue(copyName);
+		await expect(childLink).toHaveAttribute('href', '/docs/' + childId);
+		const childRead = detailRead(childId);
+		await childLink.click();
+		const read = await (await childRead).response();
+		expect(read?.status()).toBe(200);
+		expect(await read!.json()).toMatchObject({ id: childId, parentId: rootId, name: childName });
+		await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + childId);
+		await expect(titleField(page).first()).toHaveValue(childName);
+		const originalRead = detailRead(PARENT_ID);
+		await page.goto(APP_ORIGIN + '/docs/' + PARENT_ID, { waitUntil: 'domcontentloaded' });
+		const originalResponse = await (await originalRead).response();
+		expect(originalResponse?.status()).toBe(200);
+		expect(await originalResponse!.json()).toMatchObject({ id: PARENT_ID, name: parentName, parentId: null });
+		await expect(titleField(page).first()).toHaveValue(parentName);
+		await expect(subpages.getByRole('link')).toHaveCount(1);
+		await expect(childLink).toHaveAttribute('href', '/docs/' + CHILD_ID);
+		expect(writes).toEqual([
+			{ deep: true, name: copyName, organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA }
+		]);
+	});
+
+	test('moving a document under another page keeps its subpage with it after reload', async ({ page, fixture }) => {
+		const pages = TREE_ROWS(fixture);
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true, pages });
+		const movePath = DOCS_BASE + '/' + PARENT_ID + '/move';
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname === movePath,
+			async (route) => {
+				if (route.request().method() !== 'POST') return route.fallback();
+				const parent = pages.find((row) => row.id === PARENT_ID);
+				if (!parent) throw new Error('Missing fixture parent');
+				const { parentId, index } = route.request().postDataJSON();
+				Object.assign(parent, { parentId, index });
+				return route.fulfill({ headers: CORS_HEADERS, json: parent });
+			}
+		);
+		const parentItem = treeItem(page, PARENT_ID);
+		await parentItem.hover();
+		await parentItem.getByRole('button', { name: 'Page actions', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Move to…', exact: true }).click();
+		const dialog = page.getByRole('dialog', { name: 'Move to…' });
+		const choices = dialog.getByRole('list', { name: 'Move to…' }).getByRole('button');
+		await expect(choices).toHaveText([NAMES[SIBLING_ID]]);
+		const [moved] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'POST' &&
+					response.url().split('?')[0] === MOCK_API_ORIGIN + movePath
+			),
+			choices.getByText(NAMES[SIBLING_ID], { exact: true }).click()
+		]);
+		expect(moved.ok()).toBe(true);
+		expect(moved.request().postDataJSON()).toEqual({
+			parentId: SIBLING_ID,
+			index: 0,
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		await expect(dialog).toBeHidden();
+		const expand = async (id: string) => {
+			const item = treeItem(page, id);
+			await expect(item).toBeVisible();
+			if ((await item.getAttribute('aria-expanded')) === 'false') await treeRow(page, id).press('ArrowRight');
+			await expect(item).toHaveAttribute('aria-expanded', 'true');
+		};
+		const read = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((request) => {
+					const url = new URL(request.url());
+					return (
+						request.method() === 'GET' &&
+						request.frame() === page.mainFrame() &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === DOCS_BASE &&
+						url.searchParams.get('archived') === 'exclude' &&
+						url.searchParams.get('where[organizationId]') === fixture.ids.organizationA &&
+						url.searchParams.get('where[tenantId]') === fixture.ids.tenantA
+					);
+				})
+			);
+		const [request] = await Promise.all([read, page.reload({ waitUntil: 'domcontentloaded' })]);
+		const stored = await request.response();
+		expect(stored?.status()).toBe(200);
+		expect((await stored!.json()).items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: SIBLING_ID, parentId: null }),
+				expect.objectContaining({ id: PARENT_ID, parentId: SIBLING_ID, index: 0 }),
+				expect.objectContaining({ id: CHILD_ID, parentId: PARENT_ID, index: 0 })
+			])
+		);
+		await expand(SIBLING_ID);
+		await expand(PARENT_ID);
+		for (const [index, id] of [SIBLING_ID, PARENT_ID, CHILD_ID].entries()) {
+			await expect(treeItem(page, id)).toHaveAttribute('aria-level', String(index + 1));
+			await expect(treeRow(page, id)).toHaveText(NAMES[id]);
+		}
+		expect(docsWrites(requests).map((request) => [request.method, request.path])).toEqual([['POST', movePath]]);
+	});
+
+	test('creating a subpage from its parent preserves its place in the document tree after reload', async ({
+		page,
+		fixture
+	}) => {
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true, create: true });
+		const parent = treeItem(page, PARENT_ID);
+		await parent.hover();
+		await parent.getByRole('button', { name: 'New sub-page', exact: true }).click();
+		await expect(page).toHaveURL(`${APP_ORIGIN}/docs/${CREATED_ID}`);
+		await expect(titleField(page).first()).toHaveValue(TEXT.untitled);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(breadcrumb(page).getByRole('link', { name: NAMES[PARENT_ID], exact: true })).toHaveAttribute(
+			'href',
+			'/docs/' + PARENT_ID
+		);
+		await expect(breadcrumb(page).locator('li[aria-current="page"]')).toHaveText(TEXT.untitled);
+		await expect(parent).toBeVisible();
+		if ((await parent.getAttribute('aria-expanded')) === 'false') {
+			await treeRow(page, PARENT_ID).focus();
+			await page.keyboard.press('ArrowRight');
+		}
+		await expect(parent).toHaveAttribute('aria-expanded', 'true');
+		await expect(treeRow(page, CREATED_ID)).toBeVisible();
+		await expect(treeItem(page, CREATED_ID)).toHaveAttribute('aria-level', '2');
+		await expect(treeRow(page, CREATED_ID)).toHaveText(TEXT.untitled);
+		const writes = docsWrites(requests);
+		expect(writes.map((r) => [r.method, r.path])).toEqual([['POST', DOCS_BASE]]);
+		const body = JSON.parse(writes[0].body ?? '{}');
+		expect(body).toMatchObject({
+			kind: 'PAGE',
+			name: TEXT.untitled,
+			parentId: PARENT_ID,
+			visibility: 'ORGANIZATION',
+			index: 1,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		});
+		expect(body).not.toHaveProperty('organizationTeamId');
+	});
+
+	test('using End in the document tree opens the last root page with the keyboard', async ({ page, fixture }) => {
+		const requests = docsRequestsSeen(page, '/docs');
+		const siblingHref = `/docs/${SIBLING_ID}`;
+
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true });
+		const parent = treeRow(page, PARENT_ID);
+		const child = treeRow(page, CHILD_ID);
+		const sibling = treeRow(page, SIBLING_ID);
+		const item = treeItem(page, PARENT_ID);
+
+		await expect(parent).toBeVisible();
+		await expect(sibling).toHaveCount(1);
+		await expect(sibling).toHaveAttribute('href', siblingHref);
+		await expect(item).toHaveAttribute('aria-expanded', 'false');
+		await expect(child).toHaveCount(0);
+
+		await parent.focus();
+		await page.keyboard.press('ArrowRight');
+		await expect(item).toHaveAttribute('aria-expanded', 'true');
+		await expect(child).toBeVisible();
+		await expect(parent).toBeFocused();
+
+		await page.keyboard.press('ArrowRight');
+		await expect(child).toBeFocused();
+
+		await page.keyboard.press('End');
+		await expect(sibling).toBeFocused();
+
+		await page.keyboard.press('Home');
+		await expect(parent).toBeFocused();
+
+		await page.keyboard.press('End');
+		await expect(sibling).toBeFocused();
+
+		const beforeOpen = requests.length;
+		await page.keyboard.press('Enter');
+
+		await expect(page).toHaveURL(`${APP_ORIGIN}${siblingHref}`);
+		await expect(titleField(page).first()).toHaveValue(NAMES[SIBLING_ID]);
+		await expect(breadcrumb(page).locator('li[aria-current="page"]')).toHaveText(NAMES[SIBLING_ID]);
+
+		expect(requests.slice(beforeOpen)).toContainEqual(
+			expect.objectContaining({ method: 'GET', path: `${DOCS_BASE}/${SIBLING_ID}` })
+		);
+		expect(requests.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toEqual([]);
+	});
+
+	test('the document tree supports keyboard navigation to a nested page', async ({ page, fixture }) => {
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true });
+		const parent = treeRow(page, PARENT_ID);
+		const child = treeRow(page, CHILD_ID);
+		const item = treeItem(page, PARENT_ID);
+		await expect(item).toHaveAttribute('aria-expanded', 'false');
+		await parent.focus();
+		await page.keyboard.press('ArrowRight');
+		await expect(item).toHaveAttribute('aria-expanded', 'true');
+		await expect(child).toBeVisible();
+		await expect(parent).toBeFocused();
+		await page.keyboard.press('ArrowRight');
+		await expect(child).toBeFocused();
+		await page.keyboard.press('ArrowLeft');
+		await expect(parent).toBeFocused();
+		await page.keyboard.press('ArrowLeft');
+		await expect(item).toHaveAttribute('aria-expanded', 'false');
+		await expect(child).toHaveCount(0);
+		await page.keyboard.press('ArrowRight');
+		await expect(child).toBeVisible();
+		await page.keyboard.press('ArrowRight');
+		await expect(child).toBeFocused();
+		const beforeOpen = requests.length;
+		await page.keyboard.press('Enter');
+		await expect(page).toHaveURL(`${APP_ORIGIN}/docs/${CHILD_ID}`);
+		await expect(titleField(page).first()).toHaveValue(NAMES[CHILD_ID]);
+		await expect(breadcrumb(page).locator('li[aria-current="page"]')).toHaveText(NAMES[CHILD_ID]);
+		expect(requests.slice(beforeOpen)).toContainEqual(
+			expect.objectContaining({ method: 'GET', path: `${DOCS_BASE}/${CHILD_ID}` })
+		);
+		expect(requests.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toEqual([]);
+	});
+
 	test('G · three pages, their titles, the child under its parent, and opening it', async ({
 		page,
 		fixture,
@@ -1323,5 +1790,352 @@ test.describe('lane-c · the Docs trash (docs-trash.tsx, use-docs-tree.ts:70-81)
 		).toHaveCount(0);
 		expect(await docsWritesLogged(mock), 'nothing was written').toEqual([]);
 		expect(shield.pageErrors(), `the page threw: ${shield.pageErrors().join(' | ')}`).toEqual([]);
+	});
+
+	test('creating meeting notes from a template keeps the agenda and action checklist after reopening', async ({
+		page,
+		fixture
+	}) => {
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', { count: 3, lists: true, single: true, create: true });
+		const name = 'Meeting notes';
+		const create = page.waitForResponse(
+			(resp) => resp.url() === MOCK_API_ORIGIN + DOCS_BASE && resp.request().method() === 'POST'
+		);
+		await docsPane(page)
+			.getByRole('button', { name: /Meeting notes/ })
+			.click();
+		const response = await create;
+		expect(response.status()).toBe(201);
+		const posted = response.request().postDataJSON();
+		expect(posted).toMatchObject({
+			name,
+			icon: '🗓️',
+			visibility: 'ORGANIZATION',
+			parentId: null,
+			kind: 'PAGE',
+			tenantId: fixture.ids.tenantA,
+			organizationId: fixture.ids.organizationA
+		});
+		const headings = ['Attendees', 'Agenda', 'Notes', 'Action items'];
+		const paragraph = { type: 'paragraph' };
+		const bullets = { type: 'bulletList', content: [{ type: 'listItem', content: [paragraph] }] };
+		const todo = {
+			type: 'taskList',
+			content: [{ type: 'taskItem', attrs: { checked: false }, content: [paragraph] }]
+		};
+		const blocks = [bullets, bullets, paragraph, todo];
+		expect(posted.contentJson).toEqual({
+			type: 'doc',
+			content: headings.flatMap((heading, index) => [
+				{ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: heading }] },
+				blocks[index]
+			])
+		});
+		const html = await page.evaluate((fragment) => {
+			const template = new DOMParser().parseFromString(fragment, 'text/html');
+			return {
+				headings: [...template.querySelectorAll('h2')].map((heading) => heading.textContent),
+				unchecked: template.querySelectorAll(
+					'ul[data-type="taskList"] li[data-type="taskItem"][data-checked="false"]'
+				).length
+			};
+		}, posted.contentHtml);
+		expect(html).toEqual({ headings, unchecked: 1 });
+		const editor = editableEditor(page);
+		const checkEditor = async () => {
+			await expect(titleField(page).first()).toHaveValue(name);
+			await expect(editor.getByRole('heading', { level: 2 })).toHaveText(headings);
+			const structures = await editor.getByRole('heading', { level: 2 }).evaluateAll((nodes) =>
+				nodes.map((node) => {
+					const next = node.nextElementSibling;
+					return [node.textContent, next?.tagName, next?.querySelectorAll('li').length];
+				})
+			);
+			expect(structures).toEqual([
+				['Attendees', 'UL', 1],
+				['Agenda', 'UL', 1],
+				['Notes', 'P', 0],
+				['Action items', 'UL', 1]
+			]);
+			const check = editor.getByRole('checkbox');
+			await expect(check).toHaveCount(1);
+			await expect(check).not.toBeChecked();
+		};
+		await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + CREATED_ID);
+		await checkEditor();
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						new URL(req.url()).origin === MOCK_API_ORIGIN &&
+						new URL(req.url()).pathname === DOCS_BASE + '/' + CREATED_ID
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const read = await (await fresh).response();
+		expect(read?.status()).toBe(200);
+		expect(await read!.json()).toMatchObject({
+			id: CREATED_ID,
+			name,
+			contentJson: posted.contentJson,
+			contentHtml: posted.contentHtml
+		});
+		await checkEditor();
+		expect(docsWrites(requests).map((request) => [request.method, request.path])).toEqual([['POST', DOCS_BASE]]);
+	});
+
+	test('undoing a trashed subpage restores it under its parent while the other page stays open', async ({
+		page,
+		fixture
+	}) => {
+		const pages = TREE_ROWS(fixture);
+		const child = pages.find((row) => row.id === CHILD_ID)!;
+		const siblingPath = '/docs/' + SIBLING_ID;
+		const requests = docsRequestsSeen(page, siblingPath);
+		await openDocs(page, fixture, siblingPath, { count: 3, lists: true, single: true, pages });
+		const archive = DOCS_BASE + '/' + CHILD_ID + '/archive',
+			restore = DOCS_BASE + '/' + CHILD_ID + '/unarchive';
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [archive, restore].includes(url.pathname),
+			(route) => {
+				const req = route.request();
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() !== 'POST') return route.fallback();
+				const archiving = new URL(req.url()).pathname === archive;
+				const body = req.postDataJSON();
+				if (body.tenantId !== fixture.ids.tenantA || body.organizationId !== fixture.ids.organizationA)
+					return route.fulfill({
+						status: 400,
+						headers: CORS_HEADERS,
+						json: { message: 'Unknown document scope' }
+					});
+				const index = pages.indexOf(child);
+				if ((index !== -1) !== archiving)
+					return route.fulfill({
+						status: 409,
+						headers: CORS_HEADERS,
+						json: { message: 'Document state changed' }
+					});
+				if (archiving) pages.splice(index, 1);
+				else pages.push(child);
+				return route.fulfill({
+					headers: CORS_HEADERS,
+					json: {
+						...child,
+						...PAGE_CONTENT,
+						isArchived: archiving,
+						archivedAt: archiving ? new Date().toISOString() : null
+					}
+				});
+			}
+		);
+		const reveal = async () => {
+			const parent = treeItem(page, PARENT_ID);
+			await expect(parent).toBeVisible();
+			if ((await parent.getAttribute('aria-expanded')) === 'false')
+				await treeRow(page, PARENT_ID).press('ArrowRight');
+			await expect(treeRow(page, CHILD_ID)).toBeVisible();
+			await expect(treeItem(page, CHILD_ID)).toHaveAttribute('aria-level', '2');
+		};
+		await reveal();
+		await treeItem(page, CHILD_ID).hover();
+		await treeItem(page, CHILD_ID).getByRole('button', { name: 'Page actions', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Move to trash', exact: true }).click();
+		const toast = page
+			.locator('[data-sonner-toast]')
+			.filter({ hasText: '"' + NAMES[CHILD_ID] + '" moved to the trash.' });
+		await expect(toast).toBeVisible();
+		await expect(treeRow(page, CHILD_ID)).toHaveCount(0);
+		await expect(page).toHaveURL(APP_ORIGIN + siblingPath);
+		await expect(titleField(page).first()).toHaveValue(NAMES[SIBLING_ID]);
+		await toast.getByRole('button', { name: 'Undo', exact: true }).click();
+		await reveal();
+		await expect(page).toHaveURL(APP_ORIGIN + siblingPath);
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.method() === 'GET' &&
+						req.frame() === page.mainFrame() &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === DOCS_BASE &&
+						url.searchParams.get('archived') === 'exclude' &&
+						url.searchParams.get('where[organizationId]') === fixture.ids.organizationA &&
+						url.searchParams.get('where[tenantId]') === fixture.ids.tenantA
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.ok()).toBe(true);
+		const { items } = await response!.json();
+		expect(items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: CHILD_ID, parentId: PARENT_ID }),
+				expect.objectContaining({ id: PARENT_ID, parentId: null }),
+				expect.objectContaining({ id: SIBLING_ID, parentId: null })
+			])
+		);
+		await reveal();
+		await expect(treeRow(page, CHILD_ID)).toHaveText(NAMES[CHILD_ID]);
+		await expect(page).toHaveURL(APP_ORIGIN + siblingPath);
+		await expect(titleField(page).first()).toHaveValue(NAMES[SIBLING_ID]);
+		const scope = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+		expect(docsWrites(requests).map((req) => [req.method, req.path, JSON.parse(req.body ?? 'null')])).toEqual([
+			['POST', archive, scope],
+			['POST', restore, scope]
+		]);
+	});
+
+	test('searching document text opens a body match and lists a matching title only once', async ({
+		page,
+		fixture
+	}) => {
+		const query = 'cobalt';
+		const paragraph = 'The cobalt finish was approved on Thursday.';
+		const titleName = 'Cobalt decisions',
+			bodyName = 'Release minutes';
+		const titleRow = pageRow(fixture, PARENT_ID, { name: titleName });
+		const bodyRow = pageRow(fixture, SIBLING_ID, {
+			name: bodyName,
+			contentJson: {
+				type: 'doc',
+				content: [{ type: 'paragraph', content: [{ type: 'text', text: paragraph }] }]
+			},
+			contentHtml: '<p>' + paragraph + '</p>'
+		});
+		const unrelated = pageRow(fixture, CHILD_ID, { name: 'Ordinary notes' });
+		const requests = docsRequestsSeen(page, '/docs');
+		await openDocs(page, fixture, '/docs', {
+			count: 3,
+			lists: true,
+			single: true,
+			pages: [titleRow, bodyRow, unrelated]
+		});
+		await expect(treeRow(page, PARENT_ID)).toBeVisible();
+		const isSearch = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN && url.pathname === DOCS_BASE && url.searchParams.get('q') === query;
+		await page.route(isSearch, (route) =>
+			route.request().method() === 'GET'
+				? route.fulfill({ headers: CORS_HEADERS, json: { items: [bodyRow, titleRow], total: 2 } })
+				: route.fallback()
+		);
+		const search = page.waitForResponse(
+			(resp) => resp.request().method() === 'GET' && isSearch(new URL(resp.url()))
+		);
+		await page.getByRole('textbox', { name: 'Search pages', exact: true }).fill(query);
+		const result = await search;
+		expect(result.status()).toBe(200);
+		expect(Object.fromEntries(new URL(result.url()).searchParams)).toMatchObject({
+			q: query,
+			searchIn: 'content',
+			'kind[0]': 'PAGE',
+			archived: 'exclude',
+			'where[organizationId]': fixture.ids.organizationA,
+			'where[tenantId]': fixture.ids.tenantA
+		});
+		expect((await result.json()).items.map((item: { id: string }) => item.id)).toEqual([SIBLING_ID, PARENT_ID]);
+		const links = page.getByRole('region', { name: 'Results', exact: true }).getByRole('link');
+		await expect(links).toHaveText([titleName, bodyName]);
+		await expect(links.nth(0)).toHaveAttribute('href', '/docs/' + PARENT_ID);
+		await expect(links.nth(1)).toHaveAttribute('href', '/docs/' + SIBLING_ID);
+		const detail = page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'GET' &&
+				resp.url().split('?')[0] === MOCK_API_ORIGIN + DOCS_BASE + '/' + SIBLING_ID
+		);
+		await links.getByText(bodyName, { exact: true }).click();
+		const opened = await detail;
+		expect(opened.status()).toBe(200);
+		expect(await opened.json()).toMatchObject({
+			id: SIBLING_ID,
+			name: bodyName,
+			contentHtml: '<p>' + paragraph + '</p>'
+		});
+		await expect(page).toHaveURL(APP_ORIGIN + '/docs/' + SIBLING_ID);
+		await expect(titleField(page).first()).toHaveValue(bodyName);
+		await expect(page.getByText(paragraph, { exact: true })).toBeVisible();
+		expect(requests.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toEqual([]);
+	});
+
+	test('a document found by its text in Command can be opened again from recent items', async ({ page, fixture }) => {
+		const query = 'cobalt';
+		const title = 'Factory handover';
+		const paragraph = 'The cobalt finish passed inspection on Tuesday.';
+		const row = pageRow(fixture, SIBLING_ID, {
+			name: title,
+			contentHtml: '<p>' + paragraph + '</p>',
+			contentJson: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: paragraph }] }] }
+		});
+		const path = '/work-diary';
+		const detailPath = '/docs/' + SIBLING_ID;
+		const traffic = docsRequestsSeen(page, path);
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+		await openDocs(page, fixture, path, { count: 1, lists: true, single: true, pages: [row] });
+		const isSearch = (url: URL) =>
+			url.origin === MOCK_API_ORIGIN && url.pathname === DOCS_BASE && url.searchParams.get('q') === query;
+		await page.route(isSearch, (route) =>
+			route.request().method() === 'GET'
+				? route.fulfill({ headers: CORS_HEADERS, json: { items: [row], total: 1 } })
+				: route.fallback()
+		);
+		const command = page.getByRole('button', { name: 'Command', exact: true });
+		const input = page.getByPlaceholder('Type a command or search');
+		const option = (group: string) =>
+			page
+				.getByRole('group', { name: group, exact: true })
+				.getByRole('option')
+				.filter({ has: page.getByText(title, { exact: true }) });
+		await command.click();
+		const [found] = await Promise.all([
+			page.waitForResponse((resp) => resp.request().method() === 'GET' && isSearch(new URL(resp.url()))),
+			input.fill(query)
+		]);
+		expect(found.status()).toBe(200);
+		expect(Object.fromEntries(new URL(found.url()).searchParams)).toMatchObject({
+			q: query,
+			searchIn: 'content',
+			'kind[0]': 'PAGE',
+			archived: 'exclude',
+			'where[tenantId]': fixture.ids.tenantA,
+			'where[organizationId]': fixture.ids.organizationA
+		});
+		expect((await found.json()).items.map((item: { id: string; name: string }) => [item.id, item.name])).toEqual([
+			[SIBLING_ID, title]
+		]);
+		const openFrom = async (group: string) => {
+			const [detail] = await Promise.all([
+				page.waitForResponse(
+					(resp) =>
+						resp.request().method() === 'GET' &&
+						resp.request().frame() === page.mainFrame() &&
+						resp.url().split('?')[0] === MOCK_API_ORIGIN + DOCS_BASE + '/' + SIBLING_ID
+				),
+				option(group).click()
+			]);
+			expect(detail.status()).toBe(200);
+			expect(await detail.json()).toMatchObject({
+				id: SIBLING_ID,
+				name: title,
+				contentHtml: '<p>' + paragraph + '</p>'
+			});
+			await expect(input).toBeHidden();
+			await expect(page).toHaveURL(APP_ORIGIN + detailPath);
+			await expect(page.getByText(paragraph, { exact: true })).toBeVisible();
+		};
+		await openFrom('Pages');
+		await page.goBack();
+		await expect(page).toHaveURL(APP_ORIGIN + path);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await command.click();
+		await expect(input).toHaveValue('');
+		await openFrom('Recently opened');
+		expect(traffic.filter(({ method }) => !['GET', 'OPTIONS'].includes(method))).toEqual([]);
 	});
 });

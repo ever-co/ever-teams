@@ -140,8 +140,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * - Not covered: the Ever Platform section and the usage-statistics switch (`suites/mock/ever-settings.spec.ts`,
  *   `suites/mock/ever-platform.spec.ts`); the return page `/integration/github` (`suites/lane-b/github-integrations-return-ui.spec.ts`);
  *   the server-side `/api/integration/*` route twins (`suites/lane-b/integration-connect-routes.spec.ts`); the connected
- *   Asana / Trello / Jira panels and every mapping, run and conflict write (their components have unit tests beside
- *   them); Trello's token return (`POST /api/integration/trello/connect`, `use-trello-integration.ts:172-187`) — it
+ *   Asana / Trello / Jira panels, mapping and run writes, and conflict actions beyond keeping Linear's value (see the provider unit tests);
+ *   Trello's token return (`POST /api/integration/trello/connect`, `use-trello-integration.ts:172-187`) — it
  *   needs a `?provider=trello` return with a token in the hash, which is the provider's own flow, not this page's;
  *   the Import and invoice-payments sections' writes (the Import section is static, `import-section.tsx:20-44`).
  * - Strict Mode's double mount (`playwright/helpers.ts:37-43`) is why the GitHub reads arrive twice on a cold load in
@@ -705,6 +705,30 @@ const consoleFindings = (shield: Shield, expected: string[] = []) =>
  *  "appeared": toasts arrive and expire on their own timer. */
 const toastOf = (page: Page, text: string) => page.locator('[data-sonner-toast]').filter({ hasText: text });
 
+const connectedLinearStatus = (organizationId: string) => ({
+	configured: true,
+	defaultStateMap: {
+		triage: 'TODO',
+		backlog: 'TODO',
+		unstarted: 'IN_PROGRESS',
+		started: 'IN_PROGRESS',
+		completed: 'DONE',
+		canceled: 'DONE'
+	},
+	connection: {
+		id: LINEAR_INTEGRATION_ID,
+		organizationId,
+		linearOrganizationId: 'probe-linear-org',
+		linearOrganizationName: 'Probe Linear',
+		linearOrganizationUrlKey: 'probe-linear',
+		connectedByUserId: null,
+		attentionReason: null,
+		tokenExpiresAt: null,
+		lastSyncedAt: '2026-11-20T10:00:00.000Z',
+		createdAt: '2026-10-01T10:00:00.000Z'
+	}
+});
+
 const githubIds = (fixture: { ids: Record<string, string> }) => fixture.ids;
 
 test.describe('lane-b · /settings/team/integrations: the team’s GitHub row and the provider rows', () => {
@@ -938,6 +962,59 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 		]);
 		expect(consoleFindings(shield)).toEqual([]);
 		expectAllowedHosts(traffic, 'replacing a linked repository');
+	});
+
+	test('retrying a refused repository replacement persists rollback and succeeds after clearing refusal', async ({
+		page,
+		fixture
+	}) => {
+		const ids = githubIds(fixture);
+		const store = newStore(ids, {
+			customFields: { repository: { repositoryId: REPO_A.id, fullName: REPO_A.full_name } }
+		});
+		const served = await serveStore(page, ids, store);
+		const traffic = await guardHosts(page.context());
+		await signInAndVisit(page, fixture, PAGE_PATH);
+
+		const trigger = panel(page).getByRole('combobox');
+		const settingPath = `/api/organization-projects/setting/${ids.project}`;
+		const scope = { tenantId: ids.tenantA, organizationId: ids.organizationA };
+		const replace = async () => {
+			await trigger.click();
+			const [response] = await Promise.all([
+				page.waitForResponse(
+					(r) => r.url().split('?')[0] === MOCK_API_ORIGIN + settingPath && r.request().method() === 'PUT'
+				),
+				page.getByRole('option', { name: REPO_B.full_name, exact: true }).click()
+			]);
+			return response.status();
+		};
+		const writes = () =>
+			served.calls
+				.filter((c) => c.method !== 'GET')
+				.map(({ method, path, body }) => ({ method, path, body: JSON.parse(body ?? 'null') }));
+		const pair = [
+			{ method: 'POST', path: SYNC_PATH, body: { ...scope, installationId: '900000001', repository: REPO_B } },
+			{ method: 'PUT', path: settingPath, body: { ...scope, customFields: { repositoryId: REPO_B.id } } }
+		];
+
+		await expect(trigger).toHaveText(REPO_A.full_name, { timeout: 45_000 });
+		store.failProjectPut = 400;
+		expect(await replace()).toBe(400);
+		await expect(trigger).toHaveText(REPO_A.full_name);
+		expect(writes()).toEqual(pair);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(trigger).toHaveText(REPO_A.full_name, { timeout: 45_000 });
+		store.failProjectPut = null;
+
+		expect(await replace()).toBe(200);
+		await expect(trigger).toHaveText(REPO_B.full_name);
+		expect(writes()).toEqual([...pair, ...pair]);
+
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		await expect(trigger).toHaveText(REPO_B.full_name, { timeout: 45_000 });
+		expectAllowedHosts(traffic, 'retrying a repository replacement');
 	});
 
 	test('unlinking sends repositoryId null with both switches off, and the reload shows an empty select and no sync rows', async ({
@@ -1260,29 +1337,7 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 			{},
 			{
 				providerStatus: {
-					linear: {
-						configured: true,
-						defaultStateMap: {
-							triage: 'TODO',
-							backlog: 'TODO',
-							unstarted: 'IN_PROGRESS',
-							started: 'IN_PROGRESS',
-							completed: 'DONE',
-							canceled: 'DONE'
-						},
-						connection: {
-							id: LINEAR_INTEGRATION_ID,
-							organizationId: ids.organizationA,
-							linearOrganizationId: 'probe-linear-org',
-							linearOrganizationName: 'Probe Linear',
-							linearOrganizationUrlKey: 'probe-linear',
-							connectedByUserId: null,
-							attentionReason: null,
-							tokenExpiresAt: null,
-							lastSyncedAt: '2026-11-20T10:00:00.000Z',
-							createdAt: '2026-10-01T10:00:00.000Z'
-						}
-					},
+					linear: connectedLinearStatus(ids.organizationA),
 					// Configured but not connected: the row offers a live Connect (`integration-provider-status.ts:35`).
 					asana: { configured: true, connection: null, webhooks: false, defaultSectionMap: {} },
 					// Not set up: the row names why and disables Connect (`linear-provider.tsx:106,116`, `asana-provider.tsx:98,108`,
@@ -1434,4 +1489,554 @@ test.describe('lane-b · /settings/team/integrations: the team’s GitHub row an
 		expect(consoleFindings(shield)).toEqual([]);
 		expectAllowedHosts(traffic, 'a non-manager on the integrations page');
 	});
+
+	test('keeping the Linear title moves only that conflict to resolved history', async ({ page, fixture }) => {
+		const ids = githubIds(fixture);
+		await serveStore(
+			page,
+			ids,
+			newStore(ids, {}, { providerStatus: { linear: connectedLinearStatus(ids.organizationA) } })
+		);
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INTEGRATION_LINEAR_ENABLED: 'true' });
+		const target = {
+			id: 'bb000000-0000-4000-8000-000000000279',
+			integrationId: LINEAR_INTEGRATION_ID,
+			mappingId: null,
+			runId: null,
+			taskId: ids.task,
+			sourceId: 'LINE-1',
+			field: 'title',
+			syncedValue: 'Original title',
+			platformValue: 'Team title',
+			externalValue: 'Linear title',
+			status: 'open',
+			resolution: null,
+			resolvedAt: null,
+			resolvedByUserId: null,
+			createdAt: '2026-11-11T08:00:00.000Z'
+		};
+		const other = {
+			...target,
+			id: 'bb000000-0000-4000-8000-000000000280',
+			field: 'description',
+			sourceId: 'LINE-2',
+			syncedValue: 'Original description',
+			platformValue: 'Team description',
+			externalValue: 'Linear description'
+		};
+		const saved = {
+			...target,
+			status: 'resolved',
+			resolution: 'kept_external',
+			resolvedAt: '2026-11-11T08:01:00.000Z',
+			resolvedByUserId: ids.user
+		};
+		const listUrl = MOCK_API_ORIGIN + '/api/integration/linear/' + LINEAR_INTEGRATION_ID + '/conflicts';
+		const resolveUrl = listUrl + '/' + target.id + '/resolve';
+		let resolved = false;
+		const writes: string[] = [];
+		page.on('request', (req) => {
+			if (req.url().startsWith(listUrl) && req.method() === 'POST') writes.push(req.url());
+		});
+		await page.route(
+			(url) => url.origin + url.pathname === listUrl || url.href === resolveUrl,
+			async (route) => {
+				const req = route.request();
+				const url = new URL(req.url());
+				if (req.method() === 'GET' && url.origin + url.pathname === listUrl) {
+					const rows = resolved ? [saved, other] : [target, other];
+					return route.fulfill({
+						headers: CORS_HEADERS,
+						json: rows.filter((row) => row.status === url.searchParams.get('status'))
+					});
+				}
+				if (req.method() === 'POST' && url.href === resolveUrl) {
+					const body = req.postDataJSON();
+					if (
+						body?.keep !== 'external' ||
+						body.tenantId !== ids.tenantA ||
+						body.organizationId !== ids.organizationA
+					) {
+						return route.fulfill({
+							status: 422,
+							headers: CORS_HEADERS,
+							json: { message: 'Unexpected conflict resolution' }
+						});
+					}
+					resolved = true;
+					return route.fulfill({ headers: CORS_HEADERS, json: saved });
+				}
+				return route.fallback();
+			}
+		);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const panel = page.getByTestId('linear-conflicts');
+		const row = panel.getByTestId('conflict-' + target.id);
+		const control = panel.getByTestId('conflict-' + other.id);
+		const keep = { name: "Keep Linear's value", exact: true };
+		await expect(row.locator('dd')).toHaveText([target.platformValue, target.externalValue]);
+		await expect(control.getByRole('button', keep)).toBeVisible();
+		const [answer] = await Promise.all([
+			page.waitForResponse((resp) => resp.url() === resolveUrl && resp.request().method() === 'POST'),
+			row.getByRole('button', keep).click()
+		]);
+		expect(answer.ok()).toBe(true);
+		expect(answer.request().postDataJSON()).toEqual({
+			keep: 'external',
+			tenantId: ids.tenantA,
+			organizationId: ids.organizationA
+		});
+		expect(await answer.json()).toMatchObject({ id: target.id, status: 'resolved', resolution: 'kept_external' });
+		await expect(panel.getByText('Resolved: the task keeps the value it has now.', { exact: true })).toBeVisible();
+		await expect(row).toHaveCount(0);
+		await expect(control.getByRole('button', keep)).toBeVisible();
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const readList = (status: string) =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					reloaded &&
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin + url.pathname === listUrl &&
+					url.searchParams.get('status') === status
+				);
+			});
+		const freshOpen = readList('open');
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const openResponse = await (await freshOpen).response();
+		expect(openResponse?.ok()).toBe(true);
+		expect(await openResponse?.json()).toEqual([other]);
+		await expect(control.getByRole('button', keep)).toBeEnabled();
+		await expect(row).toHaveCount(0);
+		const history = readList('resolved');
+		await panel.getByRole('button', { name: 'Resolved', exact: true }).click();
+		const list = await (await history).response();
+		expect(list?.ok()).toBe(true);
+		expect(await list?.json()).toEqual([saved]);
+		await expect(row).toContainText("Kept Linear's value");
+		await expect(row.locator('dd')).toHaveText([target.platformValue, target.externalValue]);
+		await expect(row.getByRole('button', keep)).toHaveCount(0);
+		await expect(control).toHaveCount(0);
+		expect(writes).toEqual([resolveUrl]);
+	});
+
+	test('turning off invoice payments saves test mode and preserves the connector address after reload', async ({
+		page,
+		fixture
+	}) => {
+		const address = MOCK_API_ORIGIN + '/example/checkout';
+		const path = '/api/invoice-payments/connection';
+		const url = MOCK_API_ORIGIN + path;
+		let connection = { connected: true, checkoutEndpoint: address, isEnabled: true, isTestMode: false };
+		const traffic = await guardHosts(page.context());
+		await page.route(url, (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() === 'PUT') {
+				const { checkoutEndpoint, isEnabled, isTestMode } = request.postDataJSON();
+				connection = { connected: true, checkoutEndpoint, isEnabled, isTestMode };
+			} else if (request.method() !== 'GET') return route.fallback();
+			return route.fulfill({ headers: CORS_HEADERS, json: connection });
+		});
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const copy = EN.invoices.payments;
+		const section = page.locator('section#invoice-payments');
+		const endpoint = section.getByRole('textbox', { name: copy.ENDPOINT, exact: true });
+		const enabled = section.getByRole('switch', { name: copy.ENABLED, exact: true });
+		const testMode = section.getByRole('switch', { name: copy.TEST_MODE, exact: true });
+		await expect(endpoint).toHaveValue(address);
+		await expect(enabled).toBeChecked();
+		await expect(testMode).not.toBeChecked();
+		await enabled.click();
+		await testMode.click();
+		await expect(enabled).not.toBeChecked();
+		await expect(testMode).toBeChecked();
+		const expected = { checkoutEndpoint: address, isEnabled: false, isTestMode: true };
+		const [saved] = await Promise.all([
+			page.waitForResponse((resp) => resp.url() === url && resp.request().method() === 'PUT'),
+			section.getByRole('button', { name: copy.SAVE, exact: true }).click()
+		]);
+		expect(saved.status()).toBe(200);
+		expect(saved.request().postDataJSON()).toEqual(expected);
+		await expect(page.locator('[data-sonner-toast]').getByText(copy.SAVED, { exact: true })).toBeVisible();
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const fresh = page.waitForRequest(
+			(req) => reloaded && req.frame() === page.mainFrame() && req.url() === url && req.method() === 'GET'
+		);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const read = await (await fresh).response();
+		expect(read?.status()).toBe(200);
+		expect(await read!.json()).toEqual({ connected: true, ...expected });
+		await expect(endpoint).toHaveValue(address);
+		await expect(enabled).not.toBeChecked();
+		await expect(testMode).toBeChecked();
+		expect(
+			traffic
+				.calls()
+				.filter(
+					(call) =>
+						call.origin === MOCK_API_ORIGIN &&
+						call.path.startsWith('/api/invoice-payments/') &&
+						['PUT', 'POST', 'PATCH', 'DELETE'].includes(call.method)
+				)
+				.map(({ method, path }) => ({ method, path }))
+		).toEqual([{ method: 'PUT', path }]);
+		expect(traffic.calls().filter((call) => call.origin + call.path === address)).toEqual([]);
+		expectAllowedHosts(traffic, 'saving the invoice payment connection');
+	});
+
+	test('changing the Jira site keeps the new site on the integration after reload', async ({ page, fixture }) => {
+		const ids = githubIds(fixture);
+		await serveStore(page, ids, newStore(ids));
+		await overrideRuntimeEnv(page, { NEXT_PUBLIC_INTEGRATION_JIRA_ENABLED: 'true' });
+		await guardHosts(page.context());
+		const first = { id: 'cloud-north', name: 'North office', url: MOCK_API_ORIGIN + '/north' };
+		const second = { id: 'cloud-south', name: 'South office', url: MOCK_API_ORIGIN + '/south' };
+		const sites = [first, second];
+		let active = first;
+		const id = 'bb000000-0000-4000-8000-000000000306';
+		const base = '/api/integration/jira';
+		const connectionPath = base + '/' + id;
+		const siteEndpoint = MOCK_API_ORIGIN + connectionPath + '/site';
+		const statusEndpoint = MOCK_API_ORIGIN + base + '/status';
+		const connection = () => ({
+			id,
+			organizationId: ids.organizationA,
+			cloudId: active.id,
+			siteName: active.name,
+			siteUrl: active.url,
+			accountId: 'fixture-account',
+			accountName: 'Fixture manager',
+			siteRequired: false,
+			webhookExpiresAt: null,
+			webhookError: null,
+			connectedByUserId: ids.user,
+			attentionReason: null,
+			tokenExpiresAt: null,
+			lastSyncedAt: null,
+			createdAt: null
+		});
+		const emptyReads = ['mappings', 'runs', 'conflicts', 'projects'].map(
+			(resource) => connectionPath + '/' + resource
+		);
+		const writes: Array<{ method: string; url: string; body: unknown }> = [];
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && url.pathname.startsWith(base + '/'),
+			async (route) => {
+				const req = route.request(),
+					url = new URL(req.url());
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() === 'GET') {
+					if (
+						url.pathname === base + '/status' &&
+						url.searchParams.get('organizationId') === ids.organizationA
+					)
+						return route.fulfill({
+							headers: CORS_HEADERS,
+							json: { configured: true, webhooks: false, defaultStatusMap: {}, connection: connection() }
+						});
+					if (url.pathname === connectionPath + '/sites')
+						return route.fulfill({
+							headers: CORS_HEADERS,
+							json: sites.map((site) => ({ ...site, selected: site.id === active.id }))
+						});
+					if (emptyReads.includes(url.pathname)) return route.fulfill({ headers: CORS_HEADERS, json: [] });
+					return route.fallback();
+				}
+				const body = req.postData() ? req.postDataJSON() : null;
+				writes.push({ method: req.method(), url: req.url(), body });
+				if (req.method() === 'PUT' && url.href === siteEndpoint) {
+					const chosen = sites.find((site) => site.id === body?.cloudId);
+					if (!chosen)
+						return route.fulfill({ status: 422, headers: CORS_HEADERS, json: { message: 'Unknown site' } });
+					active = chosen;
+					return route.fulfill({ headers: CORS_HEADERS, json: connection() });
+				}
+				return route.fallback();
+			}
+		);
+		await signInAndVisit(page, fixture, PAGE_PATH);
+		const section = page.locator('section#jira');
+		const siteFact = (site: typeof first) =>
+			section.locator('dd').and(page.getByText(site.name + ' · ' + site.url, { exact: true }));
+		await expect(siteFact(first)).toBeVisible();
+		const [siteList] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'GET' &&
+					response.url() === MOCK_API_ORIGIN + connectionPath + '/sites'
+			),
+			section.getByTestId('jira-site-change').click()
+		]);
+		expect(siteList.status()).toBe(200);
+		expect(await siteList.json()).toEqual([
+			{ ...first, selected: true },
+			{ ...second, selected: false }
+		]);
+		const save = section.getByTestId('jira-site-save');
+		await expect(save).toBeDisabled();
+		await section.getByTestId('jira-site-choice').getByRole('combobox').click();
+		await page.getByRole('option', { name: second.name + ' · ' + second.url, exact: true }).click();
+		const [updated] = await Promise.all([
+			page.waitForResponse(
+				(response) => response.request().method() === 'PUT' && response.url() === siteEndpoint
+			),
+			save.click()
+		]);
+		expect(updated.status()).toBe(200);
+		const change = { cloudId: second.id, organizationId: ids.organizationA, tenantId: ids.tenantA };
+		expect(updated.request().postDataJSON()).toEqual(change);
+		expect(await updated.json()).toMatchObject({
+			id,
+			cloudId: second.id,
+			siteName: second.name,
+			siteUrl: second.url
+		});
+		await expect(section.getByTestId('jira-site-choice')).toBeHidden();
+		await expect(siteFact(second)).toBeVisible();
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						url.origin + url.pathname === statusEndpoint &&
+						url.searchParams.get('organizationId') === ids.organizationA
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.status()).toBe(200);
+		expect((await response!.json()).connection).toMatchObject({
+			id,
+			organizationId: ids.organizationA,
+			cloudId: second.id,
+			siteName: second.name,
+			siteUrl: second.url
+		});
+		await expect(siteFact(second)).toBeVisible();
+		await expect(siteFact(first)).toHaveCount(0);
+		expect(writes).toEqual([{ method: 'PUT', url: siteEndpoint, body: change }]);
+	});
+});
+
+test('retrying the Asana project mapping list restores the existing connection before another can be added', async ({
+	page,
+	fixture
+}) => {
+	const ids = githubIds(fixture);
+	const integrationId = '04a45901-1f54-4623-978f-82146b7d4347';
+	const workspace = { gid: '71001', name: 'Operations' };
+	const linked = { gid: '72001', name: 'Spring release', archived: false };
+	const available = { gid: '72002', name: 'Summer release', archived: false };
+	const connection = {
+		id: integrationId,
+		organizationId: ids.organizationA,
+		asanaUserGid: '70001',
+		asanaUserName: 'Release team',
+		asanaUserEmail: null,
+		connectedByUserId: ids.user,
+		attentionReason: null,
+		tokenExpiresAt: null,
+		lastSyncedAt: null,
+		createdAt: null
+	};
+	const store = newStore(ids, {}, { providerStatus: { asana: { configured: true, webhooks: false, connection } } });
+	await serveStore(page, ids, store);
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_INTEGRATION_ASANA_ENABLED: 'true' });
+	const traffic = await guardHosts(page.context());
+	const mapping = {
+		id: '035a761b-dc04-4708-9795-a2d1171fc347',
+		integrationId,
+		asanaWorkspaceGid: workspace.gid,
+		asanaProjectGid: linked.gid,
+		asanaProjectName: linked.name,
+		projectId: store.project.id,
+		direction: 'both',
+		sectionMap: {},
+		syncEnabled: true,
+		hasWebhook: false,
+		lastImportedAt: null,
+		lastCursor: null,
+		lastError: null
+	};
+	const base = '/api/integration/asana/' + integrationId;
+	const mappingUrl = MOCK_API_ORIGIN + base + '/mappings';
+	let refuse = true;
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname.startsWith(base + '/'),
+		async (route) => {
+			const req = route.request();
+			if (req.method() !== 'GET') return route.fallback();
+			const path = new URL(req.url()).pathname.slice(base.length);
+			const headers = CORS_HEADERS;
+			if (path === '/mappings')
+				return refuse
+					? route.fulfill({ status: 503, headers, json: { message: 'Mapping list temporarily unavailable' } })
+					: route.fulfill({ headers, json: [mapping] });
+			if (path === '/metadata')
+				return route.fulfill({
+					headers,
+					json: {
+						user: { gid: connection.asanaUserGid, name: connection.asanaUserName, email: null },
+						workspaces: [workspace]
+					}
+				});
+			if (path === '/workspaces/' + workspace.gid + '/projects')
+				return route.fulfill({ headers, json: [linked, available] });
+			if (path === '/runs' || path === '/conflicts') return route.fulfill({ headers, json: [] });
+			return route.fallback();
+		}
+	);
+	const refused = page.waitForResponse(
+		(resp) =>
+			resp.request().frame() === page.mainFrame() &&
+			resp.request().method() === 'GET' &&
+			resp.url() === mappingUrl &&
+			resp.status() === 503
+	);
+	await signInAndVisit(page, fixture, PAGE_PATH);
+	await refused;
+	const section = page.locator('section#asana');
+	const warning = section.getByText(EN.settings.integrations.asana.DETAILS_ERROR_TITLE, { exact: true });
+	await expect(warning).toBeVisible({ timeout: 30000 });
+	const add = section.getByTestId('asana-add-mapping');
+	await expect(add).toHaveCount(0);
+	refuse = false;
+	const [request] = await Promise.all([
+		page.waitForRequest(
+			(req) => req.frame() === page.mainFrame() && req.method() === 'GET' && req.url() === mappingUrl
+		),
+		section.getByRole('button', { name: EN.notifications.RETRY, exact: true }).click()
+	]);
+	const recovered = await request.response();
+	expect(recovered?.status()).toBe(200);
+	expect(await recovered!.json()).toEqual([mapping]);
+	await expect(warning).toBeHidden();
+	const row = section.getByTestId('asana-mapping-' + mapping.id);
+	await expect(row).toContainText(linked.name);
+	// The organization-projects read returns the lane's bootstrap project for this ID.
+	await expect(row).toContainText('Fixture Project');
+	await add.getByTestId('asana-asana-project').click();
+	await expect(page.getByRole('option', { name: available.name, exact: true })).toBeVisible();
+	await expect(page.getByRole('option', { name: linked.name, exact: true })).toHaveCount(0);
+	expect(
+		traffic
+			.calls()
+			.filter(
+				(call) => call.path.startsWith('/api/integration/asana/') && !['GET', 'OPTIONS'].includes(call.method)
+			)
+	).toEqual([]);
+	expectAllowedHosts(traffic, 'retrying the connected Asana mappings');
+});
+
+test('a manager can read older Linear conflicts without losing the newest disagreements', async ({ page, fixture }) => {
+	const ids = githubIds(fixture);
+	const conflicts = Array.from({ length: 51 }, (_, index) => {
+		const createdAt = new Date(Date.UTC(2026, 10, 11, 8, 0, 0) + index * 60_000).toISOString();
+		return {
+			id: `bb000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+			integrationId: LINEAR_INTEGRATION_ID,
+			mappingId: null,
+			runId: null,
+			taskId: ids.task,
+			sourceId: `LINE-${index + 1}`,
+			field: 'title',
+			syncedValue: `Original title ${index + 1}`,
+			platformValue: `Team title ${index + 1}`,
+			externalValue: `Linear title ${index + 1}`,
+			status: 'open',
+			resolution: null,
+			resolvedAt: null,
+			resolvedByUserId: null,
+			createdAt
+		};
+	}).reverse();
+
+	const newest = conflicts[0];
+	const oldest = conflicts[conflicts.length - 1];
+	const listUrl = MOCK_API_ORIGIN + '/api/integration/linear/' + LINEAR_INTEGRATION_ID + '/conflicts';
+	const conflictWrites: string[] = [];
+
+	await serveStore(
+		page,
+		ids,
+		newStore(ids, {}, { providerStatus: { linear: connectedLinearStatus(ids.organizationA) } })
+	);
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_INTEGRATION_LINEAR_ENABLED: 'true' });
+
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			(url.origin + url.pathname === listUrl || (url.origin + url.pathname).startsWith(listUrl + '/')) &&
+			['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method())
+		)
+			conflictWrites.push(req.method() + ' ' + url.pathname);
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === listUrl,
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+			if (request.method() !== 'GET') return route.fallback();
+			const params = new URL(request.url()).searchParams;
+			return route.fulfill({
+				headers: CORS_HEADERS,
+				json: conflicts
+					.filter((row) => row.status === params.get('status'))
+					.slice(0, Number(params.get('take')))
+			});
+		}
+	);
+	const readOpen = (take: number) =>
+		page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().frame() === page.mainFrame() &&
+				response.request().method() === 'GET' &&
+				url.origin + url.pathname === listUrl &&
+				url.searchParams.get('status') === 'open' &&
+				!url.searchParams.has('runId') &&
+				url.searchParams.get('take') === String(take)
+			);
+		});
+	const [firstPage] = await Promise.all([readOpen(50), signInAndVisit(page, fixture, PAGE_PATH)]);
+	expect(firstPage.status()).toBe(200);
+	expect(await firstPage.json()).toEqual(conflicts.slice(0, 50));
+	const panel = page.getByTestId('linear-conflicts');
+	const conflictRows = panel.getByRole('listitem');
+	const showOlder = panel.getByRole('button', { name: 'Show older conflicts', exact: true });
+	const newestRow = panel.getByTestId('conflict-' + newest.id);
+	const oldestRow = panel.getByTestId('conflict-' + oldest.id);
+
+	await expect(panel).toBeVisible();
+	await expect(conflictRows).toHaveCount(50);
+	await expect(newestRow).toBeVisible();
+	await expect(newestRow.locator('dd')).toHaveText([newest.platformValue, newest.externalValue]);
+	await expect(oldestRow).toHaveCount(0);
+	await expect(showOlder).toBeVisible();
+
+	const [expanded] = await Promise.all([readOpen(100), showOlder.click()]);
+	expect(expanded.status()).toBe(200);
+	expect(await expanded.json()).toEqual(conflicts);
+
+	await expect(oldestRow).toBeVisible();
+	await expect(oldestRow.locator('dd')).toHaveText([oldest.platformValue, oldest.externalValue]);
+	await expect(conflictRows).toHaveCount(conflicts.length);
+	await expect(newestRow).toBeVisible();
+	await expect(newestRow.locator('dd')).toHaveText([newest.platformValue, newest.externalValue]);
+	await expect(showOlder).toBeHidden();
+
+	expect(conflictWrites).toEqual([]);
 });

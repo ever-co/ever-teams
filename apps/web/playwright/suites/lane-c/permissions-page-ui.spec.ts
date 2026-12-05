@@ -10,12 +10,9 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * it, on lane-c
  * (app `http://localhost:3033`, mock `http://127.0.0.1:4002`, control `4004` — `playwright/test-servers.ts:40`).
  *
- * The page driven here is `app/[locale]/(main)/permissions/page.tsx` →
- * `core/components/pages/permissions/page-component.tsx` (`Permissions`, :37-296, wrapped by
- * `withAuthentication(Permissions, {skeleton: PermissionsPageSkeleton})` at :298-301), with its left column
- * (`ROLE_LIST`, :107-123), its ten `CommonToggle` rows (:128-288; `core/components/common/toggler.tsx:166-189`) and
- * `core/components/pages/permissions/permissions-page-skeleton.tsx` (`PermissionsToolbar` :14-24, `SelectRolePrompt`
- * :38-50). Role CRUD, role search and a "no roles" message do not exist on this page.
+ * The permissions page renders the role list and one switch per row in
+ * `core/components/pages/permissions/permission-rows.ts`. Create and edit tasks now has a single switch.
+ * A click on a mixed pair enables the missing permission and preserves its enabled partner.
  *
  * ## Where the numbers came from
  *
@@ -61,13 +58,8 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   :50, `useUpdateRolePermission(selectedRoleId)` :51, `useIsMemberManager(user)` :52, `isTenantAdminRole(user?.role?.name)` :53
  *   (`core/lib/utils/roles.ts:6`), `useRolesQuery({ adminOnly: true })` :54. Gate `canAccessPermissions` :57-62 → `NotFound`
  *   :78-90. Role list :107-123 (`role?.name` as plain text in a `div`, `onClick → setSelectedRole`, no button semantics,
- *   the selected row only restyled by `ROLE_ITEM_ACTIVE` :32). Toggle handler `handleToggleRolePermission` :65-76
- *   (`if (!permission || !selectedRoleId) return;` at :68, then `{ ...permission, enabled: !permission.enabled }`).
- *   Rows and their keys — Track time `TIME_TRACKER` :134/:136; Estimate issue, Epics create/close, Issue create/close,
- *   Issue assign/unassign all read `ORG_TASK_ADD && ORG_TASK_EDIT` and write **both** (:148-155, :166-173, :184-191,
- *   :204-211); Invite members `ORG_INVITE_EDIT` :221/:223; Remove members `ORG_EMPLOYEES_EDIT && CHANGE_SELECTED_EMPLOYEE`,
- *   writes both :235-236/:240-241; Handle requests `ORG_TEAM_JOIN_REQUEST_EDIT` :253/:256; Roles/Positions change
- *   `ORG_EMPLOYEES_EDIT` :269/:271 (the same key Remove members writes); View details `ORG_TASK_VIEW` :282/:284.
+ *   the selected row is restyled). The seven permission rows, their keys and labels are in `permission-rows.ts`.
+ *   `permissionWritesForSwitch` writes each held permission that differs from the target state.
  * - `core/hooks/roles/use-roles-query.ts`: `isAdmin` :30-32, `allowed = isAdmin || !adminOnly` :45,
  *   `queryEnabled` :46, `rolesReady = allowed && isSuccess` :64-67 → a non-admin asking `adminOnly` never fires the read
  *   and gets `roles = []`.
@@ -88,7 +80,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   `pages.page404.HEADING_DESCRIPTION` `:2802`, `pages.taskDetails.GO_BACK_HOME` `:2415`, `sidebar.DASHBOARD` `:4`,
  *   `toasts.MUTATION_FAILED` `:4322`, `toasts.REASONS.PERMISSION` `:4325`, `toasts.REASONS.SERVER` `:4332`.
  *
- * ## What the probes measured (this file's assertions are pinned on these)
+ * ## What the original November probes measured, before the task switches were consolidated
  *
  * - **As an ADMIN** (probe4 R4): 3 served roles printed in the served order (`Probe Alpha | Probe Beta | Probe Gamma`),
  *   each named exactly once; `common.SELECT_ROLE` on the right **before** a role is picked (1) and gone after (0);
@@ -125,7 +117,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   showing `Deactivated`; flipping `View details` (`ORG_TASK_VIEW`, no row) and `Remove members` (both keys missing)
  *   sent **0** requests in a 2 s window; flipping `Track time`, whose row exists, sent 1 PUT with that row's id.
  *
- * ## Findings (tagged only where the code says otherwise; here none does)
+ * ## Findings from the original November probes
  *
  * 1. **The write body carries a field the read forbids.** `APIService.put` adds `organizationId` (from the
  *    `auth-organization-id` cookie) to every body that lacks one (`core/services/client/api.service.ts:701-708`, whose
@@ -140,7 +132,7 @@ import { MOCK_ORIGIN } from '../../test-servers';
  *   all `Deactivated`, no retry offer, no notice. Untagged: no comment, type, unit test or copy says the page should say
  *    otherwise; a hardening idea (`Notice` + `Try again`, as `api-tokens-settings-page.tsx:109-120` does for its list).
  * 3. **A row that prints two keys can be flipped into the same state it started in** — measured above (finding 3 in the
- *    probe list). Untagged: `page-component.tsx:148-151` computes `A && B` and :153-154 writes both on purpose.
+ *    probe list). The consolidated switch now enables the missing permission. Test 4 covers the corrected behavior.
  * 4. **A missing permission row silently swallows the click** (`page-component.tsx:68`), which is what the 0 requests of
  *    the last case measure. Untagged; that guard is what keeps a flip of an unserved key from inventing an id.
  * 5. Not a finding, a correction of the survey this file started from (`D:\Coding\.tmp\surveys\map-permissions-2026-11-27.md`
@@ -189,10 +181,8 @@ const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 
 		permissions: { TITLE: string };
 		settingsTeam: {
 			TRACK_TIME: string;
-			ESTIMATE_ISSUE: string;
-			EPICS_CREATE_CLOSE: string;
-			ISSUE_CREATE_CLOSE: string;
-			ISSUE_ASSIGN_UNASSIGN: string;
+			TASKS_CREATE_EDIT: string;
+			TASKS_CREATE_EDIT_DESCRIPTION: string;
 			INVITE_MEMBERS: string;
 			REMOVE_MEMBERS: string;
 			HANDLE_REQUESTS: string;
@@ -206,13 +196,10 @@ const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 
 };
 const T_TEAM = EN.pages.settingsTeam;
 
-/** The ten rows in the order the page prints them (`page-component.tsx:128-288`), and their index among the switches. */
+/** The expected permission rows in display order. */
 const ROW_LABELS = [
 	T_TEAM.TRACK_TIME,
-	T_TEAM.ESTIMATE_ISSUE,
-	T_TEAM.EPICS_CREATE_CLOSE,
-	T_TEAM.ISSUE_CREATE_CLOSE,
-	T_TEAM.ISSUE_ASSIGN_UNASSIGN,
+	T_TEAM.TASKS_CREATE_EDIT,
 	T_TEAM.INVITE_MEMBERS,
 	T_TEAM.REMOVE_MEMBERS,
 	T_TEAM.HANDLE_REQUESTS,
@@ -221,10 +208,10 @@ const ROW_LABELS = [
 ];
 const ROW = {
 	trackTime: 0,
-	estimateIssue: 1,
-	inviteMembers: 5,
-	removeMembers: 6,
-	viewDetails: 9
+	createEditTasks: 1,
+	inviteMembers: 2,
+	removeMembers: 3,
+	viewDetails: 6
 } as const;
 
 const report = (label: string, value: Record<string, unknown>) =>
@@ -382,7 +369,7 @@ const rowStates = (page: Page): Promise<RowState[]> =>
 			const row = toggle?.parentElement?.parentElement;
 			const clean = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
 			return {
-				label: clean(row?.firstElementChild?.textContent),
+				label: clean(row?.firstElementChild?.firstElementChild?.textContent),
 				text: clean(toggle?.lastElementChild?.textContent),
 				checked: node.getAttribute('aria-checked') === 'true'
 			};
@@ -397,7 +384,7 @@ const expectedRows = (states: boolean[]): RowState[] =>
 	}));
 
 const expectRows = async (page: Page, states: boolean[]) => {
-	await expect(page.getByRole('switch')).toHaveCount(10, { timeout: 20_000 });
+	await expect(page.getByRole('switch')).toHaveCount(ROW_LABELS.length, { timeout: 20_000 });
 	await expect.poll(() => rowStates(page), { timeout: 20_000 }).toEqual(expectedRows(states));
 };
 
@@ -438,7 +425,7 @@ const row = (roleId: string, n: number, permission: string, enabled: boolean, te
 	enabled,
 	tenantId
 });
-/** Beta carries every key the ten rows read, one of them switched off. */
+/** Beta carries every key the permission rows read, one of them switched off. */
 const betaRows = (tenantId: string) => [
 	row(BETA, 1, 'TIME_TRACKER', true, tenantId),
 	row(BETA, 2, 'ORG_TASK_ADD', true, tenantId),
@@ -462,7 +449,7 @@ const gammaRows = (tenantId: string) => [
 const allRows = (tenantId: string) => [...betaRows(tenantId), ...alphaRows(tenantId), ...gammaRows(tenantId)];
 
 /** Beta printed: only `Handle requests` off (`ORG_TEAM_JOIN_REQUEST_EDIT` is the one row served disabled). */
-const BETA_PRINTED = [true, true, true, true, true, true, true, false, true, true];
+const BETA_PRINTED = [true, true, true, true, false, true, true];
 
 test.describe('lane-c /permissions page', () => {
 	test('1 · as an ADMIN the served roles are printed in the served order, with the prompt before a role is picked', async ({
@@ -506,7 +493,7 @@ test.describe('lane-c /permissions page', () => {
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
 
-	test('2 · picking a role reads it with the role in the query and prints ten rows with their word', async ({
+	test('2 · picking a role reads it with the role in the query and prints the seven permission rows with their state', async ({
 		page,
 		fixture,
 		shield
@@ -529,9 +516,50 @@ test.describe('lane-c /permissions page', () => {
 
 		await expectRows(page, BETA_PRINTED);
 		await expect(page.getByText(EN.common.SELECT_ROLE, { exact: true })).toHaveCount(0);
-		await expect(page.getByText(EN.common.ACTIVATED, { exact: true })).toHaveCount(9);
+		await expect(page.getByText(EN.common.ACTIVATED, { exact: true })).toHaveCount(6);
+		await expect(page.getByText(T_TEAM.TASKS_CREATE_EDIT_DESCRIPTION, { exact: true })).toBeVisible();
 		await expect(page.getByText(EN.common.DEACTIVATED, { exact: true })).toHaveCount(1);
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
+	});
+
+	test('changing time tracking for one role keeps it enabled for another after reload', async ({ page, fixture }) => {
+		const tenantId = fixture.ids.tenantA;
+		const store = await servePermissionStore(page, { roles: rolesOf(tenantId), rows: allRows(tenantId) });
+		await signInAndVisit(page, fixture, PERMISSIONS_PATH, { scenario: { roleName: 'ADMIN' } });
+		const tracker = switchAt(page, ROW.trackTime);
+		await pickRole(page, 'Probe Beta');
+		await waitUntilRead(store, BETA);
+		await expect(tracker).toHaveAttribute('aria-checked', 'true');
+		await tracker.click();
+		await waitUntilRead(store, BETA, 2);
+		await expect(tracker).toHaveAttribute('aria-checked', 'false');
+		await pickRole(page, 'Probe Alpha');
+		await waitUntilRead(store, ALPHA);
+		await expect(tracker).toHaveAttribute('aria-checked', 'true');
+		const alphaReads = store.readsOf(ALPHA).length;
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const before = store.readsOf(BETA).length;
+		await pickRole(page, 'Probe Beta');
+		await waitUntilRead(store, BETA, before + 1);
+		await expect(tracker).toHaveAttribute('aria-checked', 'false');
+		const last = store.readsOf(BETA).at(-1);
+		expect(new URLSearchParams(last?.query).get('where[roleId]')).toBe(BETA);
+		await pickRole(page, 'Probe Alpha');
+		await waitUntilRead(store, ALPHA, alphaReads + 1);
+		await expect(tracker).toHaveAttribute('aria-checked', 'true');
+		expect(store.writes().map((write) => ({ path: write.path, body: bodyOf(write) }))).toEqual([
+			{
+				path: `${PERMISSIONS_ROUTE}/${rowId(BETA, 1)}`,
+				body: {
+					id: rowId(BETA, 1),
+					roleId: BETA,
+					tenantId,
+					organizationId: fixture.ids.organizationA,
+					permission: 'TIME_TRACKER',
+					enabled: false
+				}
+			}
+		]);
 	});
 
 	test('3 · flipping a switch PUTs the row with enabled flipped, then shows the re-read', async ({
@@ -574,7 +602,7 @@ test.describe('lane-c /permissions page', () => {
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
 
-	test('4 · four rows share ORG_TASK_ADD + ORG_TASK_EDIT: one click sends two PUTs and moves all four', async ({
+	test('4 · the task switch disables both enabled permissions and only enables the missing one for a mixed role', async ({
 		page,
 		fixture,
 		shield
@@ -586,7 +614,7 @@ test.describe('lane-c /permissions page', () => {
 		await waitUntilRead(store, BETA);
 		await expectRows(page, BETA_PRINTED);
 
-		await switchAt(page, ROW.estimateIssue).click({ timeout: 15_000 });
+		await switchAt(page, ROW.createEditTasks).click({ timeout: 15_000 });
 		await expect.poll(() => store.writes().length, { timeout: 30_000 }).toBe(2);
 		const puts = store.writes().sort((a, b) => a.path.localeCompare(b.path));
 		report('shared keys writes', { paths: puts.map((call) => call.path), bodies: puts.map((call) => call.body) });
@@ -599,31 +627,35 @@ test.describe('lane-c /permissions page', () => {
 		expect(puts.map((call) => bodyOf(call).enabled)).toEqual([false, false]);
 
 		await waitUntilRead(store, BETA, 2);
-		// the clicked row and the three other task rows all read the same pair, so all four go off; the other six are
-		// exactly as served
-		await expectRows(page, [true, false, false, false, false, true, true, false, true, true]);
+		// Only the combined task switch changes.
+		await expectRows(page, [true, false, true, true, false, true, true]);
 		expect(store.rowOf(rowId(BETA, 2))?.enabled).toBe(false);
 		expect(store.rowOf(rowId(BETA, 3))?.enabled).toBe(false);
 
-		// the same click where the pair is only half on (Gamma): 2 PUTs still, and nothing on screen moves (finding 3)
+		// Gamma already has ORG_TASK_ADD. Enabling the switch should write only ORG_TASK_EDIT.
 		await pickRole(page, 'Probe Gamma');
 		await waitUntilRead(store, GAMMA);
 		await expectRows(
 			page,
 			ROW_LABELS.map(() => false)
 		);
-		await switchAt(page, ROW.estimateIssue).click({ timeout: 15_000 });
-		await expect.poll(() => store.writes().length, { timeout: 30_000 }).toBe(4);
+		await switchAt(page, ROW.createEditTasks).click({ timeout: 15_000 });
+		await expect.poll(() => store.writes().length, { timeout: 30_000 }).toBe(3);
 		await waitUntilRead(store, GAMMA, 2);
-		await expectRows(
-			page,
-			ROW_LABELS.map(() => false)
-		);
+		await expectRows(page, [false, true, false, false, false, false, false]);
+		const gammaWrite = store.writes()[2];
+		expect(gammaWrite.method).toBe('PUT');
+		expect(gammaWrite.path).toBe(`${PERMISSIONS_ROUTE}/${rowId(GAMMA, 2)}`);
+		expect(bodyOf(gammaWrite)).toEqual({
+			...gammaRows(tenantId)[1],
+			enabled: true,
+			organizationId: fixture.ids.organizationA
+		});
 		report('half-on pair', {
 			gammaAdd: store.rowOf(rowId(GAMMA, 1))?.enabled,
 			gammaEdit: store.rowOf(rowId(GAMMA, 2))?.enabled
 		});
-		expect(store.rowOf(rowId(GAMMA, 1))?.enabled).toBe(false);
+		expect(store.rowOf(rowId(GAMMA, 1))?.enabled).toBe(true);
 		expect(store.rowOf(rowId(GAMMA, 2))?.enabled).toBe(true);
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
@@ -648,15 +680,14 @@ test.describe('lane-c /permissions page', () => {
 		expect(reads.map((calls) => calls.length >= 1)).toEqual([true, true]);
 		expect(new URLSearchParams(store.readsOf(ALPHA)[0].query).get('where[roleId]')).toBe(ALPHA);
 
-		// Alpha: its own `TIME_TRACKER` row is on, and `Estimate issue` is off because this role has no `ORG_TASK_EDIT`
-		// row to pair its enabled `ORG_TASK_ADD` with (`page-component.tsx:148-151`)
-		await expectRows(page, [true, false, false, false, false, false, false, false, false, false]);
+		// Alpha can track time. Its single enabled task permission leaves the combined switch off.
+		await expectRows(page, [true, false, false, false, false, false, false]);
 		expect(store.readsOf(ALPHA).every((call) => call.query.includes(ALPHA))).toBe(true);
 		expect(store.readsOf(BETA).some((call) => call.query.includes(ALPHA))).toBe(false);
 		expect(consoleFindings(shield), 'the page logged a console error').toEqual([]);
 	});
 
-	test('6 · a role whose served rows are only part of the ten: the missing ones print Deactivated and their click sends nothing', async ({
+	test('6 · a role with only some permission rows: the missing ones print Deactivated and their click sends nothing', async ({
 		page,
 		fixture,
 		shield
@@ -667,7 +698,7 @@ test.describe('lane-c /permissions page', () => {
 		await pickRole(page, 'Probe Alpha');
 		await waitUntilRead(store, ALPHA);
 
-		await expectRows(page, [true, false, false, false, false, false, false, false, false, false]);
+		await expectRows(page, [true, false, false, false, false, false, false]);
 		await switchAt(page, ROW.viewDetails).click({ timeout: 15_000 });
 		await switchAt(page, ROW.removeMembers).click({ timeout: 15_000 });
 		// quiet window, 2 s: proves a flip of a permission this role has no row for sends nothing at all
@@ -675,7 +706,7 @@ test.describe('lane-c /permissions page', () => {
 		await page.waitForTimeout(2_000);
 		report('flips of missing rows', { writes: store.writes().length });
 		expect(store.writes()).toEqual([]);
-		await expectRows(page, [true, false, false, false, false, false, false, false, false, false]);
+		await expectRows(page, [true, false, false, false, false, false, false]);
 
 		// and the row that does exist still writes normally
 		await switchAt(page, ROW.trackTime).click({ timeout: 15_000 });
@@ -760,7 +791,7 @@ test.describe('lane-c /permissions page', () => {
 		);
 	});
 
-	test('8 · a refused permissions read (500): the ten rows still print, all Deactivated, with no failure copy of its own', async ({
+	test('8 · a refused permissions read (500): the seven rows still print, all Deactivated, with no failure copy of its own', async ({
 		page,
 		fixture,
 		shield
@@ -775,7 +806,7 @@ test.describe('lane-c /permissions page', () => {
 		await pickRole(page, 'Probe Beta');
 		await expect.poll(() => store.readsOf(BETA).length, { timeout: 30_000 }).toBeGreaterThanOrEqual(1);
 
-		await expect(page.getByRole('switch')).toHaveCount(10, { timeout: 20_000 });
+		await expect(page.getByRole('switch')).toHaveCount(ROW_LABELS.length, { timeout: 20_000 });
 		await expectRows(
 			page,
 			ROW_LABELS.map(() => false)
@@ -783,7 +814,7 @@ test.describe('lane-c /permissions page', () => {
 		// nothing on screen says the read failed: no save-failure toast, and the prompt is gone because a role IS picked
 		await expect(page.getByText(EN.toasts.MUTATION_FAILED, { exact: true })).toHaveCount(0);
 		await expect(page.getByText(EN.common.SELECT_ROLE, { exact: true })).toHaveCount(0);
-		await expect(page.getByText(EN.common.DEACTIVATED, { exact: true })).toHaveCount(10);
+		await expect(page.getByText(EN.common.DEACTIVATED, { exact: true })).toHaveCount(ROW_LABELS.length);
 		await expect(page.getByText(EN.common.ACTIVATED, { exact: true })).toHaveCount(0);
 		report('refused read', { attempts: store.readsOf(BETA).length, rows: await rowStates(page) });
 

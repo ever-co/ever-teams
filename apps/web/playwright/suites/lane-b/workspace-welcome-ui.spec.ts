@@ -217,6 +217,101 @@ async function serveCreateWorkspace(page: Page, answer: { invited?: number; invi
  * 1 · the route opened directly, signed in: everything the page prints, and the one read it is built on.
  * `workspace-welcome-page.tsx:57-93`; the mock's own copy of every string, never a typed one.
  */
+test('recovering the welcome page after a held user/me read succeeds on retry', async ({ page, fixture }) => {
+	let allowRead = false;
+	const inviteWrites: string[] = [];
+	await page.clock.install();
+
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === USER_ME_ROUTE,
+		async (route) => {
+			const request = route.request();
+
+			if (request.method() === 'OPTIONS') {
+				return route.fulfill({
+					status: 204,
+					headers: { ...MOCK_CORS_HEADERS, 'access-control-allow-origin': APP_ORIGIN }
+				});
+			}
+
+			if (request.method() !== 'GET') {
+				return route.fallback();
+			}
+
+			if (!allowRead) {
+				return route.fulfill({
+					status: 500,
+					headers: {
+						...MOCK_CORS_HEADERS,
+						'access-control-allow-origin': APP_ORIGIN,
+						'content-type': 'application/json'
+					},
+					body: JSON.stringify({
+						statusCode: 500,
+						message: 'this file refused the signed-in user read'
+					})
+				});
+			}
+
+			return route.fallback();
+		}
+	);
+
+	await signInAndVisit(page, fixture, `${WELCOME_PATH}?invited=2`, { requireShell: false });
+
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			!['GET', 'OPTIONS'].includes(request.method()) &&
+			(url.pathname === '/api/invite' || url.pathname.startsWith('/api/invite/'))
+		) {
+			inviteWrites.push(`${request.method()} ${url.pathname}`);
+		}
+	});
+
+	const retry = page.getByRole('button', { name: EN.pages.unauthorized.TRY_AGAIN, exact: true });
+	await expect(page.getByText(EN.pages.error.PAGE_NOT_LOADED, { exact: true })).toBeVisible();
+	await expect(page.getByText(T.WELCOME_TITLE, { exact: true })).toHaveCount(0);
+
+	await expect(retry).toBeVisible({ timeout: 30_000 });
+
+	// A temporary user-read failure schedules automatic retries. Freeze their timers for the manual retry.
+	const now = await page.evaluate(() => Date.now());
+	await page.clock.pauseAt(new Date(now + 1000));
+	allowRead = true;
+
+	const identityResponse = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'GET' &&
+			new URL(response.url()).origin + new URL(response.url()).pathname === MOCK_API_ORIGIN + USER_ME_ROUTE &&
+			response.status() === 200
+	);
+
+	await retry.click({ timeout: 15_000 });
+
+	const response = await identityResponse;
+	const body = await response.json();
+	await page.clock.resume();
+
+	expect(body.id).toBe(fixture.ids.user);
+
+	const plain = descriptionOf(T.UNNAMED_WORKSPACE);
+	const sentence = invitedSentenceOf(2);
+
+	await expect(page).toHaveURL(`${APP_ORIGIN}${WELCOME_PATH}?invited=2`, { timeout: 30_000 });
+	await expect(welcomeParagraph(page)).toHaveText(`${plain} ${sentence}`, { timeout: 30_000 });
+
+	await expect(ctaLink(page)).toBeVisible({ timeout: 30_000 });
+
+	await expect(ctaLink(page)).toHaveAttribute('href', '/');
+	await ctaLink(page).click();
+	await expect(page).toHaveURL(APP_ORIGIN + '/');
+	await expect(page.getByRole('heading', { level: 1, name: fixture.names.teamA })).toBeVisible();
+	expect(inviteWrites).toEqual([]);
+});
+
 test('opening the route directly prints its heading, its paragraph, its three step cards and its call to action', async ({
 	app,
 	mock,
@@ -344,6 +439,78 @@ test('the invitation count sentence and the failed-invitations warning follow th
  * 3 · each card and the call to action is a link to the page it names (`workspace-welcome-page.tsx:70-84`, `:90-92`),
  * and clicking one leaves the person on that page — measured landing points in `-p5.log`.
  */
+test('inviting a teammate from the welcome warning adds them to pending invitations', async ({
+	app,
+	fixture,
+	page
+}) => {
+	const email = 'welcome.teammate@example.test';
+	const headers = { ...MOCK_CORS_HEADERS, 'access-control-allow-origin': APP_ORIGIN };
+	const writes: Record<string, unknown>[] = [];
+	const pending: { id: string; email: string; status: string; createdAt: string }[] = [];
+	let reads = 0;
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && ['/api/invite', '/api/invite/emails'].includes(url.pathname),
+		async (route) => {
+			const request = route.request();
+			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+			if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/invite/emails') {
+				const body = request.postDataJSON();
+				writes.push(body);
+				for (const address of body.emailIds)
+					pending.push({
+						id: fixture.ids.invite,
+						email: address,
+						status: 'INVITED',
+						createdAt: new Date().toISOString()
+					});
+				return route.fulfill({ status: 201, headers, json: { items: pending, total: pending.length } });
+			}
+			if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/invite') {
+				reads++;
+				return route.fulfill({ status: 200, headers, json: { items: pending, total: pending.length } });
+			}
+			return route.fallback();
+		}
+	);
+	await app(`${WELCOME_PATH}?invited=0&invitesFailed=1`, { scenario: { manager: true } });
+	await expect(invitesFailedNotice(page)).toHaveText(T.WELCOME_INVITES_FAILED);
+	const card = page.getByRole('list', { name: T.STEPS }).locator('a[href="/settings/team/members"]');
+	await card.click();
+	await expect(page.getByRole('heading', { level: 1, name: EN.settings.entries.members.TITLE })).toBeVisible();
+	const pendingSection = page.getByRole('region', { name: 'Pending invitations', exact: true });
+	await pendingSection.getByRole('button', { name: 'Invite', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	const field = dialog.getByLabel('Email addresses');
+	await field.fill(email);
+	await field.press('Enter');
+	const send = dialog.getByRole('button', { name: 'Invite', exact: true });
+	await expect(send).toHaveAttribute('aria-busy', 'false');
+	const [reply] = await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				response.url() === MOCK_API_ORIGIN + '/api/invite/emails' && response.request().method() === 'POST'
+		),
+		send.click()
+	]);
+	expect(reply.status()).toBe(201);
+	await expect(dialog).toHaveCount(0);
+	expect(writes).toEqual([
+		expect.objectContaining({
+			emailIds: [email],
+			teamIds: [fixture.ids.teamA],
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA,
+			inviteType: 'TEAM'
+		})
+	]);
+	const beforeReload = reads;
+	await page.reload();
+	await expect(pendingSection.getByRole('listitem').filter({ hasText: email })).toBeVisible();
+	expect(reads).toBeGreaterThan(beforeReload);
+	expect(writes).toHaveLength(1);
+});
+
 test('each step card and the call to action take the person to the page they name', async ({
 	app,
 	fixture,

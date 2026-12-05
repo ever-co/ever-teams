@@ -124,12 +124,13 @@ import { MOCK_ORIGIN } from '../../test-servers';
  * (`suites/lane-b/session-routing.spec.ts`), the app's own `app/api/favorite/…` route handlers (their `route.test.ts` files),
  * the optimistic add and its rollback as such (`core/hooks/favorites/use-favorite-toggle.test.tsx`), the grouping rules as
  * such (`core/lib/utils/favorites.test.ts`), the pages a row links to (this file checks only where a link goes), the
- * `FavoriteStarButton` / `FavoriteMark` of other pages, and a failed **chat** favourite (`favorite-parts.tsx:104` — refusals
+ * `FavoriteMark` of other pages, and a failed **chat** favourite (`favorite-parts.tsx:104` — refusals
  * are armed for `/favorite` only).
  */
 
 const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 'utf8')) as {
 	favorites: {
+		FAVORITE: string;
 		TITLE: string;
 		DESCRIPTION: string;
 		REMOVE: string;
@@ -583,7 +584,9 @@ const ALL_HEADS = [
 
 /** The settled page: the other team's task and its gone twin have arrived (note 2). */
 const waitUntilSettled = async (page: Page) => {
-	await expect(page.getByText(unavailableCopy('task'), { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText(unavailableCopy('task'), { exact: true }).filter({ visible: true })).toHaveCount(1, {
+		timeout: 30_000
+	});
 	await expect(section(page, T.kinds.CHAT).getByRole('link', { name: NAME_CHAT_A })).toBeVisible({ timeout: 30_000 });
 };
 
@@ -696,6 +699,71 @@ test.describe('favorites page UI (lane-c)', () => {
 		});
 		expect(consoleFindings(shield)).toEqual([]);
 		expect(shield.pageErrors()).toEqual([]);
+	});
+
+	test('removing a saved task outside the active team list clears only that favorite', async ({ page, fixture }) => {
+		const saved = await serveFavorites(page, {
+			favorites: [
+				favRow(FAV_TEAM_TASK, 'Task', fixture.ids.task, fixture),
+				favRow(FAV_TASK_OTHER, 'Task', TASK_OTHER, fixture)
+			],
+			projects: [],
+			pages: [],
+			otherTasks: [otherTaskRow()],
+			conversations: [],
+			states: []
+		});
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === '/api/tasks/' + TASK_OTHER,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				return route.fulfill({ response, json: { ...(await response.json()), ...otherTaskRow() } });
+			}
+		);
+		const teamTasks = page.waitForResponse((response) => {
+			const url = new URL(response.url());
+			return (
+				response.request().method() === 'GET' &&
+				url.origin === MOCK_ORIGIN &&
+				url.pathname === '/api/tasks/team'
+			);
+		});
+		await signInAndVisit(page, fixture, '/favorites', { scenario: { manager: false } });
+		const data = await (await teamTasks).json();
+		expect(data.items.map((task: { id: string }) => task.id)).toEqual([fixture.ids.task]);
+		const tasks = section(page, T.kinds.TASK);
+		const own = tasks.locator(`a[href="/task/${fixture.ids.task}"]`);
+		const other = tasks.locator(`a[href="/task/${TASK_OTHER}"]`);
+		await expect(own).toContainText(fixture.names.task);
+		await expect(other).toContainText(NAME_TASK_OTHER);
+		expect(saved.favoriteIds().sort()).toEqual([FAV_TEAM_TASK, FAV_TASK_OTHER].sort());
+		await other.click();
+		await expect(page).toHaveURL(APP_ORIGIN + '/task/' + TASK_OTHER);
+		await expect(page.getByRole('heading', { level: 1, name: NAME_TASK_OTHER })).toBeVisible();
+		const remove = page.getByRole('button', { name: 'Remove task from favorites', exact: true });
+		await expect(remove).toHaveAttribute('aria-pressed', 'true');
+		await remove.click();
+		await expect(page.getByRole('button', { name: 'Add task to favorites', exact: true })).toHaveAttribute(
+			'aria-pressed',
+			'false'
+		);
+		await expect.poll(() => saved.deleteAnswered()).toEqual([FAV_TASK_OTHER]);
+
+		await page.goBack();
+		await expect(own).toBeVisible();
+		await page.reload();
+		await expect(own).toBeVisible();
+		await expect(own).toContainText(fixture.names.task);
+		await expect(tasks.getByRole('link')).toHaveCount(1);
+		await expect(other).toHaveCount(0);
+		expect(saved.favoriteIds()).toEqual([FAV_TEAM_TASK]);
+		expect(
+			saved
+				.calls()
+				.filter((call) => call.method !== 'GET')
+				.map((call) => [call.method, call.path])
+		).toEqual([['DELETE', '/api/favorite/' + FAV_TASK_OTHER]]);
 	});
 
 	test('a row of each kind opens that item', async ({ page, fixture, shield }) => {
@@ -823,6 +891,95 @@ test.describe('favorites page UI (lane-c)', () => {
 				'Mutation failed: ApiError: Synthetic favorites refusal'
 			])
 		).toEqual([]);
+	});
+
+	test('a failed removal restores only its project while the other task stays removed', async ({
+		page,
+		fixture,
+		shield
+	}) => {
+		await setFavoriteFeatures(page, { docs: true, chat: true });
+		const served = await serveEverything(page, fixture);
+		await signInAndVisit(page, fixture, '/favorites');
+		await waitUntilSettled(page);
+		const projects = section(page, T.kinds.PROJECT);
+		const tasks = section(page, T.kinds.TASK);
+		const nav = sidebar(page);
+		const alphaLinks = [projects, nav].map((area) => area.getByRole('link', { name: NAME_PROJECT_A }));
+		const taskLinks = [tasks, nav].map((area) => area.getByRole('link', { name: NAME_TASK_OTHER }));
+		for (const link of [...alphaLinks, ...taskLinks]) await expect(link).toBeVisible();
+
+		const origin = new URL(MOCK_ORIGIN).origin;
+		const alphaPath = `/api/favorite/${FAV_ALPHA}`;
+		const listPath = '/api/favorite/employee';
+		const refusalMessage = 'Synthetic project favorite refusal';
+		let releaseDelete!: () => void;
+		const pendingDelete = new Promise<void>((resolve) => {
+			releaseDelete = resolve;
+		});
+		let releaseList!: () => void;
+		const pendingList = new Promise<void>((resolve) => {
+			releaseList = resolve;
+		});
+		let blockedReads = 0;
+		const deletes: string[] = [];
+		page.on('request', (request) => {
+			const url = new URL(request.url());
+			if (url.origin === origin && request.method() === 'DELETE') deletes.push(url.pathname);
+		});
+		await page.route(
+			(url) => url.origin === origin && url.pathname === alphaPath,
+			async (route) => {
+				if (route.request().method() !== 'DELETE') return route.fallback();
+				await pendingDelete;
+				return route.fulfill({
+					status: 500,
+					headers: CORS_HEADERS,
+					json: { statusCode: 500, message: refusalMessage }
+				});
+			}
+		);
+		await page.route(
+			(url) => url.origin === origin && url.pathname === listPath,
+			async (route) => {
+				if (route.request().method() === 'GET') {
+					blockedReads++;
+					await pendingList;
+				}
+				return route.fallback();
+			}
+		);
+		const expectMixedResult = async () => {
+			for (const link of alphaLinks) await expect(link).toBeVisible();
+			for (const link of taskLinks) await expect(link).toHaveCount(0);
+		};
+		try {
+			await projects.getByRole('button', { name: removeNamed(NAME_PROJECT_A) }).click();
+			for (const link of alphaLinks) await expect(link).toHaveCount(0);
+			await tasks.getByRole('button', { name: removeNamed(NAME_TASK_OTHER) }).click();
+			await expect.poll(() => served.deleteAnswered()).toEqual([FAV_TASK_OTHER]);
+			for (const link of taskLinks) await expect(link).toHaveCount(0);
+			expect(blockedReads).toBe(0);
+			releaseDelete();
+			await expect.poll(() => blockedReads).toBe(1);
+			// The list read is still held, so only the failed mutation can have restored the project.
+			await expectMixedResult();
+			releaseList();
+			await expect(page.getByText(T.UPDATE_FAILED, { exact: true })).toBeVisible();
+			await page.reload({ waitUntil: 'domcontentloaded' });
+			await waitUntilSettled(page);
+			await expectMixedResult();
+			expect(deletes).toEqual([alphaPath, `/api/favorite/${FAV_TASK_OTHER}`]);
+			expect(
+				consoleFindings(shield, [
+					`[ERROR] [HttpClient] HTTP Error: DELETE /favorite/${FAV_ALPHA} 500`,
+					`Mutation failed: ApiError: ${refusalMessage}`
+				])
+			).toEqual([]);
+		} finally {
+			releaseDelete();
+			releaseList();
+		}
 	});
 
 	test('two removes at once: both go out, the favourites are read again once', async ({ page, fixture, shield }) => {
@@ -1062,6 +1219,122 @@ test.describe('favorites page UI (lane-c)', () => {
 		expect(shield.pageErrors()).toEqual([]);
 	});
 
+	test('retrying a refused chat star read brings back the starred conversation', async ({ page, fixture }) => {
+		await setFavoriteFeatures(page, { docs: false, chat: true });
+		const served = await serveFavorites(page, {
+			favorites: [],
+			projects: [],
+			pages: [],
+			otherTasks: [],
+			conversations: [chatRow(CHAT_A, NAME_CHAT_A)],
+			states: [chatState(CHAT_A, true)]
+		});
+		const statesUrl = MOCK_ORIGIN + '/api/chat/states';
+		let retryStarted = false;
+		let allowRecovery!: () => void;
+		const recovered = new Promise<void>((resolve) => {
+			allowRecovery = resolve;
+		});
+		await page.route(
+			(url) => url.origin + url.pathname === statesUrl,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				if (!retryStarted)
+					return route.fulfill({
+						status: 503,
+						headers: CORS_HEADERS,
+						json: { message: 'Chat states temporarily unavailable' }
+					});
+				await recovered;
+				return route.fallback();
+			}
+		);
+		const read = (status: number) =>
+			page.waitForResponse(
+				(r) => r.request().method() === 'GET' && r.url().split('?')[0] === statesUrl && r.status() === status
+			);
+		await Promise.all([read(503), signInAndVisit(page, fixture, '/favorites')]);
+		const banner = page.getByText(T.LOAD_FAILED, { exact: true });
+		await expect(banner).toBeVisible();
+		const empty = page.getByRole('heading', { name: T.EMPTY_TITLE, exact: true });
+		await expect(empty).toHaveCount(0);
+		expect(served.callsOf('GET', '/api/favorite/employee').length).toBeGreaterThan(0);
+		const link = section(page, T.kinds.CHAT).getByRole('link', { name: NAME_CHAT_A });
+		await expect(link).toHaveCount(0);
+		const retry = page.getByRole('button', { name: T.RETRY });
+		await retry.focus();
+		await expect(retry).toBeFocused();
+		retryStarted = true;
+		const response = read(200);
+		try {
+			await page.keyboard.press('Enter');
+		} finally {
+			allowRecovery();
+		}
+		const restored = await response;
+		expect((await restored.json()).states).toEqual([
+			expect.objectContaining({ conversationId: CHAT_A, isFavorite: true })
+		]);
+		await expect(link).toBeVisible();
+		await expect(link).toHaveAttribute('href', '/chat/' + CHAT_A);
+		await expect(banner).toHaveCount(0);
+		await expect(empty).toHaveCount(0);
+		expect(served.calls().filter((call) => call.method !== 'GET')).toEqual([]);
+	});
+
+	test('removing the last starred chat stays empty after reload', async ({ page, fixture, shield }) => {
+		await setFavoriteFeatures(page, { docs: false, chat: true });
+		const served = await serveFavorites(page, {
+			favorites: [],
+			projects: [],
+			pages: [],
+			otherTasks: [],
+			conversations: [chatRow(CHAT_A, NAME_CHAT_A)],
+			states: [chatState(CHAT_A, true)]
+		});
+		await signInAndVisit(page, fixture, '/favorites');
+		const chat = section(page, T.kinds.CHAT);
+		const remove = chat.getByRole('button', { name: removeNamed(NAME_CHAT_A), exact: true });
+		await expect(remove).toBeVisible({ timeout: 30_000 });
+
+		const statePath = `/api/chat/conversations/${CHAT_A}/state`;
+		const [patched] = await Promise.all([
+			page.waitForResponse(
+				(response) =>
+					response.request().method() === 'PATCH' && response.url().split('?')[0] === MOCK_ORIGIN + statePath
+			),
+			remove.click()
+		]);
+		expect(patched.status()).toBe(200);
+		expect(patched.request().postDataJSON()).toMatchObject({ isFavorite: false });
+		const empty = page.getByRole('heading', { name: T.EMPTY_TITLE, exact: true });
+		await expect(empty).toBeVisible();
+
+		const statesAfterNavigation = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(request) =>
+						request.frame() === page.mainFrame() &&
+						request.method() === 'GET' &&
+						request.url().split('?')[0] === MOCK_ORIGIN + '/api/chat/states'
+				)
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const states = await (await statesAfterNavigation).response();
+		if (!states) throw new Error('The reloaded chat state request received no response');
+		expect(states.status()).toBe(200);
+		expect((await states.json()).states).toEqual([
+			expect.objectContaining({ conversationId: CHAT_A, isFavorite: false })
+		]);
+		await expect(empty).toBeVisible({ timeout: 30_000 });
+		await expect(chat).toHaveCount(0);
+		expect(served.callsOf('PATCH', statePath)).toHaveLength(1);
+		expect(served.deleteRequested()).toEqual([]);
+		expect(consoleFindings(shield)).toEqual([]);
+		expect(shield.pageErrors()).toEqual([]);
+	});
+
 	test('no favourites at all: the empty state, and only the reads a shell needs', async ({
 		page,
 		fixture,
@@ -1097,5 +1370,180 @@ test.describe('favorites page UI (lane-c)', () => {
 		measure('empty', { reads: served.readPaths() });
 		expect(consoleFindings(shield)).toEqual([]);
 		expect(shield.pageErrors()).toEqual([]);
+	});
+
+	test('a document starred in its tree can be removed from Favorites without removing the other document', async ({
+		page,
+		fixture
+	}) => {
+		await setFavoriteFeatures(page, { docs: true, chat: false });
+		const control = favRow(FAV_DOC_A, 'Document', DOC_A, fixture);
+		const served = await serveFavorites(page, {
+			favorites: [control],
+			pages: servedPages(fixture),
+			projects: [],
+			otherTasks: [],
+			conversations: [],
+			states: []
+		});
+		await signInAndVisit(page, fixture, '/docs');
+		const actions = async (id: string) => {
+			const item = page
+				.locator('li[role="treeitem"]')
+				.filter({ has: page.locator('a[data-docs-row="' + id + '"]') });
+			await item.hover();
+			await item.getByRole('button', { name: 'Page actions', exact: true }).click();
+		};
+		const secondTitle = 'Probe Second Page';
+		await actions(DOC_B);
+		const response = page.waitForResponse(
+			(resp) => resp.request().method() === 'POST' && resp.url() === MOCK_ORIGIN + '/api/favorite'
+		);
+		await page.getByRole('menuitem', { name: 'Add to favourites', exact: true }).click();
+		const saved = await response;
+		expect(saved.status()).toBe(201);
+		const scope = {
+			entity: 'Document',
+			entityId: DOC_B,
+			employeeId: fixture.ids.employee,
+			organizationId: fixture.ids.organizationA,
+			tenantId: fixture.ids.tenantA
+		};
+		expect(saved.request().postDataJSON()).toEqual(scope);
+		const created = await saved.json();
+		expect(created).toMatchObject(scope);
+		expect(created.id).toBeTruthy();
+		expect(created.id).not.toBe(FAV_DOC_A);
+		expect(created.id).not.toBe(DOC_B);
+		await sidebar(page).getByRole('button', { name: 'Open or close Favorites', exact: true }).click();
+		const all = sidebar(page).getByRole('link', { name: T.ALL, exact: true });
+		await expect(all).toHaveAttribute('href', '/favorites');
+		await all.click();
+		const favorites = section(page, T.kinds.DOCUMENT);
+		const first = favorites.getByRole('link', { name: NAME_DOC_A, exact: true }),
+			second = favorites.getByRole('link', { name: secondTitle, exact: true });
+		await expect(first).toHaveAttribute('href', '/docs/' + DOC_A);
+		await expect(second).toHaveAttribute('href', '/docs/' + DOC_B);
+		const deleted = page.waitForResponse(
+			(resp) =>
+				resp.request().method() === 'DELETE' &&
+				resp.url().split('?')[0] === MOCK_ORIGIN + '/api/favorite/' + created.id
+		);
+		await favorites.getByRole('button', { name: removeNamed(secondTitle), exact: true }).click();
+		expect((await deleted).status()).toBe(200);
+		await expect(first).toBeVisible();
+		await expect(second).toHaveCount(0);
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest(
+					(req) =>
+						req.frame() === page.mainFrame() &&
+						req.method() === 'GET' &&
+						req.url().split('?')[0] === MOCK_ORIGIN + '/api/favorite/employee'
+				)
+			);
+		await page.goto(APP_ORIGIN + '/docs', { waitUntil: 'domcontentloaded' });
+		const read = await (await fresh).response();
+		expect(read?.ok()).toBe(true);
+		expect((await read!.json()).items).toEqual([expect.objectContaining(control)]);
+		await actions(DOC_B);
+		await expect(page.getByRole('menuitem', { name: 'Add to favourites', exact: true })).toBeVisible();
+		await page.keyboard.press('Escape');
+		await actions(DOC_A);
+		await expect(page.getByRole('menuitem', { name: 'Remove from favourites', exact: true })).toBeVisible();
+		expect(
+			served
+				.calls()
+				.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))
+				.map((call) => [call.method, call.path])
+		).toEqual([
+			['POST', '/api/favorite'],
+			['DELETE', '/api/favorite/' + created.id]
+		]);
+	});
+
+	test('removing an archived project from its header keeps the other project in Favorites', async ({
+		page,
+		fixture
+	}) => {
+		await setFavoriteFeatures(page, { docs: false, chat: false });
+		const active = favRow(FAV_ALPHA, 'OrganizationProject', PROJECT_A, fixture);
+		const archived = favRow(FAV_ARCHIVED, 'OrganizationProject', PROJECT_ARCHIVED, fixture);
+		const served = await serveFavorites(page, {
+			favorites: [active, archived],
+			projects: servedProjects(fixture),
+			pages: [],
+			otherTasks: [],
+			conversations: [],
+			states: []
+		});
+		const detailPath = '/api/organization-projects/' + PROJECT_ARCHIVED;
+		await page.route(
+			(url) => url.origin === MOCK_ORIGIN && url.pathname === detailPath,
+			async (route) => {
+				if (route.request().method() !== 'GET') return route.fallback();
+				const response = await route.fetch();
+				return route.fulfill({
+					response,
+					json: {
+						...(await response.json()),
+						...projectRow(fixture, PROJECT_ARCHIVED, NAME_PROJECT_ARCHIVED, true)
+					}
+				});
+			}
+		);
+		await signInAndVisit(page, fixture, '/favorites');
+		const projects = section(page, T.kinds.PROJECT);
+		const link = projects.locator('a[href="/projects/' + PROJECT_ARCHIVED + '"]');
+		const control = projects.getByRole('link', { name: NAME_PROJECT_A, exact: true });
+		await expect(link).toContainText(NAME_PROJECT_ARCHIVED);
+		await expect(link).toContainText(T.ARCHIVED);
+		await expect(control).toBeVisible();
+		await link.click();
+		const heading = page.getByRole('heading', { level: 1, name: NAME_PROJECT_ARCHIVED, exact: true });
+		const star = page.getByRole('button', { name: T.FAVORITE, exact: true });
+		await expect(heading).toBeVisible();
+		await expect(star).toHaveAttribute('aria-pressed', 'true');
+		const removePath = '/api/favorite/' + FAV_ARCHIVED;
+		const reply = page.waitForResponse(
+			(resp) => resp.request().method() === 'DELETE' && resp.url().split('?')[0] === MOCK_ORIGIN + removePath
+		);
+		await star.click();
+		expect((await reply).status()).toBe(200);
+		await expect(star).toHaveCount(0);
+
+		let reloaded = false;
+		page.on('framenavigated', (frame) => {
+			if (frame === page.mainFrame()) reloaded = true;
+		});
+		const fresh = (path: string) =>
+			page.waitForRequest(
+				(req) =>
+					reloaded &&
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_ORIGIN + path
+			);
+		const favoriteRead = fresh('/api/favorite/employee');
+		const projectRead = fresh(detailPath);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const favoriteResponse = await (await favoriteRead).response();
+		const projectResponse = await (await projectRead).response();
+		expect(favoriteResponse?.status()).toBe(200);
+		expect(await favoriteResponse!.json()).toEqual({ items: [active], total: 1 });
+		expect(projectResponse?.status()).toBe(200);
+		expect(await projectResponse!.json()).toMatchObject({ id: PROJECT_ARCHIVED, isArchived: true });
+		await expect(heading).toBeVisible();
+		await expect(star).toHaveCount(0);
+		await page.goBack({ waitUntil: 'domcontentloaded' });
+		await expect(control).toBeVisible();
+		await expect(link).toHaveCount(0);
+		expect(
+			served
+				.calls()
+				.filter((call) => call.method !== 'GET')
+				.map((call) => [call.method, call.path])
+		).toEqual([['DELETE', removePath]]);
 	});
 });

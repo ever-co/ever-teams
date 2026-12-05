@@ -909,7 +909,8 @@ test.describe('lane-b · Settings › Workspace › Embeds: what the page shows 
 			});
 			// A 404 is the answer of a server with embeds off, a supported one: the read keeps it out of the client's error
 			// log (`embeds.service.ts` readConfig, `quietStatuses`), so nothing is excused for it. A 403 keeps its line.
-			const excused = item.status === 404 ? [] : [armedHttpError('GET', '/embed-credentials/config', item.status)];
+			const excused =
+				item.status === 404 ? [] : [armedHttpError('GET', '/embed-credentials/config', item.status)];
 			expect(
 				consoleFindings(shield, excused),
 				`${item.label}: besides the HTTP error line it is allowed, the page logged a console error`
@@ -2368,4 +2369,54 @@ test.describe('lane-b · Settings › Workspace › Embeds: what the page shows 
 			await cancelIn(dialog).click();
 		});
 	}
+
+	test('an administrator can retry copying the timer code after granting clipboard permission', async ({
+		page,
+		context,
+		fixture
+	}) => {
+		await context.grantPermissions([], { origin: APP_ORIGIN });
+		const served = await serveEmbeds(page, {
+			config: { enabled: true, clientLimits: false, addMembers: false, personSignIn: true },
+			origins: [],
+			credentials: []
+		});
+		await signInAndVisit(page, fixture, EMBEDS_PATH);
+		const codeSection = section(page, 'embed-timer-code');
+		const code = codeSection.locator('code');
+		const copy = codeSection.getByRole('button', { name: T.TIMER_CODE_COPY, exact: true });
+		const status = codeSection.locator('output');
+		const expected = [
+			`<script type="module" src="${EMBED_SCRIPT_PATH}"></script>`,
+			'<ever-teams-timer',
+			`\tapi-url="${MOCK_API_ORIGIN}/api"`,
+			'\tsign-in="ever-teams"',
+			`\torganization="${fixture.ids.organizationA}"`,
+			`\tapp-url="${APP_ORIGIN}"`,
+			'></ever-teams-timer>'
+		].join('\n');
+		await expect(code).toHaveText(expected);
+		expect(await code.innerText()).toBe(expected);
+		const documentStart = await page.evaluate(() => performance.timeOrigin);
+		expect(
+			await page.evaluate(
+				async () => (await navigator.permissions.query({ name: 'clipboard-write' as PermissionName })).state
+			)
+		).toBe('denied');
+		await copy.click();
+		await expect(appToasts(page).filter({ hasText: T.TIMER_CODE_NOT_COPIED })).toBeVisible();
+		await expect(status).toHaveText('');
+		expect(await code.innerText()).toBe(expected);
+
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		// An earlier copy on this machine may already contain the same snippet.
+		await page.evaluate(() => navigator.clipboard.writeText('Clipboard before retry'));
+		await copy.click();
+		await expect(status).toHaveText(T.TIMER_CODE_COPIED);
+		await expect
+			.poll(async () => (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n'))
+			.toBe(expected);
+		expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+		expect(served.calls.filter((call) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes(call.method))).toEqual([]);
+	});
 });
