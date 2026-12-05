@@ -803,3 +803,74 @@ test('returning to Today on a scrolled task timeline opens the task due today', 
 	await expect(fullPage).toHaveAttribute('href', '/task/' + today.id);
 	expect(writes).toEqual([]);
 });
+
+test('opening an overdue task beyond the timeline shows its original due date', async ({ page, fixture }) => {
+	const historicalDueDate = '2019-01-01T00:00:00.000Z';
+	const id = fixture.ids.task;
+	const title = fixture.names.task;
+	const historicalTask = { id, title, startDate: null, dueDate: historicalDueDate };
+	const currentTask = {
+		id: '19191919-1111-4111-8111-111111111362',
+		title: 'Current planning',
+		startDate: null,
+		dueDate: '2027-03-09T00:00:00.000Z'
+	};
+	const writes: string[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_ORIGIN &&
+			/^\/api\/tasks(?:\/|$)/.test(url.pathname) &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + url.pathname);
+	});
+
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await page.clock.setFixedTime(new Date('2027-03-09T12:00:00Z'));
+	await serveTeamTasks(page, fixture, [historicalTask, currentTask]);
+
+	const taskUrl = MOCK_ORIGIN + '/api/tasks/' + id;
+	await page.route(
+		(url) => url.origin + url.pathname === taskUrl,
+		async (route) => {
+			if (route.request().method() !== 'GET') return route.fallback();
+			const response = await route.fetch();
+			const task = await response.json();
+			if (task.id !== id) throw new Error('Expected the scoped fixture task');
+			return route.fulfill({ response, json: { ...task, ...historicalTask } });
+		}
+	);
+	await signInAndVisit(page, fixture, '/team/tasks', { requireShell: false });
+	await page.getByRole('tab', { name: 'Timeline', exact: true }).click();
+
+	const timeline = page.getByTestId('team-tasks-timeline');
+	const marker = timeline.getByTestId(`timeline-outside-${id}`);
+	await expect(marker).toHaveAttribute('aria-label', `${title} · Jan 1, 2019 · due date only · overdue`);
+
+	await expect(timeline.getByTestId('timeline-title-before-' + id)).toBeVisible();
+	await expect(timeline.getByTestId('timeline-bar-' + currentTask.id)).toBeVisible();
+
+	const responsePromise = page.waitForResponse((response) => {
+		const url = new URL(response.url());
+		return (
+			url.origin === MOCK_ORIGIN && url.pathname === `/api/tasks/${id}` && response.request().method() === 'GET'
+		);
+	});
+
+	await marker.click();
+
+	const response = await responsePromise;
+	expect(response.status()).toBe(200);
+	expect(await response.json()).toMatchObject(historicalTask);
+
+	const drawer = page.getByRole('dialog');
+	await expect(drawer).toBeVisible();
+	await expect(drawer.getByRole('button', { name: 'Due date', exact: true })).toHaveText('Jan 1, 2019');
+
+	const fullPage = drawer.getByRole('link', { name: 'Open full page', exact: true });
+	await expect(fullPage).toBeVisible();
+	await expect(fullPage).toHaveAttribute('href', `/task/${id}`);
+
+	expect(writes).toEqual([]);
+});
