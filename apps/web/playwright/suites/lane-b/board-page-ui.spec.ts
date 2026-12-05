@@ -1133,4 +1133,55 @@ test.describe('lane-b · the whiteboard page in the browser', () => {
 		expect((await canvasPaint(source)).darkBox).toEqual(originalBounds);
 		expectAllowedHosts(traffic, 'copying a drawing between board tabs');
 	});
+
+	test('duplicating a whiteboard rectangle leaves the original in place when the copy is moved and deleted', async ({
+		app,
+		context
+	}) => {
+		const traffic = await guardHosts(context);
+		const page = await app('/board');
+
+		const initial = await paintRectangle(page);
+		const pageBox = initial.pageBox;
+		const initialBox = initial.darkBox;
+		const initialDark = initial.dark;
+		if (!pageBox || !initialBox) throw new Error('rectangle absent');
+
+		await page.locator('.excalidraw .App-toolbar .ToolIcon[title*="Selection"]').click();
+		await page.mouse.click(pageBox.x + 440, pageBox.y + 300);
+
+		await page.keyboard.press('Control+d');
+
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxX ?? -1).toBeGreaterThan(initialBox.maxX);
+		const duplicateBox = (await canvasPaint(page)).darkBox;
+		if (!duplicateBox) throw new Error('The duplicated rectangle was not painted');
+		expect(duplicateBox.minX).toBe(initialBox.minX);
+		expect(duplicateBox.minY).toBe(initialBox.minY);
+
+		await page.keyboard.press('Shift+ArrowRight');
+
+		await expect.poll(async () => (await canvasPaint(page)).darkBox?.maxX ?? -1).toBeGreaterThan(duplicateBox.maxX);
+		expect((await canvasPaint(page)).darkBox).toMatchObject({
+			minX: initialBox.minX,
+			minY: initialBox.minY,
+			maxY: duplicateBox.maxY
+		});
+
+		await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+		await page.evaluate(() => navigator.clipboard.writeText('Whiteboard duplicate pending'));
+		await page.keyboard.press('Control+c');
+		const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+		await expect.poll(clipboard).toContain('excalidraw/clipboard');
+		const copied = JSON.parse(await clipboard());
+		expect(copied.elements).toEqual([expect.objectContaining({ type: 'rectangle', width: 180, height: 120 })]);
+		await page.keyboard.press('Delete');
+
+		await expect
+			.poll(async () => {
+				const final = await canvasPaint(page);
+				return { darkBox: final.darkBox, dark: final.dark };
+			})
+			.toStrictEqual({ darkBox: initialBox, dark: initialDark });
+		expectAllowedHosts(traffic, 'duplicating and editing a drawing');
+	});
 });
