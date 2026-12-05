@@ -1890,15 +1890,7 @@ test('a changed priority name survives the earlier duplicate refusal and saves a
 	);
 });
 
-test('creating an Epic from Home saves the explicitly chosen issue type', async ({ page, fixture }) => {
-	const rows = [
-		{ ...ISSUE_TYPE_ROWS[0], name: 'Bug', isDefault: false },
-		{ ...ISSUE_TYPE_ROWS[1], name: 'Story', isDefault: true },
-		{ ...ISSUE_TYPE_ROWS[2], name: 'Epic', isDefault: false }
-	];
-	await serveTaskPropertyList(page, KINDS.issueType, fixture, servedRows(fixture, rows));
-	const title = 'Plan the autumn release';
-	const id = 'b2460000-0000-4000-8000-000000000001';
+async function serveHomeTask(page: Page, fixture: BootstrapFixture, id: string) {
 	const tasksUrl = MOCK_ORIGIN + '/api/tasks';
 	const listPath = (url: URL) =>
 		url.origin === MOCK_ORIGIN && (url.pathname === '/api/tasks' || url.pathname === '/api/tasks/team');
@@ -1906,6 +1898,8 @@ test('creating an Epic from Home saves the explicitly chosen issue type', async 
 	type TaskInput = {
 		title: string;
 		issueType: string;
+		status: string;
+		taskStatusId: string;
 		teams: Array<{ id: string }>;
 		tenantId: string;
 		organizationId: string;
@@ -1942,12 +1936,52 @@ test('creating an Epic from Home saves the explicitly chosen issue type', async 
 				id,
 				title: body.title,
 				issueType: body.issueType,
+				status: body.status,
+				taskStatusId: body.taskStatusId,
+				taskStatus: body.taskStatusId === base.taskStatusId ? base.taskStatus : undefined,
 				tenantId: body.tenantId,
 				organizationId: body.organizationId
 			}
 		};
 		return route.fulfill({ status: 201, headers: CORS_HEADERS, json: saved.row });
 	});
+	return { posts, tasksUrl };
+}
+
+async function readHomeTaskInTeam(page: Page, fixture: BootstrapFixture) {
+	const fresh = page
+		.waitForEvent(
+			'framenavigated',
+			(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname.endsWith('/team/tasks')
+		)
+		.then(() =>
+			page.waitForRequest((req) => {
+				const url = new URL(req.url());
+				return (
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					url.origin === MOCK_ORIGIN &&
+					url.pathname === '/api/tasks/team' &&
+					url.searchParams.get('where[teams][0]') === fixture.ids.teamA
+				);
+			})
+		);
+	await hardVisit(page, '/team/tasks');
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	return (await read!.json()).items;
+}
+
+test('creating an Epic from Home saves the explicitly chosen issue type', async ({ page, fixture }) => {
+	const rows = [
+		{ ...ISSUE_TYPE_ROWS[0], name: 'Bug', isDefault: false },
+		{ ...ISSUE_TYPE_ROWS[1], name: 'Story', isDefault: true },
+		{ ...ISSUE_TYPE_ROWS[2], name: 'Epic', isDefault: false }
+	];
+	await serveTaskPropertyList(page, KINDS.issueType, fixture, servedRows(fixture, rows));
+	const title = 'Plan the autumn release';
+	const id = 'b2460000-0000-4000-8000-000000000001';
+	const { posts, tasksUrl } = await serveHomeTask(page, fixture, id);
 	await openPropertyPage(page, fixture, '/');
 	const field = page.getByRole('textbox', { name: 'What are you working on?' });
 	await field.click({ timeout: 20000 });
@@ -1980,28 +2014,73 @@ test('creating an Epic from Home saves the explicitly chosen issue type', async 
 		teams: [{ id: fixture.ids.teamA }]
 	});
 	await expect(field).toHaveValue(title);
-	const fresh = page
-		.waitForEvent(
-			'framenavigated',
-			(frame) => frame === page.mainFrame() && new URL(frame.url()).pathname.endsWith('/team/tasks')
-		)
-		.then(() =>
-			page.waitForRequest((req) => {
-				const url = new URL(req.url());
-				return (
-					req.frame() === page.mainFrame() &&
-					req.method() === 'GET' &&
-					url.origin === MOCK_ORIGIN &&
-					url.pathname === '/api/tasks/team' &&
-					url.searchParams.get('where[teams][0]') === fixture.ids.teamA
-				);
-			})
-		);
-	await hardVisit(page, '/team/tasks');
-	const read = await (await fresh).response();
-	expect(read?.status()).toBe(200);
-	expect((await read!.json()).items).toContainEqual(expect.objectContaining(epic));
+	const items = await readHomeTaskInTeam(page, fixture);
+	expect(items).toContainEqual(expect.objectContaining(epic));
 	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
 	await expect(grid.locator('[data-task-id="' + id + '"]')).toContainText(title);
+	expect(posts).toHaveLength(1);
+});
+
+test('creating a task from Home uses the team open status ahead of the platform default', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const id = 'b3230000-0000-4000-8000-000000000001';
+	const title = 'Prepare the review packet';
+	const platform = { id: 'b3230000-0000-4000-8000-000000000002', name: 'open', organizationTeamId: null };
+	const team = { id: 'b3230000-0000-4000-8000-000000000003', name: 'ready-for-work', organizationTeamId: ids.teamA };
+	const metadataPath = '/api/task-metadata/bootstrap';
+	const isMetadata = (url: URL) =>
+		url.origin === MOCK_ORIGIN &&
+		url.pathname === metadataPath &&
+		url.searchParams.get('organizationTeamId') === ids.teamA;
+	await page.route(isMetadata, async (route) => {
+		if (route.request().method() !== 'GET') return route.fallback();
+		const response = await route.fetch();
+		const metadata = await response.json();
+		const statuses = metadata.taskStatuses.items as Array<Record<string, unknown>>;
+		const open = statuses.find((status) => status.value === 'open');
+		if (!open) throw new Error('The task metadata fixture has no open status');
+		const items = [
+			{ ...open, ...platform, organizationId: null, tenantId: null },
+			{ ...open, ...team, isSystem: false, order: 2 },
+			...statuses.filter((status) => status.value !== 'open')
+		];
+		return route.fulfill({ response, json: { ...metadata, taskStatuses: { items, total: items.length } } });
+	});
+	const { posts, tasksUrl } = await serveHomeTask(page, fixture, id);
+	const [catalog] = await Promise.all([
+		page.waitForResponse(
+			(resp) =>
+				resp.request().frame() === page.mainFrame() &&
+				resp.request().method() === 'GET' &&
+				isMetadata(new URL(resp.url()))
+		),
+		openPropertyPage(page, fixture, '/')
+	]);
+	expect(catalog.status()).toBe(200);
+	const received = (await catalog.json()).taskStatuses.items as Array<Record<string, unknown>>;
+	expect(received.filter((status) => status.value === 'open')).toMatchObject([platform, team]);
+	const field = page.getByRole('textbox', { name: 'What are you working on?' });
+	await field.click();
+	await field.fill(title);
+	const [request] = await Promise.all([
+		page.waitForRequest(
+			(req) => req.frame() === page.mainFrame() && req.method() === 'POST' && req.url() === tasksUrl
+		),
+		page.getByRole('button', { name: 'Create task', exact: true }).click()
+	]);
+	const expected = { title, status: team.name, taskStatusId: team.id };
+	expect(request.postDataJSON()).toMatchObject({
+		...expected,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA,
+		teams: [{ id: ids.teamA }]
+	});
+	const created = await request.response();
+	expect(created?.status()).toBe(201);
+	expect(await created!.json()).toMatchObject({ id, ...expected });
+	expect(await readHomeTaskInTeam(page, fixture)).toContainEqual(expect.objectContaining({ id, ...expected }));
+	const row = page.getByRole('grid', { name: "Team's tasks", exact: true }).locator('[data-task-id="' + id + '"]');
+	await expect(row).toContainText(title);
+	await expect(row.getByRole('button', { name: 'Status: ready for work', exact: true })).toBeVisible();
 	expect(posts).toHaveLength(1);
 });
