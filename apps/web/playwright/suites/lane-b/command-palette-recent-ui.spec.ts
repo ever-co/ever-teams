@@ -206,3 +206,60 @@ test('toggling the system theme in Command keeps the explicit choice after reloa
 		.click();
 	await expectAppearance('system', 'dark');
 });
+
+test('Command keeps a recently opened task in this tab when its history cannot be saved', async ({
+	app,
+	fixture,
+	page
+}) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	await app('/work-diary', { scenario: { manager: false } });
+	const trigger = page.getByRole('button', { name: 'Command', exact: true });
+	const search = page.getByPlaceholder('Type a command or search');
+	const group = (name: string) => page.getByRole('group', { name, exact: true });
+	const recent = group('Recently opened').getByRole('option');
+	const open = async (groupName: string, title: string) => {
+		await trigger.click();
+		await search.fill(title);
+		await group(groupName)
+			.getByRole('option')
+			.filter({ has: page.getByText(title, { exact: true }) })
+			.click();
+		await expect(search).toBeHidden();
+	};
+	const task = fixture.names.task;
+	const project = 'Fixture Project';
+	const recentKey = `palette:recent:${fixture.ids.user}`;
+	const projectPath = '/projects/' + fixture.ids.project;
+	await open('Projects', project);
+	await expect(page).toHaveURL((url) => url.pathname === projectPath);
+	await expect
+		.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? '[]'), recentKey))
+		.toEqual([expect.objectContaining({ title: project, href: projectPath })]);
+	const documentStart = await page.evaluate((key) => {
+		const original = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (this: Storage, name: string, value: string) {
+			if (this === localStorage && name === key) {
+				performance.mark('recent-storage-full');
+				throw new DOMException('Storage is full', 'QuotaExceededError');
+			}
+			return original.call(this, name, value);
+		};
+		return performance.timeOrigin;
+	}, recentKey);
+	await open('Tasks', task);
+	await expect(page).toHaveURL((url) => url.pathname === '/task/' + fixture.ids.task);
+	expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+	expect(await page.evaluate(() => performance.getEntriesByName('recent-storage-full').length)).toBeGreaterThan(0);
+	await trigger.click();
+	await expect(recent).toHaveCount(2);
+	await expect(recent.nth(0).getByText(task, { exact: true })).toBeVisible();
+	await expect(recent.nth(1).getByText(project, { exact: true })).toBeVisible();
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await trigger.click();
+	await expect(recent).toHaveCount(1);
+	await expect(recent.nth(0).getByText(project, { exact: true })).toBeVisible();
+	await recent.nth(0).click();
+	await expect(page).toHaveURL((url) => url.pathname === projectPath);
+	await expect(page.getByRole('heading', { name: project, exact: true })).toBeVisible();
+});
