@@ -2579,3 +2579,72 @@ test('undoing a removed task attachment restores the original file beside the un
 		['POST', links]
 	]);
 });
+
+test('canceling then saving a task comment correction keeps the existing reply', async ({ page, fixture }) => {
+	const { ids } = fixture;
+	const [root, reply] = commentsServed(ids);
+	const served = await serveTaskDetail(page, ids, { comments: [root, reply] });
+	const rootPath = '/api/comment/' + root.id;
+	const writes: string[] = [];
+	page.on('request', (req) => {
+		const url = new URL(req.url());
+		if (
+			url.origin === MOCK_API_ORIGIN &&
+			(url.pathname === '/api/comment' || url.pathname.startsWith('/api/comment/')) &&
+			['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method())
+		)
+			writes.push(req.method() + ' ' + url.pathname);
+	});
+	await page.route(
+		(url) => url.origin === MOCK_API_ORIGIN && url.pathname === rootPath,
+		async (route) => {
+			if (route.request().method() !== 'PUT') return route.fallback();
+			const saved = { ...root, ...route.request().postDataJSON() };
+			served.store.comments[0] = saved;
+			return route.fulfill({ status: 200, headers: CORS_HEADERS, json: saved });
+		}
+	);
+	await signInAndLoad(page, fixture, taskPage(ids.task));
+	const activity = sectionByHeading(page, C.ACTIVITY);
+	await activity.scrollIntoViewIfNeeded();
+	const paragraph = (value: string) => activity.getByRole('paragraph').and(page.getByText(value, { exact: true }));
+	const startEdit = async () => {
+		await activity.getByRole('button', { name: EN.taskComments.ACTIONS, exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+	};
+	const editor = activity.getByPlaceholder('Edit your comment', { exact: true });
+	await expect(paragraph(reply.comment)).toBeVisible();
+	await startEdit();
+	await expect(editor).toHaveValue(root.comment);
+	await editor.fill('A discarded correction.');
+	await editor.press('Escape');
+	await expect(editor).toHaveCount(0);
+	await expect(paragraph(root.comment)).toBeVisible();
+	expect(writes).toEqual([]);
+	await startEdit();
+	await expect(editor).toHaveValue(root.comment);
+	const text = 'The review starts on Thursday.';
+	await editor.fill('  ' + text + '  ');
+	const changed = page.waitForResponse(
+		(resp) => resp.request().method() === 'PUT' && resp.url() === MOCK_API_ORIGIN + rootPath
+	);
+	await editor.press('Control+Enter');
+	const saved = await changed;
+	expect(saved.status()).toBe(200);
+	expect(saved.request().postDataJSON()).toEqual({
+		comment: text,
+		tenantId: ids.tenantA,
+		organizationId: ids.organizationA
+	});
+	expect(await saved.json()).toMatchObject({ id: root.id, comment: text });
+	await expect(paragraph(text)).toBeVisible();
+	const fresh = commentsAfterReload(page, ids);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	await activity.scrollIntoViewIfNeeded();
+	const response = await (await fresh).response();
+	expect(response?.status()).toBe(200);
+	expect((await response!.json()).items).toEqual([expect.objectContaining({ ...root, comment: text }), reply]);
+	await expect(paragraph(text)).toBeVisible();
+	await expect(paragraph(reply.comment)).toBeVisible();
+	expect(writes).toEqual(['PUT ' + rootPath]);
+});
