@@ -1887,4 +1887,109 @@ test.describe('lane-c · the Docs trash (docs-trash.tsx, use-docs-tree.ts:70-81)
 		await checkEditor();
 		expect(docsWrites(requests).map((request) => [request.method, request.path])).toEqual([['POST', DOCS_BASE]]);
 	});
+
+	test('undoing a trashed subpage restores it under its parent while the other page stays open', async ({
+		page,
+		fixture
+	}) => {
+		const pages = TREE_ROWS(fixture);
+		const child = pages.find((row) => row.id === CHILD_ID)!;
+		const siblingPath = '/docs/' + SIBLING_ID;
+		const requests = docsRequestsSeen(page, siblingPath);
+		await openDocs(page, fixture, siblingPath, { count: 3, lists: true, single: true, pages });
+		const archive = DOCS_BASE + '/' + CHILD_ID + '/archive',
+			restore = DOCS_BASE + '/' + CHILD_ID + '/unarchive';
+		await page.route(
+			(url) => url.origin === MOCK_API_ORIGIN && [archive, restore].includes(url.pathname),
+			(route) => {
+				const req = route.request();
+				if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
+				if (req.method() !== 'POST') return route.fallback();
+				const archiving = new URL(req.url()).pathname === archive;
+				const body = req.postDataJSON();
+				if (body.tenantId !== fixture.ids.tenantA || body.organizationId !== fixture.ids.organizationA)
+					return route.fulfill({
+						status: 400,
+						headers: CORS_HEADERS,
+						json: { message: 'Unknown document scope' }
+					});
+				const index = pages.indexOf(child);
+				if ((index !== -1) !== archiving)
+					return route.fulfill({
+						status: 409,
+						headers: CORS_HEADERS,
+						json: { message: 'Document state changed' }
+					});
+				if (archiving) pages.splice(index, 1);
+				else pages.push(child);
+				return route.fulfill({
+					headers: CORS_HEADERS,
+					json: {
+						...child,
+						...PAGE_CONTENT,
+						isArchived: archiving,
+						archivedAt: archiving ? new Date().toISOString() : null
+					}
+				});
+			}
+		);
+		const reveal = async () => {
+			const parent = treeItem(page, PARENT_ID);
+			await expect(parent).toBeVisible();
+			if ((await parent.getAttribute('aria-expanded')) === 'false')
+				await treeRow(page, PARENT_ID).press('ArrowRight');
+			await expect(treeRow(page, CHILD_ID)).toBeVisible();
+			await expect(treeItem(page, CHILD_ID)).toHaveAttribute('aria-level', '2');
+		};
+		await reveal();
+		await treeItem(page, CHILD_ID).hover();
+		await treeItem(page, CHILD_ID).getByRole('button', { name: 'Page actions', exact: true }).click();
+		await page.getByRole('menuitem', { name: 'Move to trash', exact: true }).click();
+		const toast = page
+			.locator('[data-sonner-toast]')
+			.filter({ hasText: '"' + NAMES[CHILD_ID] + '" moved to the trash.' });
+		await expect(toast).toBeVisible();
+		await expect(treeRow(page, CHILD_ID)).toHaveCount(0);
+		await expect(page).toHaveURL(APP_ORIGIN + siblingPath);
+		await expect(titleField(page).first()).toHaveValue(NAMES[SIBLING_ID]);
+		await toast.getByRole('button', { name: 'Undo', exact: true }).click();
+		await reveal();
+		await expect(page).toHaveURL(APP_ORIGIN + siblingPath);
+		const fresh = page
+			.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+			.then(() =>
+				page.waitForRequest((req) => {
+					const url = new URL(req.url());
+					return (
+						req.method() === 'GET' &&
+						req.frame() === page.mainFrame() &&
+						url.origin === MOCK_API_ORIGIN &&
+						url.pathname === DOCS_BASE &&
+						url.searchParams.get('archived') === 'exclude' &&
+						url.searchParams.get('where[organizationId]') === fixture.ids.organizationA &&
+						url.searchParams.get('where[tenantId]') === fixture.ids.tenantA
+					);
+				})
+			);
+		await page.reload({ waitUntil: 'domcontentloaded' });
+		const response = await (await fresh).response();
+		expect(response?.ok()).toBe(true);
+		const { items } = await response!.json();
+		expect(items).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ id: CHILD_ID, parentId: PARENT_ID }),
+				expect.objectContaining({ id: PARENT_ID, parentId: null }),
+				expect.objectContaining({ id: SIBLING_ID, parentId: null })
+			])
+		);
+		await reveal();
+		await expect(treeRow(page, CHILD_ID)).toHaveText(NAMES[CHILD_ID]);
+		await expect(page).toHaveURL(APP_ORIGIN + siblingPath);
+		await expect(titleField(page).first()).toHaveValue(NAMES[SIBLING_ID]);
+		const scope = { organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+		expect(docsWrites(requests).map((req) => [req.method, req.path, JSON.parse(req.body ?? 'null')])).toEqual([
+			['POST', archive, scope],
+			['POST', restore, scope]
+		]);
+	});
 });
