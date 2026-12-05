@@ -482,7 +482,10 @@ async function serveBoard(page: Page, script: BoardScript, activeTaskId: string)
 			if (script.taskWriteRefusal) return answer(route, script.taskWriteRefusal.status, script.taskWriteRefusal);
 			const current = store.tasks.find((task) => task.id === taskId);
 			if (!current) return answer(route, 404, { statusCode: 404, message: `no task ${taskId} here` });
-			const merged = { ...current, ...(body as object) } as ServedTask;
+			const fields = { ...body };
+			// moveTimeLogs is a write option, separate from the returned task fields.
+			delete fields.moveTimeLogs;
+			const merged = { ...current, ...fields } as ServedTask;
 			const status = store.statuses.find((entry) => entry.id === merged.taskStatusId);
 			merged.status = status ? status.name : merged.status;
 			store.tasks = store.tasks.map((task) => (task.id === taskId ? merged : task));
@@ -2240,4 +2243,64 @@ test('assigning a teammate to selected cards preserves the people already assign
 	await expect.poll(() => boardCardIds(page).then(sorted)).toEqual(sorted([first.id, alreadyAssigned.id]));
 	expect(writes).toEqual([body]);
 	expect(api.writesOf('PUT', TASKS_ROUTE + '/')).toHaveLength(0);
+});
+
+test('moving the focused task to a project leaves the other selected rows in place', async ({ page, fixture }) => {
+	await overrideRuntimeEnv(page, { NEXT_PUBLIC_TASK_VIEWS_ENABLED: 'true' });
+	const script = boardScript(fixture);
+	script.tasks = script.tasks.slice(0, 3);
+	const [first, second, target] = script.tasks;
+	const api = await serveBoard(page, script, fixture.ids.task);
+	await signInAndVisit(page, fixture, '/team/tasks');
+	const grid = page.getByRole('grid', { name: "Team's tasks", exact: true });
+	const checkbox = (task: ServedTask) => grid.getByRole('checkbox', { name: 'Select ' + task.title, exact: true });
+	for (const task of [first, second]) {
+		await checkbox(task).click();
+		await expect(checkbox(task)).toBeChecked();
+	}
+	await expect(checkbox(target)).not.toBeChecked();
+	const row = grid.locator('[data-task-id="' + target.id + '"]');
+	const openProjects = async () => {
+		await row.focus();
+		await expect(row).toBeFocused();
+		await page.keyboard.press('m');
+	};
+	const option = page
+		.getByRole('listbox')
+		.getByRole('option')
+		.filter({ has: page.getByText('Fixture Project', { exact: true }) });
+	await openProjects();
+	await expect(option).toHaveAttribute('aria-selected', 'false');
+	const writePath = TASKS_ROUTE + '/' + target.id;
+	const [saved] = await Promise.all([
+		page.waitForResponse(
+			(response) => response.url() === MOCK_API_ORIGIN + writePath && response.request().method() === 'PUT'
+		),
+		option.click()
+	]);
+	expect(saved.status()).toBe(200);
+	expect(saved.request().postDataJSON()).toMatchObject({ projectId: fixture.ids.project, moveTimeLogs: true });
+	expect(await saved.json()).toMatchObject({ id: target.id, projectId: fixture.ids.project });
+	const fresh = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest(
+				(req) =>
+					req.frame() === page.mainFrame() &&
+					req.method() === 'GET' &&
+					req.url().split('?')[0] === MOCK_API_ORIGIN + TEAM_TASKS_ROUTE
+			)
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.status()).toBe(200);
+	const { items } = (await read!.json()) as { items: Array<{ id: string; projectId?: string | null }> };
+	expect(Object.fromEntries(items.map((item) => [item.id, item.projectId ?? null]))).toEqual({
+		[first.id]: null,
+		[second.id]: null,
+		[target.id]: fixture.ids.project
+	});
+	await openProjects();
+	await expect(option).toHaveAttribute('aria-selected', 'true');
+	expect(api.writes().map(({ method, path }) => ({ method, path }))).toEqual([{ method: 'PUT', path: writePath }]);
 });
