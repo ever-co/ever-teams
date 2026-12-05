@@ -118,21 +118,16 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  *    `employee.lastSeenAt` inside `EMPLOYEE_PRESENCE_CONSTANTS.ONLINE_WINDOW_MS`, the public card's badge reads `Online`
  *    (`-probe-9.log` C1, the member `D`), so the rule holds only because the real payload omits the field. Caveat
  *    written into test 2: this is a payload the real endpoint may never send.
- * 3. A refused read is not a "not found" page. `notFound()` needs `isMissingPublicTeam` (`page.tsx:26-33`), which reads
- *    `response.status` of the **answer body**; an HTTP 404/500 throws in the client (`api.service.ts:247-284`) and
- *    `ensurePublicTeamQueryData` turns it into `undefined` (`:33`), so the page sits on `PublicTeamPageSkeleton`
- *    (`page.tsx:93-95`) forever: `-probe-5.log` A3 and `-probe-12.log` E2 (`docStatus 200`, `headings []`,
- *    `role="status" aria-busy="true"` reading `Loading`). The same skeleton is what a body the schemas rejects leaves
- *    (A3 malformed-body). Only a 200 body carrying `status:404` reaches `notFound()` (test 4).
+ * 3. While a refused or malformed answer is pending, the visitor sees the loading skeleton. After the failed read,
+ *    the page offers a retry. Only a successful body carrying `status:404` reaches `notFound()` (test 4).
  * 4. A failing read costs one attempt per stale window, not one per tick: `use-public-organization-teams.ts:22-26`
  *    states that, and `-probe-12.log` E2 measured exactly 2 answers in a 13 s window with the interval armed.
- * 5. The refresh interval does not repeat these reads inside a test run. With `conf-is-data-sync` unset (polling **on**,
+ * 5. The refresh interval reuses the initial reads while their data is fresh. With `conf-is-data-sync` unset (polling **on**,
  *    `settings-data-sync.ts:16-19`) the page still answered 2 reads and nothing more in a 13 s window
  *    (`-probe-8.log` B5 flag `null`, timeline `3073ms GET rel0=tasks / 3078ms GET rel0=statuses`), because every tick
  *    goes through `ensureQueryData`, which returns the cached answer until `PUBLIC_TEAM_STALE_TIME` (5 min) has passed
- *    (`use-public-organization-teams.ts:19`). So brief item 8's "the read repeats at its interval" is **not reachable**
- *    in a run: a repeat would need a 5-minute test. Test 9 pins what is observable — the same 2 reads with the flag on
- *    and with the flag off — and names the line that makes them indistinguishable.
+ *    (`use-public-organization-teams.ts:19`). Test 9 covers the initial interval. The active task refresh case advances
+ *    the browser clock beyond the five-minute freshness window.
  * 6. A public visitor sees no team-management control, and the same controls are visible to a signed-in manager on the
  *    signed-in team card view (`-probe-11.log` D2 vs D3): `Invite`, the `role="tablist"` named `common.VIEW` with
  *    `Cards / Table / Blocks / Kanban`, the `common.ACTIVITY_FOR_TODAY` toggles, `draggable="true"` handles and visible
@@ -203,8 +198,8 @@ import { APP_ORIGIN, MOCK_ORIGIN } from '../../test-servers';
  * traversal re-encoding are pinned in `app/api/public/team/[profileLink]/[teamId]/route.test.ts` and
  * `suites/lane-b/path-segment-sweep.spec.ts`). The signed-in team page's own behaviour (filters, view switch, drag order,
  * invitations) belongs to `team-dashboard-ui.spec.ts` and `member-timesheet-report-ui.spec.ts`; this file only borrows its
- * control census for the comparison in test 3. The `/join` and `Request to join` flows, the mobile (< 1280 px) layout of
- * the cards, and the 5-minute stale window itself (no test budget reaches it) are not covered.
+ * control census for the comparison in test 3. The `/join` and `Request to join` flows and the mobile (< 1280 px) layout of
+ * the cards are outside this suite.
  */
 
 const MOCK_API_ORIGIN = new URL(MOCK_ORIGIN).origin;
@@ -219,9 +214,11 @@ const EN = JSON.parse(readFileSync(join(__dirname, '../../../locales/en.json'), 
 	pages: {
 		home: { BREADCRUMB: string; MEMBER_COUNT: string };
 		page404: { HEADING_TITLE: string; HEADING_DESCRIPTION: string };
+		unauthorized: { TRY_AGAIN: string };
 		taskDetails: { GO_BACK_HOME: string };
 	};
 	profile: { page: { PUBLIC_VIEW: string } };
+	team: { LOAD_ERROR_TITLE: string };
 	modals: { invite: { PENDING_STATUS: string } };
 	common: Record<string, string>;
 	dailyPlan: { TASK_TIME: string; TOTAL_TODAY: string };
@@ -383,11 +380,11 @@ type ServedScript =
  * This file's stand-in for the public team endpoint, on the mock origin, for both its reads (team + misc). The script is
  * a getter so one visit can be answered one way and the next one another, without registering a second route.
  */
-async function servePublicTeam(page: Page, scriptOf: () => ServedScript) {
+async function servePublicTeam(page: Page, scriptOf: () => ServedScript | Promise<ServedScript>) {
 	const calls: Array<{ method: string; path: string; relations: string[]; params: string }> = [];
 	await page.route(
 		(url) => url.origin === MOCK_API_ORIGIN && url.pathname.startsWith(PUBLIC_TEAM_ROUTE),
-		(route: Route) => {
+		async (route: Route) => {
 			const request = route.request();
 			const url = new URL(request.url());
 			if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS_HEADERS });
@@ -403,7 +400,7 @@ async function servePublicTeam(page: Page, scriptOf: () => ServedScript) {
 					.sort()
 					.join(',')
 			});
-			const script = scriptOf();
+			const script = await scriptOf();
 			if (script.kind === 'refusal') {
 				return route.fulfill({
 					status: script.status,
@@ -919,16 +916,18 @@ test('4 a 200 answer carrying status 404 renders the not-found page', async ({ a
 	report('status 404 payload', { reads: served.length, relations: served.map((call) => call.relations[0]) });
 });
 
-/**
- * A read that fails is **not** a not-found page (finding 3): the client throws, `ensurePublicTeamQueryData` resolves the
- * failure to `undefined` (`use-public-organization-teams.ts:33`) and `!publicTeamData` keeps the skeleton
- * (`page.tsx:93-95`). `-probe-5.log` A3 (all four shapes) and `-probe-12.log` E2 (the whole console line of an armed 500,
- * `role="status" aria-busy="true"` reading `Loading`, and 2 answers in a 13 s window).
- */
-test('5 a refused or rejected read leaves the loading skeleton', async ({ anon, fixture, page, shield }) => {
-	let current: ServedScript = { kind: 'refusal', status: 404, message: 'Public link not found' };
+test('5 a refused or rejected read replaces the loading skeleton with a retry', async ({
+	anon,
+	fixture,
+	page,
+	shield
+}) => {
+	let current: Promise<ServedScript> = Promise.resolve({
+		kind: 'refusal',
+		status: 404,
+		message: 'Public link not found'
+	});
 	const served = await servePublicTeam(page, () => current);
-	pollingOff(page);
 
 	const cases: Array<{ label: string; script: ServedScript }> = [
 		{ label: 'HTTP 404', script: { kind: 'refusal', status: 404, message: 'Public link not found' } },
@@ -937,18 +936,41 @@ test('5 a refused or rejected read leaves the loading skeleton', async ({ anon, 
 	];
 
 	for (const item of cases) {
-		current = item.script;
+		// Close the previous document before changing the answer for its pending requests.
+		await page.goto('about:blank');
+		let release!: (script: ServedScript) => void;
+		current = new Promise((resolve) => {
+			release = resolve;
+		});
 		const before = served.length;
-		await anon(teamPath(fixture));
-		// a failed read is retried by the client at most once per stale window, so poll the log, never read it once
-		await expect.poll(() => served.length, { timeout: 20_000 }).toBeGreaterThan(before);
-		await expect(page.locator('[role="status"]').first()).toHaveAttribute('aria-busy', 'true', { timeout: 15_000 });
-		await expect(page.locator('[role="status"]').first()).toContainText(EN.common.LOADING, { timeout: 15_000 });
-		const snap = await snapshot(page);
-		expect(snap.h1Shown).toEqual([]);
-		expect(snap.cardsShown.filter((text) => text.includes('Today'))).toEqual([]);
+		try {
+			await anon(teamPath(fixture));
+			await expect.poll(() => served.length, { timeout: 20_000 }).toBeGreaterThan(before);
+			const loading = page.getByRole('status').filter({ hasText: EN.common.LOADING });
+			await expect(loading).toHaveAttribute('aria-busy', 'true');
+			const snap = await snapshot(page);
+			expect(snap.h1Shown).toEqual([]);
+			expect(snap.cardsShown.filter((text) => text.includes('Today'))).toEqual([]);
+		} finally {
+			release(item.script);
+		}
+		await expect(page.getByRole('heading', { name: EN.team.LOAD_ERROR_TITLE, exact: true })).toBeVisible({
+			timeout: 20_000
+		});
+		await expect(page.getByRole('button', { name: EN.pages.unauthorized.TRY_AGAIN, exact: true })).toBeEnabled();
 
 		if (item.label === 'HTTP 500') {
+			// The browser QueryClient retries each initial read once. Start the quiet window after those retries.
+			await expect
+				.poll(
+					() =>
+						served
+							.slice(before)
+							.map((call) => call.relations[0])
+							.sort(),
+					{ timeout: 20_000 }
+				)
+				.toEqual(['statuses', 'statuses', 'tasks', 'tasks']);
 			const settled = served.length;
 			// quiet window: proves the interval's ticks did not each re-send the failing read
 			// (`use-public-organization-teams.ts:22-26` — "A query in error is not refetched on every tick")
@@ -1127,8 +1149,7 @@ test('8 a signed-in visitor who is not a member keeps the page and sees their ow
  * (`-probe-8.log` B5 flag `null`, timeline `3073ms GET rel0=tasks / 3078ms GET rel0=statuses`), because every tick goes
  * through `ensureQueryData`, which answers from the cache until `PUBLIC_TEAM_STALE_TIME` passes 5 minutes
  * (`use-public-organization-teams.ts:19`). With the flag off the interval never starts (`use-refresh-interval.ts`) and the
- * observable result is the same (`-probe-7.log` A7). So the two states are indistinguishable inside a test run; the
- * 5-minute window itself is past the budget (finding 5).
+ * observable result is the same (`-probe-7.log` A7). Test 9 checks the first interval with both settings.
  */
 test('9 the refresh interval repeats nothing inside the stale window', async ({ anon, fixture, mock, page }) => {
 	await anon(teamPath(fixture));
@@ -1273,4 +1294,69 @@ test('12 a served team flagged public:false renders as the public page anyway', 
 	await expect.poll(() => served.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(1);
 	expect(consoleFindings(shield)).toEqual([]);
 	report('public false', { h1: snap.h1Shown, reads: served.length });
+});
+
+test('an open public team page shows the new active task after its scheduled refresh', async ({
+	page,
+	anon,
+	fixture
+}) => {
+	const t = servedTeam(fixture, { name: 'Studio' });
+	const employee = t.employeeOf(uuidOf('poll-e'), uuidOf('poll-u'), 'Robin', 'Lane', 'robin@example.test', {
+		isOnline: true,
+		isTrackingTime: true
+	});
+	const first = t.taskOf(uuidOf('poll-a'), 'Review the brief', 3600, [employee]);
+	const second = t.taskOf(uuidOf('poll-b'), 'Prepare the handoff', 1800, [employee]);
+	const bodyOf = (task: typeof first) =>
+		t.team(
+			[
+				t.memberOf(uuidOf('poll-m'), employee, {
+					timerStatus: 'running',
+					activeTaskId: task.id,
+					activeTask: task
+				})
+			],
+			[task]
+		);
+	let body = bodyOf(first);
+	const calls = await servePublicTeam(page, () => ({ kind: 'team', body }));
+	await page.clock.install();
+	await anon(teamPath(fixture));
+	await expect.poll(() => cardTexts(page, first.title)).toHaveLength(1);
+	await expect
+		.poll(() =>
+			calls
+				.filter((call) => call.method === 'GET')
+				.map((call) => call.relations.join(','))
+				.sort()
+		)
+		.toEqual([TEAM_RELATIONS.join(','), MISC_RELATIONS.join(',')].sort());
+	const docStarted = await page.evaluate(() => performance.timeOrigin);
+	const path = PUBLIC_TEAM_ROUTE + '/' + fixture.profileLink + '/' + fixture.ids.teamA;
+	body = bodyOf(second);
+	const fresh = page.waitForRequest((req) => {
+		const url = new URL(req.url());
+		return (
+			req.frame() === page.mainFrame() &&
+			req.method() === 'GET' &&
+			url.origin === MOCK_API_ORIGIN &&
+			url.pathname === path &&
+			url.searchParams.get('relations[0]') === TEAM_RELATIONS[0]
+		);
+	});
+	await page.clock.fastForward(310_000);
+	const request = await fresh;
+	expect(relationsOf(new URL(request.url()).search)).toEqual(TEAM_RELATIONS);
+	const response = await request.response();
+	expect(response?.status()).toBe(200);
+	expect(await response!.json()).toMatchObject({
+		id: fixture.ids.teamA,
+		tasks: [{ id: second.id, title: second.title }],
+		members: [{ activeTaskId: second.id }]
+	});
+	await expect.poll(() => cardTexts(page, second.title)).toHaveLength(1);
+	await expect.poll(() => cardTexts(page, first.title)).toHaveLength(0);
+	expect(await page.evaluate(() => performance.timeOrigin)).toBe(docStarted);
+	expect(calls.every((call) => call.method === 'GET')).toBe(true);
 });
