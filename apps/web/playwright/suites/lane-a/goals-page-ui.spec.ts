@@ -32,7 +32,7 @@ async function serveGoalPeriods(
 				return {
 					goal,
 					goalId: goal.id,
-					employeeId,
+					employeeId: goal.employeeId,
 					period: goal.period,
 					timeZone: 'UTC',
 					startDate: weekly ? '2026-11-30' : '2026-12-03',
@@ -74,7 +74,12 @@ async function serveGoalPeriods(
 				)
 					return route.fulfill({
 						headers,
-						json: url.searchParams.has('organizationTeamId') ? [] : currentProgress()
+						json: currentProgress().filter((row) =>
+							url.searchParams.has('organizationTeamId')
+								? url.searchParams.get('organizationTeamId') === ids.teamA &&
+									row.employeeId === ids.teammateEmployee
+								: row.employeeId === employeeId
+						)
 					});
 			}
 			if (method === 'POST' || method === 'PUT') {
@@ -85,6 +90,7 @@ async function serveGoalPeriods(
 						method === 'POST' &&
 						url.pathname === listPath &&
 						body.scope === 'EMPLOYEE' &&
+						(body.employeeId === undefined || body.employeeId === ids.teammateEmployee) &&
 						typeof body.targetHours === 'number' &&
 						typeof body.name === 'string' &&
 						typeof body.period === 'string' &&
@@ -93,7 +99,7 @@ async function serveGoalPeriods(
 						const createdGoal = {
 							id: `personal-${goals.length + 1}`,
 							isArchived: false,
-							employeeId,
+							employeeId: typeof body.employeeId === 'string' ? body.employeeId : employeeId,
 							name: body.name,
 							period: body.period,
 							comparison: body.comparison,
@@ -704,6 +710,96 @@ test('restoring an archived weekly goal brings its tracked hours back after relo
 	expect(mutations).toEqual([
 		{ method: 'PUT', path: '/api/time-goals/weekly-training/archive', body: scope },
 		{ method: 'PUT', path: '/api/time-goals/weekly-training/restore', body: scope }
+	]);
+	expect(unexpectedCalls).toEqual([]);
+	expect(shield.pageErrors()).toEqual([]);
+	expect(shield.externalCalls()).toEqual([]);
+});
+
+test('a manager assigns a daily goal to a teammate and sees it under that member after reload', async ({
+	page,
+	fixture,
+	shield
+}) => {
+	const { mutations, unexpectedCalls } = await serveGoalPeriods(page, fixture.ids);
+	const name = 'Daily customer follow-up';
+	const teamSection = page.getByRole('region', { name: 'Members of your team', exact: true });
+	const teammate = teamSection.getByRole('region', { name: fixture.names.teammate, exact: true });
+	const own = page.getByRole('region', { name: 'Your goals', exact: true });
+	await signInAndVisit(page, fixture, '/goals');
+	await page.getByRole('button', { name: 'New goal', exact: true }).click();
+	const dialog = page.getByRole('dialog', { name: 'New goal' });
+	await dialog.getByLabel('Goal name', { exact: true }).fill(name);
+	await dialog.getByLabel('Number of hours', { exact: true }).fill('2');
+	await dialog.getByRole('tab', { name: 'Per day', exact: true }).click();
+	await dialog.getByRole('tab', { name: 'One member', exact: true }).click();
+	await dialog.getByRole('button', { name: 'Pick a member', exact: true }).click();
+	await page.getByRole('listbox').getByRole('option').filter({ hasText: fixture.names.teammate }).click();
+	const saved = page.waitForResponse(
+		(response) =>
+			response.request().method() === 'POST' && response.url() === new URL('/api/time-goals', MOCK_ORIGIN).href
+	);
+	await dialog.getByRole('button', { name: 'Create goal', exact: true }).click();
+	const response = await saved;
+	expect(response.status()).toBe(201);
+	const created = await response.json();
+	expect(created).toMatchObject({ name, employeeId: fixture.ids.teammateEmployee, period: 'DAY', targetHours: 2 });
+	await expect(dialog).toHaveCount(0);
+	const today = page.getByRole('tab', { name: /^Today/ });
+	await today.click();
+	await expect(teammate.getByText(name, { exact: true })).toBeVisible();
+
+	const progressRead = page
+		.waitForEvent('framenavigated', (frame) => frame === page.mainFrame())
+		.then(() =>
+			page.waitForRequest((request) => {
+				const url = new URL(request.url());
+				return (
+					request.frame() === page.mainFrame() &&
+					request.method() === 'GET' &&
+					url.origin === new URL(MOCK_ORIGIN).origin &&
+					url.pathname === '/api/time-goals/progress' &&
+					url.searchParams.get('organizationTeamId') === fixture.ids.teamA &&
+					url.searchParams.get('organizationId') === fixture.ids.organizationA &&
+					url.searchParams.get('tenantId') === fixture.ids.tenantA
+				);
+			})
+		);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const fresh = await (await progressRead).response();
+	expect(fresh?.status()).toBe(200);
+	expect(await fresh?.json()).toContainEqual(
+		expect.objectContaining({
+			goalId: created.id,
+			employeeId: fixture.ids.teammateEmployee,
+			period: 'DAY',
+			targetSeconds: 7200,
+			goal: expect.objectContaining({ name, employeeId: fixture.ids.teammateEmployee })
+		})
+	);
+	await today.click();
+	const row = teammate.getByRole('listitem').filter({ hasText: name });
+	await expect(row.getByText('0h 0m / 2h', { exact: true })).toBeVisible();
+	await expect(own.getByText('Focus day', { exact: true })).toBeVisible();
+	await expect(own.getByText(name, { exact: true })).toHaveCount(0);
+	expect(mutations).toEqual([
+		{
+			method: 'POST',
+			path: '/api/time-goals',
+			body: {
+				name,
+				comparison: 'AT_LEAST',
+				targetHours: 2,
+				period: 'DAY',
+				scope: 'EMPLOYEE',
+				employeeId: fixture.ids.teammateEmployee,
+				billableOnly: false,
+				projectIds: [],
+				organizationContactIds: [],
+				organizationId: fixture.ids.organizationA,
+				tenantId: fixture.ids.tenantA
+			}
+		}
 	]);
 	expect(unexpectedCalls).toEqual([]);
 	expect(shield.pageErrors()).toEqual([]);
