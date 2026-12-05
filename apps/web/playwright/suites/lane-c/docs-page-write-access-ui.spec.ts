@@ -1635,3 +1635,73 @@ test('a stale link to a removed block explains what is missing and keeps the doc
 	await expect(notice(page, 'note', TEXT.noWriteAccess)).toBeVisible();
 	expect(await docsWritesLogged(mock)).toEqual([]);
 });
+
+test('pasting a two-line document title saves one line and preserves the page body', async ({
+	page,
+	fixture,
+	context
+}) => {
+	await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: APP_ORIGIN });
+	await stubDocsPage(page, fixture, { canWrite: true });
+	const original = stubPageOf(fixture, { canWrite: true });
+	const docUrl = MOCK_API_ORIGIN + DOCS_BASE + '/' + PAGE_ID;
+	let name = PAGE_NAME;
+	const writes: Array<{ url: string; body: unknown }> = [];
+	page.on('request', (req) => {
+		if (req.url().startsWith(docUrl) && req.method() === 'PUT')
+			writes.push({ url: req.url().split('?')[0], body: req.postDataJSON() });
+	});
+	await page.route(
+		(url) => url.origin + url.pathname === docUrl,
+		async (route) => {
+			const req = route.request();
+			if (req.method() === 'PUT') {
+				const body = req.postDataJSON();
+				if (typeof body?.name !== 'string')
+					return route.fulfill({
+						status: 422,
+						headers: CORS_HEADERS,
+						json: { message: 'Document name required' }
+					});
+				name = body.name;
+			} else if (req.method() !== 'GET') return route.fallback();
+			return route.fulfill({ headers: CORS_HEADERS, json: { ...original, name } });
+		}
+	);
+	await signInAndVisit(page, fixture, '/docs/' + PAGE_ID);
+	const title = titleField(page);
+	await expect(title).toHaveValue(PAGE_NAME);
+	await expect(editableEditor(page).getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	await page.evaluate((value) => navigator.clipboard.writeText(value), 'Sprint review\n  action items');
+	await title.click();
+	await page.keyboard.press('Control+A');
+	const savedName = 'Sprint review action items';
+	const [answer] = await Promise.all([
+		page.waitForResponse((resp) => resp.request().method() === 'PUT' && resp.url().split('?')[0] === docUrl),
+		page.keyboard.press('Control+V')
+	]);
+	expect(answer.ok()).toBe(true);
+	const expectedBody = { name: savedName, organizationId: fixture.ids.organizationA, tenantId: fixture.ids.tenantA };
+	expect(answer.request().postDataJSON()).toEqual(expectedBody);
+	await expect(title).toHaveValue(savedName);
+	let reloaded = false;
+	page.on('framenavigated', (frame) => {
+		if (frame === page.mainFrame()) reloaded = true;
+	});
+	const fresh = page.waitForRequest(
+		(req) =>
+			reloaded && req.frame() === page.mainFrame() && req.method() === 'GET' && req.url().split('?')[0] === docUrl
+	);
+	await page.reload({ waitUntil: 'domcontentloaded' });
+	const read = await (await fresh).response();
+	expect(read?.ok()).toBe(true);
+	expect(await read?.json()).toMatchObject({
+		id: PAGE_ID,
+		name: savedName,
+		contentJson: original.contentJson,
+		contentHtml: original.contentHtml
+	});
+	await expect(title).toHaveValue(savedName);
+	await expect(editableEditor(page).getByText(TEXT.paragraph, { exact: true })).toBeVisible();
+	expect(writes).toEqual([{ url: docUrl, body: expectedBody }]);
+});
